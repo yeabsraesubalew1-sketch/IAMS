@@ -12,7 +12,7 @@ iams-parent (pom aggregator & dependency/plugin management)
 ```
 
 ### Dependency Boundaries
-- **`iams-api-contracts`** has zero compile-time dependencies on JDBC, Jakarta Servlet, JavaFX, or domain entities.
+- **`iams-api-contracts`** depends only on `com.fasterxml.jackson.core:jackson-annotations` in compile scope and has zero compile-time dependencies on JDBC, Jakarta Servlet, JavaFX, or domain entities.
 - **`iams-desktop`** contains no MySQL driver, HikariCP, Flyway, Servlet API, or database credentials. It communicates with `iams-server` exclusively via HTTP/JSON (`java.net.http.HttpClient`).
 - **`iams-server`** owns all database connectivity, transaction boundaries, Flyway migrations, and audit persistence.
 
@@ -38,7 +38,7 @@ Declared in `iams-server/src/main/webapp/WEB-INF/web.xml`:
    - Validates HTTPS or loopback origin; rejects non-loopback HTTP with `403 INSECURE_TRANSPORT`.
 3. **Servlets**:
    - `LiveHealthServlet` (`GET /api/v1/health/live`) -> returns `200 OK` (`LiveHealthResponse`).
-   - `ReadyHealthServlet` (`GET /api/v1/health/ready`) -> probes MySQL (`SELECT 1`) and `flyway_schema_history`; returns `200 OK` (`UP`) or `503 Service Unavailable` (`DOWN`) (`ReadyHealthResponse`).
+   - `ReadyHealthServlet` (`GET /api/v1/health/ready`) -> probes MySQL (`SELECT 1`) and performs read-only Flyway inspection (`flyway.info()` and `flyway.validateWithResult()`) to detect pending, failed, missing, or invalid migrations; returns `200 OK` (`UP`) or `503 Service Unavailable` (`DOWN`) (`ReadyHealthResponse`).
    - `ApiNotFoundServlet` (`/api/v1/*`) -> returns `404 NOT_FOUND` JSON envelope for unmatched `/api/v1` endpoints.
    - `GlobalErrorServlet` (`/internal/error`) -> handles container-dispatched `404`, `405`, `500`, and `Throwable` errors as JSON envelopes.
    - Unsupported methods on API servlets return `405 METHOD_NOT_ALLOWED` via `BaseApiServlet`.
@@ -67,7 +67,7 @@ Status codes follow SRS Section 5.1 (`200`, `201`, `400`, `401`, `403`, `404`, `
 ## 5. Database Access & Transaction Infrastructure
 
 - **`AppBootstrapListener`**: Loads `ServerConfig` and initializes `DatabaseManager` (HikariCP) on startup; closes the pool, shuts down MySQL's `AbandonedConnectionCleanupThread`, and deregisters the webapp's JDBC driver on shutdown.
-- **`DatabaseManager`**: Configures HikariCP with UTF-8 (`utf8mb4`), UTC connection timezone, and parameterized `SELECT 1` validation. Startup failures are logged safely without exposing credentials and surface as `DOWN` in `/api/v1/health/ready`.
+- **`DatabaseManager`**: Configures HikariCP with UTF-8 (`utf8mb4`), UTC connection timezone, and parameterized `SELECT 1` validation, and performs read-only Flyway migration-state verification (`info()` and `validateWithResult()` without executing migrations). Startup failures are logged safely without exposing credentials and surface as `DOWN` in `/api/v1/health/ready`.
 - **`TransactionManager`**: Explicit JDBC transaction wrapper (`executeInTransaction` / `executeVoid`) that disables `autoCommit`, commits on normal completion, rolls back on any `Throwable`, restores `autoCommit`, and closes the `Connection` in `finally`.
 - **`MigrationRunner`**: Standalone CLI utility executing Flyway migrations from `classpath:db/migration` with dedicated `IAMS_MIGRATION_DB_*` credentials, separated from runtime `IAMS_DB_*` credentials.
 
@@ -75,7 +75,7 @@ Status codes follow SRS Section 5.1 (`200`, `201`, `400`, `401`, `403`, `404`, `
 
 ## 6. Audit-Writing Contract
 
-- **`AuditEvent`**: Immutable Java record validating UTC timestamp (`Instant`), actor type, `AuditCategory` (`BUSINESS`, `AUTHENTICATION`, `AUTHORIZATION_DENIAL`, `SYSTEM`), action, target entity, `requestId`, nullable `actingUserId` / `institutionalPersonId`, and optional `beforeSummary` / `afterSummary` maps. Rejects forbidden secret keys (`password`, `passwordHash`, `secret`, `sessionId`, `sessionToken`, `token`, `credential`, `credentials`).
+- **`AuditEvent`**: Immutable Java record validating UTC timestamp (`Instant`), actor type, `AuditCategory` (`BUSINESS`, `AUTHENTICATION`, `AUTHORIZATION_DENIAL`, `SYSTEM`), action, target entity, `requestId`, and nullable `actingUserId` / `institutionalPersonId`. Performs deep defensive copying of `beforeSummary` / `afterSummary` into unmodifiable `Map`/`List` structures, restricts map keys to strings and leaf values to `null` or immutable JSON-compatible scalars, and recursively inspects maps, collections, and arrays (normalizing case, `_`, and `-`) to reject forbidden secret keys (`password`, `passwordhash`, `secret`, `sessionid`, `sessiontoken`, `token`, `credential`, `credentials`).
 - **`AuditWriter` / `JdbcAuditWriter`**:
   - `void append(Connection connection, AuditEvent event) throws AuditWriteException;`
   - Uses the caller-supplied `Connection` exclusively (never commits, rolls back, or closes it), ensuring audit entries commit or roll back atomically with the surrounding business transaction.

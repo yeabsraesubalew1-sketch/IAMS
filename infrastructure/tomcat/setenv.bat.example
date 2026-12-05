@@ -1,6 +1,7 @@
 @echo off
 rem Example Tomcat 10.1 Windows environment script (copy to %CATALINA_BASE%\bin\setenv.bat)
 rem Do not commit real passwords to version control.
+rem Note: useSSL=false is for local loopback development only; use TLS (sslMode=VERIFY_CA/VERIFY_IDENTITY) for remote databases.
 
 set "IAMS_DB_URL=jdbc:mysql://127.0.0.1:3306/iams?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8"
 set "IAMS_DB_USER=iams_runtime"

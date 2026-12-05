@@ -5,6 +5,10 @@ import com.zaxxer.hikari.HikariDataSource;
 import et.edu.dbu.iams.contracts.HealthCheckItem;
 import et.edu.dbu.iams.contracts.HealthStatus;
 import et.edu.dbu.iams.server.config.ServerConfig;
+import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.FlywayException;
+import org.flywaydb.core.api.MigrationInfoService;
+import org.flywaydb.core.api.output.ValidateResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -13,6 +17,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -22,14 +27,20 @@ import java.util.Objects;
  */
 public final class DatabaseManager implements AutoCloseable {
 
+    public static final String DEFAULT_MIGRATION_LOCATION = "classpath:db/migration";
+
     private static final Logger log = LoggerFactory.getLogger(DatabaseManager.class);
 
     private final HikariDataSource dataSource;
     private final String configurationError;
+    private final String[] migrationLocations;
 
-    private DatabaseManager(HikariDataSource dataSource, String configurationError) {
+    private DatabaseManager(HikariDataSource dataSource, String configurationError, String... migrationLocations) {
         this.dataSource = dataSource;
         this.configurationError = configurationError;
+        this.migrationLocations = migrationLocations == null || migrationLocations.length == 0
+                ? new String[]{DEFAULT_MIGRATION_LOCATION}
+                : migrationLocations.clone();
     }
 
     /**
@@ -67,10 +78,10 @@ public final class DatabaseManager implements AutoCloseable {
             HikariDataSource ds = new HikariDataSource(hikari);
             log.info("HikariCP connection pool initialized (maxPoolSize={}, minIdle={}).",
                     config.dbPoolMaxSize(), config.dbPoolMinIdle());
-            return new DatabaseManager(ds, null);
+            return new DatabaseManager(ds, null, DEFAULT_MIGRATION_LOCATION);
         } catch (Exception ex) {
             log.error("Failed to initialize database connection pool.", ex);
-            return new DatabaseManager(null, "Database connection pool initialization failed.");
+            return new DatabaseManager(null, "Database connection pool initialization failed.", DEFAULT_MIGRATION_LOCATION);
         }
     }
 
@@ -78,7 +89,18 @@ public final class DatabaseManager implements AutoCloseable {
      * Wraps an existing DataSource (primarily for integration tests).
      */
     public static DatabaseManager fromDataSource(HikariDataSource dataSource) {
-        return new DatabaseManager(Objects.requireNonNull(dataSource, "dataSource must not be null"), null);
+        return fromDataSource(dataSource, DEFAULT_MIGRATION_LOCATION);
+    }
+
+    /**
+     * Wraps an existing DataSource with custom migration locations (for isolated readiness tests).
+     */
+    public static DatabaseManager fromDataSource(HikariDataSource dataSource, String... migrationLocations) {
+        return new DatabaseManager(
+                Objects.requireNonNull(dataSource, "dataSource must not be null"),
+                null,
+                migrationLocations
+        );
     }
 
     public DataSource getDataSource() {
@@ -124,7 +146,7 @@ public final class DatabaseManager implements AutoCloseable {
             }
 
             if (dbCheck.status() == HealthStatus.UP) {
-                migrationCheck = checkMigrationState(conn);
+                migrationCheck = checkMigrationState();
             } else {
                 migrationCheck = new HealthCheckItem(HealthStatus.DOWN, "Migration check skipped; database ping failed.");
             }
@@ -141,33 +163,45 @@ public final class DatabaseManager implements AutoCloseable {
         return new ReadinessResult(ready, checks);
     }
 
-    private static HealthCheckItem checkMigrationState(Connection conn) {
-        String sql = """
-                SELECT
-                  COALESCE(SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END), 0) AS applied_count,
-                  COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0) AS failed_count,
-                  MAX(CASE WHEN success = 1 THEN version ELSE NULL END) AS latest_version
-                FROM flyway_schema_history
-                """;
-        try (PreparedStatement stmt = conn.prepareStatement(sql);
-             ResultSet rs = stmt.executeQuery()) {
-            if (!rs.next()) {
-                return new HealthCheckItem(HealthStatus.DOWN, "No migration history records found.");
-            }
-            long applied = rs.getLong("applied_count");
-            long failed = rs.getLong("failed_count");
-            String latestVersion = rs.getString("latest_version");
+    private HealthCheckItem checkMigrationState() {
+        try {
+            Flyway flyway = Flyway.configure()
+                    .dataSource(dataSource)
+                    .locations(migrationLocations)
+                    .cleanDisabled(true)
+                    .load();
 
-            if (failed > 0) {
-                return new HealthCheckItem(HealthStatus.DOWN, "Schema migration history contains failed entries.");
+            MigrationInfoService info = flyway.info();
+            long failedCount = Arrays.stream(info.all())
+                    .filter(migration -> migration.getState().isFailed())
+                    .count();
+            if (failedCount > 0) {
+                log.warn("Migration readiness check failed: {} failed migration(s) present.", failedCount);
+                return new HealthCheckItem(HealthStatus.DOWN, "Database migration history contains failed entries.");
             }
-            if (applied == 0 || latestVersion == null) {
-                return new HealthCheckItem(HealthStatus.DOWN, "No applied database migrations found.");
+            if (info.pending().length > 0) {
+                log.warn("Migration readiness check failed: {} pending migration(s) detected.", info.pending().length);
+                return new HealthCheckItem(HealthStatus.DOWN, "Required database migrations are pending.");
             }
-            return new HealthCheckItem(HealthStatus.UP, "Schema migration version " + latestVersion + " applied.");
-        } catch (SQLException ex) {
-            log.warn("Migration readiness check failed (SQLState={}).", ex.getSQLState());
-            return new HealthCheckItem(HealthStatus.DOWN, "Required database migrations have not been applied.");
+            if (info.applied().length == 0) {
+                log.warn("Migration readiness check failed: no applied migrations found.");
+                return new HealthCheckItem(HealthStatus.DOWN, "Required database migrations have not been applied.");
+            }
+
+            ValidateResult validation = flyway.validateWithResult();
+            if (!validation.validationSuccessful) {
+                log.warn("Migration readiness validation failed (invalid count={}).",
+                        validation.invalidMigrations != null ? validation.invalidMigrations.size() : 0);
+                return new HealthCheckItem(HealthStatus.DOWN, "Database migration state is invalid.");
+            }
+
+            return new HealthCheckItem(HealthStatus.UP, "Database schema migrations are current and valid.");
+        } catch (FlywayException ex) {
+            log.warn("Migration readiness check failed: {}", ex.getMessage());
+            return new HealthCheckItem(HealthStatus.DOWN, "Database migration state check failed.");
+        } catch (RuntimeException ex) {
+            log.warn("Unexpected error during migration readiness check.");
+            return new HealthCheckItem(HealthStatus.DOWN, "Database migration state check failed.");
         }
     }
 

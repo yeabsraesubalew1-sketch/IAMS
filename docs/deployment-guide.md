@@ -10,10 +10,10 @@
 
 ## 2. Explicit Migration Execution
 
-Build the backend first (`./mvnw clean package` or `mvnw.cmd clean package`), then run `MigrationRunner` with `iams_migrator` credentials:
+Build the backend first (`./mvnw clean package` or `mvnw.cmd clean package`), then run `MigrationRunner` with `iams_migrator` credentials. For remote database hosts, configure database TLS (`sslMode=VERIFY_CA` or `sslMode=VERIFY_IDENTITY` with `trustCertificateKeyStoreUrl`/`trustCertificateKeyStorePassword` rather than `useSSL=false`, which is strictly for local loopback development):
 
 ```bash
-export IAMS_MIGRATION_DB_URL="jdbc:mysql://<db-host>:3306/iams?useSSL=true&serverTimezone=UTC&characterEncoding=UTF-8"
+export IAMS_MIGRATION_DB_URL="jdbc:mysql://<db-host>:3306/iams?sslMode=VERIFY_IDENTITY&serverTimezone=UTC&characterEncoding=UTF-8"
 export IAMS_MIGRATION_DB_USER="iams_migrator"
 export IAMS_MIGRATION_DB_PASSWORD="<strong-migrator-password>"
 java -cp "iams-server/target/iams-server/WEB-INF/classes:iams-server/target/iams-server/WEB-INF/lib/*" \

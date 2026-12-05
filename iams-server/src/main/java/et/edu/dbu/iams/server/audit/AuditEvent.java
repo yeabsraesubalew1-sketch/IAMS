@@ -1,16 +1,26 @@
 package et.edu.dbu.iams.server.audit;
 
+import java.lang.reflect.Array;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * Immutable audit event contract persisted to {@code audit_log}.
- * Sensitive credential keys are rejected from before/after summaries.
+ * Summaries are deeply copied into unmodifiable structures and sensitive
+ * credential keys are rejected recursively across maps, collections, and arrays.
  */
 public record AuditEvent(
         Long eventId,
@@ -66,26 +76,95 @@ public record AuditEvent(
         if (summary == null) {
             return null;
         }
-        validateNoSensitiveKeys(summary, fieldName);
-        return Collections.unmodifiableMap(new LinkedHashMap<>(summary));
+        return copyAndSanitizeMap(summary, fieldName);
     }
 
-    @SuppressWarnings("unchecked")
-    private static void validateNoSensitiveKeys(Map<?, ?> map, String path) {
-        for (Map.Entry<?, ?> entry : map.entrySet()) {
-            if (entry.getKey() == null) {
+    private static Map<String, Object> copyAndSanitizeMap(Map<?, ?> source, String path) {
+        Map<String, Object> copy = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : source.entrySet()) {
+            Object rawKey = entry.getKey();
+            if (rawKey == null) {
                 throw new IllegalArgumentException(path + " must not contain null keys");
             }
-            String key = entry.getKey().toString().trim().toLowerCase(Locale.ROOT);
-            if (FORBIDDEN_SUMMARY_KEYS.contains(key)) {
+            if (!(rawKey instanceof String keyStr)) {
+                throw new IllegalArgumentException(path + " map keys must be strings, found: " + rawKey.getClass().getName());
+            }
+            String normalizedKey = normalizeKeyForCheck(keyStr);
+            if (FORBIDDEN_SUMMARY_KEYS.contains(normalizedKey)) {
                 throw new IllegalArgumentException(
-                        "Sensitive field '" + entry.getKey() + "' is not permitted in audit summaries."
+                        "Sensitive field '" + keyStr + "' is not permitted in audit summaries."
                 );
             }
-            if (entry.getValue() instanceof Map<?, ?> nested) {
-                validateNoSensitiveKeys(nested, path + "." + key);
-            }
+            Object sanitizedValue = copyAndSanitizeValue(entry.getValue(), path + "." + keyStr);
+            copy.put(keyStr, sanitizedValue);
         }
+        return Collections.unmodifiableMap(copy);
+    }
+
+    private static List<Object> copyAndSanitizeCollection(Collection<?> source, String path) {
+        List<Object> copy = new ArrayList<>(source.size());
+        int index = 0;
+        for (Object element : source) {
+            copy.add(copyAndSanitizeValue(element, path + "[" + index + "]"));
+            index++;
+        }
+        return Collections.unmodifiableList(copy);
+    }
+
+    private static List<Object> copyAndSanitizeArray(Object array, String path) {
+        int length = Array.getLength(array);
+        List<Object> copy = new ArrayList<>(length);
+        for (int i = 0; i < length; i++) {
+            copy.add(copyAndSanitizeValue(Array.get(array, i), path + "[" + i + "]"));
+        }
+        return Collections.unmodifiableList(copy);
+    }
+
+    private static Object copyAndSanitizeValue(Object value, String path) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Map<?, ?> nestedMap) {
+            return copyAndSanitizeMap(nestedMap, path);
+        }
+        if (value instanceof Collection<?> nestedCollection) {
+            return copyAndSanitizeCollection(nestedCollection, path);
+        }
+        if (value.getClass().isArray()) {
+            return copyAndSanitizeArray(value, path);
+        }
+        if (isImmutableScalar(value)) {
+            return value;
+        }
+        throw new IllegalArgumentException(
+                "Unsupported audit summary value type at " + path + ": " + value.getClass().getName()
+        );
+    }
+
+    private static boolean isImmutableScalar(Object value) {
+        return value instanceof String
+                || value instanceof Boolean
+                || value instanceof Character
+                || value instanceof Byte
+                || value instanceof Short
+                || value instanceof Integer
+                || value instanceof Long
+                || value instanceof Float
+                || value instanceof Double
+                || value instanceof BigInteger
+                || value instanceof BigDecimal
+                || value instanceof Enum<?>
+                || value instanceof Instant
+                || value instanceof LocalDate
+                || value instanceof LocalDateTime
+                || value instanceof UUID;
+    }
+
+    private static String normalizeKeyForCheck(String key) {
+        return key.trim()
+                .toLowerCase(Locale.ROOT)
+                .replace("_", "")
+                .replace("-", "");
     }
 
     private static String requireNonBlank(String value, String fieldName) {

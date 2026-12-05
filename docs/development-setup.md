@@ -22,10 +22,10 @@ Maven `3.9.x` is optional because the repository includes the Maven Wrapper (`mv
 
 ### Option A: Docker Compose (Linux, macOS, Windows with Docker)
 
-1. Copy `.env.example` or export `MYSQL_ROOT_PASSWORD`, then update passwords in `infrastructure/mysql/01-init-schemas-and-migrator.sql` and `infrastructure/mysql/02-grant-runtime-privileges.sql` in your local environment (do not commit real passwords).
+1. Copy `.env.example` to `.env` (kept untracked) and set `MYSQL_ROOT_PASSWORD`, or export `MYSQL_ROOT_PASSWORD` in your shell. Update the `CHANGE_ME_*` user passwords in `infrastructure/mysql/01-init-schemas-and-migrator.sql` locally before container initialization (do not commit real passwords).
 2. Start MySQL 8.0:
    ```bash
-   docker compose -f infrastructure/docker-compose.yml up -d
+   docker compose --env-file .env -f infrastructure/docker-compose.yml up -d
    ```
    `docker-compose.yml` configures `--character-set-server=utf8mb4`, `--collation-server=utf8mb4_unicode_ci`, `--default-storage-engine=InnoDB`, `--default-time-zone=+00:00`, and `--log-bin-trust-function-creators=1`.
 
@@ -57,7 +57,7 @@ This compiles `iams-api-contracts`, `iams-server`, and `iams-desktop`, runs unit
 
 ### Apply Flyway Migrations Explicitly
 
-Migrations are never executed automatically by the Tomcat web application. Run `MigrationRunner` with the **migration** account:
+Migrations are never executed automatically by the Tomcat web application. Run `MigrationRunner` with the **migration** account (note that `useSSL=false` in the local `127.0.0.1` URLs below is for local loopback development only; remote database servers require configured TLS):
 
 - **Windows (PowerShell):**
   ```powershell

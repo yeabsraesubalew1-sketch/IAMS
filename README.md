@@ -77,9 +77,9 @@ $env:IAMS_IT_RUNTIME_PASSWORD = "<runtime-password>"
 
 ## Database Startup & Migrations
 
-1. Start MySQL 8.0+ (either local service or `docker compose -f infrastructure/docker-compose.yml up -d`).
+1. Start MySQL 8.0+ (either local service or `docker compose --env-file .env -f infrastructure/docker-compose.yml up -d` after setting `MYSQL_ROOT_PASSWORD` in an untracked `.env` copied from `.env.example`).
 2. Initialize schemas and separated accounts using [infrastructure/mysql/01-init-schemas-and-migrator.sql](./infrastructure/mysql/01-init-schemas-and-migrator.sql) (replacing `CHANGE_ME_*` passwords). Ensure `log_bin_trust_function_creators=1` is set if MySQL binary logging is enabled so the non-`SUPER` migration account can create append-only triggers.
-3. Run explicit Flyway migrations with `MigrationRunner` (never executed automatically by the runtime WAR):
+3. Run explicit Flyway migrations with `MigrationRunner` (never executed automatically by the runtime WAR; `useSSL=false` in `127.0.0.1` examples is for local loopback development only—remote databases must use configured TLS):
    - Windows:
      ```powershell
      $env:IAMS_MIGRATION_DB_URL = "jdbc:mysql://127.0.0.1:3306/iams?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8"
@@ -108,6 +108,8 @@ $env:IAMS_IT_RUNTIME_PASSWORD = "<runtime-password>"
 
 ## Additional Documentation
 
+- [M00 Module Specification](./docs/m00-module-specification.md)
+- [M00 Acceptance Record](./docs/m00-acceptance-record.md)
 - [Development Setup](./docs/development-setup.md)
 - [Architecture Overview](./docs/architecture-overview.md)
 - [Configuration Reference](./docs/configuration-reference.md)

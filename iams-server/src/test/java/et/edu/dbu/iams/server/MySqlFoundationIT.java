@@ -16,6 +16,7 @@ import et.edu.dbu.iams.server.json.JsonCodec;
 import et.edu.dbu.iams.server.servlet.ServletTestHarness;
 import jakarta.servlet.ServletContext;
 import jakarta.servlet.http.HttpServletRequest;
+import com.zaxxer.hikari.HikariDataSource;
 import org.flywaydb.core.api.output.MigrateResult;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -23,6 +24,10 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -340,6 +345,131 @@ class MySqlFoundationIT {
             assertThrows(SQLException.class,
                     () -> stmt.execute("DROP TRIGGER trg_audit_log_prevent_delete"));
         }
+    }
+
+    @Test
+    @Order(6)
+    void readinessReportsDownWhenMigrationsArePendingWithoutModifyingSchema(@TempDir Path tempMigrations) throws Exception {
+        // Copy V1 and add an unapplied V2 migration in an isolated directory
+        Path v1Source = Path.of("src/main/resources/db/migration/V1__init_infrastructure.sql");
+        if (!Files.isRegularFile(v1Source)) {
+            v1Source = Path.of("iams-server/src/main/resources/db/migration/V1__init_infrastructure.sql");
+        }
+        Files.copy(v1Source, tempMigrations.resolve("V1__init_infrastructure.sql"));
+        Files.writeString(tempMigrations.resolve("V2__pending_probe.sql"),
+                "CREATE TABLE it_should_not_exist (id BIGINT NOT NULL PRIMARY KEY) ENGINE=InnoDB;");
+
+        DatabaseManager pendingDbManager = DatabaseManager.fromDataSource(
+                (HikariDataSource) runtimeDbManager.getDataSource(),
+                "filesystem:" + tempMigrations.toAbsolutePath()
+        );
+
+        DatabaseManager.ReadinessResult readiness = pendingDbManager.checkReadiness();
+        assertFalse(readiness.ready());
+        assertEquals(HealthStatus.UP, readiness.checks().get("database").status());
+        assertEquals(HealthStatus.DOWN, readiness.checks().get("migrations").status());
+        String migMsg = readiness.checks().get("migrations").message();
+        assertFalse(migMsg.contains("V2__pending_probe"));
+        assertFalse(migMsg.contains("it_should_not_exist"));
+
+        // Verify ReadyHealthServlet returns HTTP 503 with safe response body
+        ServletContext ctx = ServletTestHarness.stubServletContext();
+        ctx.setAttribute(AppBootstrapListener.CONFIG_ATTR,
+                ServerConfig.fromSources(Map.of(), new Properties(), new Properties()));
+        ctx.setAttribute(AppBootstrapListener.DB_MANAGER_ATTR, pendingDbManager);
+
+        ReadyHealthServlet servlet = new ReadyHealthServlet();
+        HttpServletRequest req = ServletTestHarness.stubRequest(
+                "GET", "/api/v1/health/ready", null, false, "127.0.0.1", "localhost", Map.of(), ctx);
+        ServletTestHarness.ResponseCapture res = ServletTestHarness.stubResponse();
+        new RequestCorrelationFilter().doFilter(req, res.response(), servlet::service);
+
+        assertEquals(503, res.status());
+        ReadyHealthResponse body = JsonCodec.mapper().readValue(res.body(), ReadyHealthResponse.class);
+        assertEquals(HealthStatus.DOWN, body.status());
+        assertEquals(HealthStatus.DOWN, body.checks().get("migrations").status());
+        assertFalse(res.body().contains("V2__pending_probe"));
+        assertFalse(res.body().contains(runtimePassword));
+        assertFalse(res.body().contains("jdbc:"));
+
+        // Readiness check must NOT have executed V2 or modified flyway_schema_history
+        try (Connection conn = runtimeDbManager.getConnection()) {
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    SELECT COUNT(*) FROM information_schema.TABLES
+                    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'it_should_not_exist'
+                    """);
+                 ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(0, rs.getInt(1));
+            }
+            try (PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM flyway_schema_history");
+                 ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(1, rs.getInt(1));
+            }
+        }
+    }
+
+    @Test
+    @Order(7)
+    void readinessReportsDownForFailedAndMissingMigrationHistory() throws Exception {
+        // 1. Failed migration entry in isolated test schema
+        try (Connection migConn = DriverManager.getConnection(dbUrl, migrationUser, migrationPassword);
+             PreparedStatement ps = migConn.prepareStatement("""
+                     INSERT INTO flyway_schema_history
+                     (installed_rank, version, description, type, script, checksum, installed_by, execution_time, success)
+                     VALUES (99, '99', 'failed probe', 'SQL', 'V99__failed.sql', 0, 'iams_migrator', 1, 0)
+                     """)) {
+            ps.executeUpdate();
+        }
+        try {
+            DatabaseManager.ReadinessResult failedResult = runtimeDbManager.checkReadiness();
+            assertFalse(failedResult.ready());
+            assertEquals(HealthStatus.UP, failedResult.checks().get("database").status());
+            assertEquals(HealthStatus.DOWN, failedResult.checks().get("migrations").status());
+        } finally {
+            try (Connection migConn = DriverManager.getConnection(dbUrl, migrationUser, migrationPassword);
+                 Statement stmt = migConn.createStatement()) {
+                stmt.executeUpdate("DELETE FROM flyway_schema_history WHERE installed_rank = 99");
+            }
+        }
+
+        // Confirm UP again before testing missing history table
+        assertTrue(runtimeDbManager.checkReadiness().ready());
+
+        // 2. Missing flyway_schema_history in isolated test schema
+        try (Connection migConn = DriverManager.getConnection(dbUrl, migrationUser, migrationPassword);
+             Statement stmt = migConn.createStatement()) {
+            if (migConn.getCatalog() == null || !migConn.getCatalog().endsWith("_test")) {
+                throw new IllegalStateException("Refusing to drop tables outside *_test schema");
+            }
+            stmt.execute("DROP TABLE flyway_schema_history");
+        }
+
+        DatabaseManager.ReadinessResult missingResult = runtimeDbManager.checkReadiness();
+        assertFalse(missingResult.ready());
+        assertEquals(HealthStatus.UP, missingResult.checks().get("database").status());
+        assertEquals(HealthStatus.DOWN, missingResult.checks().get("migrations").status());
+
+        // Verify readiness did not create flyway_schema_history
+        try (Connection conn = runtimeDbManager.getConnection();
+             PreparedStatement ps = conn.prepareStatement("""
+                     SELECT COUNT(*) FROM information_schema.TABLES
+                     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'flyway_schema_history'
+                     """);
+             ResultSet rs = ps.executeQuery()) {
+            assertTrue(rs.next());
+            assertEquals(0, rs.getInt(1));
+        }
+
+        // Restore isolated test schema cleanly via MigrationRunner
+        try (Connection migConn = DriverManager.getConnection(dbUrl, migrationUser, migrationPassword);
+             Statement stmt = migConn.createStatement()) {
+            stmt.execute("DROP TABLE IF EXISTS it_tx_probe");
+            stmt.execute("DROP TABLE IF EXISTS audit_log");
+        }
+        MigrationRunner.migrate(dbUrl, migrationUser, migrationPassword);
+        assertTrue(runtimeDbManager.checkReadiness().ready());
     }
 
     private static int countProbeRows(String marker) throws SQLException {
