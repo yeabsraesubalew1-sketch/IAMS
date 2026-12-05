@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="https://jakarta.ee/xml/ns/jakartaee https://jakarta.ee/xml/ns/jakartaee/web-app_6_0.xsd"
+         version="6.0">
+
+    <display-name>IAMS Server</display-name>
+
+    <!-- Filters (declared in deterministic execution order) -->
+    <filter>
+        <filter-name>RequestCorrelationFilter</filter-name>
+        <filter-class>et.edu.dbu.iams.server.filter.RequestCorrelationFilter</filter-class>
+    </filter>
+    <filter-mapping>
+        <filter-name>RequestCorrelationFilter</filter-name>
+        <url-pattern>/*</url-pattern>
+    </filter-mapping>
+
+    <filter>
+        <filter-name>TransportSecurityFilter</filter-name>
+        <filter-class>et.edu.dbu.iams.server.filter.TransportSecurityFilter</filter-class>
+    </filter>
+    <filter-mapping>
+        <filter-name>TransportSecurityFilter</filter-name>
+        <url-pattern>/*</url-pattern>
+    </filter-mapping>
+
+    <!-- Health & Infrastructure Servlets -->
+    <servlet>
+        <servlet-name>LiveHealthServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.health.LiveHealthServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>LiveHealthServlet</servlet-name>
+        <url-pattern>/api/v1/health/live</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
+        <servlet-name>ReadyHealthServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.health.ReadyHealthServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>ReadyHealthServlet</servlet-name>
+        <url-pattern>/api/v1/health/ready</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
+        <servlet-name>ApiNotFoundServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.ApiNotFoundServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>ApiNotFoundServlet</servlet-name>
+        <url-pattern>/api/v1/*</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
+        <servlet-name>GlobalErrorServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.error.GlobalErrorServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>GlobalErrorServlet</servlet-name>
+        <url-pattern>/internal/error</url-pattern>
+    </servlet-mapping>
+
+    <!-- Deterministic JSON Error Pages -->
+    <error-page>
+        <error-code>404</error-code>
+        <location>/internal/error</location>
+    </error-page>
+    <error-page>
+        <error-code>405</error-code>
+        <location>/internal/error</location>
+    </error-page>
+    <error-page>
+        <error-code>500</error-code>
+        <location>/internal/error</location>
+    </error-page>
+    <error-page>
+        <exception-type>java.lang.Throwable</exception-type>
+        <location>/internal/error</location>
+    </error-page>
+</web-app>

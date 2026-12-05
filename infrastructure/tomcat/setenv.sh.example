@@ -1,0 +1,11 @@
+#!/usr/bin/env sh
+# Example Tomcat 10.1 Linux/macOS environment script (copy to $CATALINA_BASE/bin/setenv.sh)
+# Do not commit real passwords to version control.
+
+export IAMS_DB_URL="jdbc:mysql://127.0.0.1:3306/iams?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8"
+export IAMS_DB_USER="iams_runtime"
+export IAMS_DB_PASSWORD="CHANGE_ME_RUNTIME_PASSWORD"
+export IAMS_TIMEZONE="Africa/Addis_Ababa"
+export IAMS_TRUST_PROXY="false"
+export IAMS_TRUSTED_PROXIES=""
+export IAMS_LOG_LEVEL="INFO"

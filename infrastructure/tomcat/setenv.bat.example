@@ -1,0 +1,11 @@
+@echo off
+rem Example Tomcat 10.1 Windows environment script (copy to %CATALINA_BASE%\bin\setenv.bat)
+rem Do not commit real passwords to version control.
+
+set "IAMS_DB_URL=jdbc:mysql://127.0.0.1:3306/iams?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8"
+set "IAMS_DB_USER=iams_runtime"
+set "IAMS_DB_PASSWORD=CHANGE_ME_RUNTIME_PASSWORD"
+set "IAMS_TIMEZONE=Africa/Addis_Ababa"
+set "IAMS_TRUST_PROXY=false"
+set "IAMS_TRUSTED_PROXIES="
+set "IAMS_LOG_LEVEL=INFO"

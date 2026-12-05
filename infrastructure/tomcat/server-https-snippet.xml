@@ -1,0 +1,17 @@
+<!--
+  Reference Apache Tomcat 10.1 HTTPS Connector snippet (TLS 1.2+ enforced).
+  Place inside <Service name="Catalina"> in $CATALINA_BASE/conf/server.xml.
+  Do NOT commit production keystores or passwords to version control.
+-->
+<Connector port="8443"
+           protocol="org.apache.coyote.http11.Http11NioProtocol"
+           maxThreads="150"
+           SSLEnabled="true"
+           scheme="https"
+           secure="true">
+    <SSLHostConfig protocols="TLSv1.2+TLSv1.3">
+        <Certificate certificateKeystoreFile="${catalina.base}/conf/iams-keystore.p12"
+                     certificateKeystorePassword="${IAMS_KEYSTORE_PASSWORD}"
+                     certificateKeystoreType="PKCS12"/>
+    </SSLHostConfig>
+</Connector>
