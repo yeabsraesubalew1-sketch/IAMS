@@ -14,7 +14,7 @@
 <BorderPane xmlns="http://javafx.com/javafx/21"
             xmlns:fx="http://javafx.com/fxml/1"
             fx:controller="et.edu.dbu.iams.desktop.ui.MainShellController"
-            prefWidth="1280" prefHeight="760"
+            prefWidth="1024" prefHeight="640"
             styleClass="root-pane">
 
     <top>
@@ -29,6 +29,9 @@
             <Region HBox.hgrow="ALWAYS"/>
             <VBox alignment="CENTER_RIGHT" spacing="4">
                 <HBox alignment="CENTER_RIGHT" spacing="10">
+                    <Label fx:id="sessionUserLabel" text="Not signed in" styleClass="session-user-label"/>
+                    <Button fx:id="logoutButton" text="Sign Out" onAction="#onLogoutClicked"
+                            styleClass="secondary-button" visible="false" managed="false"/>
                     <Label fx:id="connectivityBadge" text="Checking..." styleClass="connectivity-badge"/>
                     <Button fx:id="refreshButton" text="Refresh Status" onAction="#onRefreshHealthClicked" styleClass="action-button"/>
                 </HBox>
@@ -38,7 +41,7 @@
     </top>
 
     <left>
-        <VBox spacing="8" prefWidth="240" styleClass="sidebar">
+        <VBox spacing="8" prefWidth="210" styleClass="sidebar">
             <padding>
                 <Insets top="16" right="12" bottom="16" left="12"/>
             </padding>

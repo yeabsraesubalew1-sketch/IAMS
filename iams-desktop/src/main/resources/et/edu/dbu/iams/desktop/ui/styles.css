@@ -161,3 +161,46 @@
     -fx-text-fill: #2d3748;
     -fx-font-size: 12px;
 }
+
+.session-user-label {
+    -fx-text-fill: #e2e8f0;
+    -fx-font-size: 12px;
+    -fx-font-weight: bold;
+}
+
+.secondary-button {
+    -fx-background-color: #3b4d66;
+    -fx-text-fill: #ffffff;
+    -fx-font-weight: bold;
+    -fx-padding: 6 12 6 12;
+    -fx-background-radius: 4;
+    -fx-cursor: hand;
+}
+
+.secondary-button:hover {
+    -fx-background-color: #4c6280;
+}
+
+.form-panel {
+    -fx-background-color: #f8fafc;
+    -fx-border-color: #cbd5e0;
+    -fx-border-radius: 6;
+    -fx-background-radius: 6;
+}
+
+.form-heading {
+    -fx-font-size: 15px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #162b4d;
+}
+
+.success-banner {
+    -fx-background-color: #f0fff4;
+    -fx-border-color: #9ae6b4;
+    -fx-border-radius: 6;
+    -fx-background-radius: 6;
+}
+
+.success-banner-text {
+    -fx-text-fill: #22543d;
+}

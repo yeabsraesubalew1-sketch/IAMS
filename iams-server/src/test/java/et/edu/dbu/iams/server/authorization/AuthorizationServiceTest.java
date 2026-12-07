@@ -1,0 +1,193 @@
+package et.edu.dbu.iams.server.authorization;
+
+import et.edu.dbu.iams.contracts.AffiliationCode;
+import et.edu.dbu.iams.contracts.InventoryScopeDto;
+import et.edu.dbu.iams.contracts.InventoryScopeMode;
+import et.edu.dbu.iams.contracts.OperationalRoleCode;
+import et.edu.dbu.iams.server.audit.AuditEvent;
+import et.edu.dbu.iams.server.audit.AuditWriter;
+import et.edu.dbu.iams.server.auth.AuthenticatedPrincipal;
+import et.edu.dbu.iams.server.db.TransactionManager;
+import et.edu.dbu.iams.server.error.ApiException;
+import et.edu.dbu.iams.server.user.UserAccountService;
+import org.junit.jupiter.api.Test;
+
+import javax.sql.DataSource;
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class AuthorizationServiceTest {
+
+    @Test
+    void rolePermissionCatalogMatchesSrsTable32() {
+        // Admin: full user/policy/audit/cost/disposal approval, NO operational Stage 1/2/transfer/borrowing approval
+        Set<Permission> adminPerms = RolePermissionCatalog.permissionsFor(OperationalRoleCode.INSTITUTIONAL_ADMINISTRATOR);
+        assertTrue(adminPerms.contains(Permission.USER_ACCOUNT_MANAGE));
+        assertTrue(adminPerms.contains(Permission.ORG_POLICY_MANAGE));
+        assertTrue(adminPerms.contains(Permission.ESCALATION_QUEUE_REASSIGN));
+        assertTrue(adminPerms.contains(Permission.ACQUISITION_COST_CORRECTION_APPROVE));
+        assertTrue(adminPerms.contains(Permission.INCIDENT_HOLD_RELEASE));
+        assertTrue(adminPerms.contains(Permission.DISPOSAL_APPROVE));
+        assertTrue(adminPerms.contains(Permission.AUDIT_READ_ALL));
+        assertFalse(adminPerms.contains(Permission.PROVISION_STAGE1_APPROVE));
+        assertFalse(adminPerms.contains(Permission.PROVISION_STAGE2_APPROVE));
+        assertFalse(adminPerms.contains(Permission.TRANSFER_APPROVE));
+        assertFalse(adminPerms.contains(Permission.BORROWING_APPROVE));
+
+        // Custodian: zero operational approvals, zero user management, zero audit log reading
+        Set<Permission> custodianPerms = RolePermissionCatalog.permissionsFor(OperationalRoleCode.ASSET_CUSTODIAN);
+        assertTrue(custodianPerms.contains(Permission.TRANSFER_HANDOVER));
+        assertTrue(custodianPerms.contains(Permission.BORROWING_HANDOVER));
+        assertFalse(custodianPerms.contains(Permission.PROVISION_STAGE1_APPROVE));
+        assertFalse(custodianPerms.contains(Permission.PROVISION_STAGE2_APPROVE));
+        assertFalse(custodianPerms.contains(Permission.BORROWING_APPROVE));
+        assertFalse(custodianPerms.contains(Permission.TRANSFER_APPROVE));
+        assertFalse(custodianPerms.contains(Permission.USER_ACCOUNT_READ));
+        assertFalse(custodianPerms.contains(Permission.AUDIT_READ_ALL));
+
+        // Requester / Technician / Inspector audit isolation
+        assertFalse(RolePermissionCatalog.permissionsFor(OperationalRoleCode.REQUESTER).contains(Permission.AUDIT_READ_DEPARTMENT));
+        assertFalse(RolePermissionCatalog.permissionsFor(OperationalRoleCode.TECHNICIAN).contains(Permission.PROVISION_STAGE1_APPROVE));
+        assertFalse(RolePermissionCatalog.permissionsFor(OperationalRoleCode.INSPECTOR).contains(Permission.ALLOCATION_MANAGE));
+        assertTrue(RolePermissionCatalog.permissionsFor(OperationalRoleCode.INSPECTOR).contains(Permission.VERIFICATION_EXECUTE));
+    }
+
+    @Test
+    void affiliationsGrantZeroPermissionsAndMultiRoleScopeDoesNotLeakGlobalScope() {
+        List<AuditEvent> recordedDenials = new ArrayList<>();
+        AuthorizationService authService = newAuthorizationService(recordedDenials);
+
+        // User with descriptive affiliations only and zero operational roles
+        AuthenticatedPrincipal affiliationOnly = principal(10L, "DBU-10", Set.of(), Set.of(1L), null);
+        AuthorizationDecision noRoleDecision = authService.evaluate(
+                affiliationOnly, Permission.INCIDENT_REPORT, ResourceScope.global(), SeparationOfDutiesContext.none());
+        assertFalse(noRoleDecision.allowed());
+
+        // Multi-role user: INSTITUTIONAL_ADMINISTRATOR (global) + DEPARTMENT_SUPERVISOR (dept 1 only)
+        AuthenticatedPrincipal adminAndSup = principal(
+                20L,
+                "DBU-20",
+                Set.of(OperationalRoleCode.INSTITUTIONAL_ADMINISTRATOR, OperationalRoleCode.DEPARTMENT_SUPERVISOR),
+                Set.of(1L),
+                null
+        );
+        // Allowed to manage users globally via Admin role
+        assertTrue(authService.evaluate(
+                adminAndSup, Permission.USER_ACCOUNT_MANAGE, ResourceScope.forDepartment(99L), SeparationOfDutiesContext.none()
+        ).allowed());
+        // Allowed Stage 1 approval ONLY in permanent department 1, NEVER in department 2!
+        assertTrue(authService.evaluate(
+                adminAndSup, Permission.PROVISION_STAGE1_APPROVE, ResourceScope.forDepartment(1L), SeparationOfDutiesContext.none()
+        ).allowed());
+        assertFalse(authService.evaluate(
+                adminAndSup, Permission.PROVISION_STAGE1_APPROVE, ResourceScope.forDepartment(2L), SeparationOfDutiesContext.none()
+        ).allowed());
+    }
+
+    @Test
+    void selfRoleGrantAndSodAndInventoryScopeChecksWorkAndRecordDenials() {
+        List<AuditEvent> recordedDenials = new ArrayList<>();
+        AuthorizationService authService = newAuthorizationService(recordedDenials);
+
+        AuthenticatedPrincipal admin = principal(
+                1L, "DBU-ADM-1", Set.of(OperationalRoleCode.INSTITUTIONAL_ADMINISTRATOR), Set.of(), null);
+        assertThrows(ApiException.class, () -> authService.requireAuthorized(
+                admin,
+                Permission.USER_ACCOUNT_MANAGE,
+                ResourceScope.global(),
+                SeparationOfDutiesContext.forbidSelfTarget(1L),
+                "USER_ACCOUNT",
+                "1",
+                "req-self-grant"
+        ));
+        assertEquals(1, recordedDenials.size());
+        assertEquals("SELF_ROLE_GRANT_DENIED", recordedDenials.get(0).actionType());
+
+        // Same Person ID across distinct user IDs still violates SoD
+        AuthenticatedPrincipal stage2Actor = principal(
+                55L, "DBU-SAME-PERSON", Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(), InventoryScopeDto.institutionWide());
+        AuthorizationDecision sodDeny = authService.evaluate(
+                stage2Actor,
+                Permission.PROVISION_STAGE2_APPROVE,
+                ResourceScope.forInventory(1L, null),
+                SeparationOfDutiesContext.distinctFromActors(Set.of(44L), Set.of("dbu-same-person"))
+        );
+        assertFalse(sodDeny.allowed());
+        assertEquals("SEPARATION_OF_DUTIES_VIOLATION", sodDeny.reasonCode());
+
+        // Restricted Asset Manager scope allows dept 10 only, rejects dept 20 and rejects empty restricted scope
+        AuthenticatedPrincipal restrictedMgr = principal(
+                70L,
+                "DBU-MGR-70",
+                Set.of(OperationalRoleCode.ASSET_MANAGER),
+                Set.of(),
+                new InventoryScopeDto(InventoryScopeMode.RESTRICTED, Set.of(10L), Set.of())
+        );
+        assertTrue(authService.evaluate(
+                restrictedMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(10L, null), SeparationOfDutiesContext.none()
+        ).allowed());
+        assertFalse(authService.evaluate(
+                restrictedMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(20L, null), SeparationOfDutiesContext.none()
+        ).allowed());
+
+        assertThrows(ApiException.class, () -> UserAccountService.validateScopeShape(
+                new InventoryScopeDto(InventoryScopeMode.RESTRICTED, Set.of(), Set.of())
+        ));
+    }
+
+    private static AuthorizationService newAuthorizationService(List<AuditEvent> recorded) {
+        DataSource noopDs = (DataSource) Proxy.newProxyInstance(
+                AuthorizationServiceTest.class.getClassLoader(),
+                new Class<?>[]{DataSource.class},
+                (proxy, method, args) -> {
+                    if ("getConnection".equals(method.getName())) {
+                        return Proxy.newProxyInstance(
+                                AuthorizationServiceTest.class.getClassLoader(),
+                                new Class<?>[]{Connection.class},
+                                (p, m, a) -> switch (m.getName()) {
+                                    case "getAutoCommit" -> true;
+                                    case "isClosed" -> false;
+                                    default -> null;
+                                }
+                        );
+                    }
+                    return null;
+                }
+        );
+        TransactionManager tx = new TransactionManager(noopDs);
+        AuditWriter writer = (connection, event) -> recorded.add(event);
+        return new AuthorizationService(new AuthorizationDenialRecorder(tx, writer));
+    }
+
+    private static AuthenticatedPrincipal principal(
+            long userId,
+            String personId,
+            Set<OperationalRoleCode> roles,
+            Set<Long> depts,
+            InventoryScopeDto scope
+    ) {
+        return new AuthenticatedPrincipal(
+                100L,
+                userId,
+                personId,
+                personId.toUpperCase(),
+                "user" + userId,
+                "User " + userId,
+                1L,
+                roles,
+                Set.of(AffiliationCode.EMPLOYEE),
+                depts,
+                scope,
+                RolePermissionCatalog.capabilitiesForRoles(roles),
+                30
+        );
+    }
+}

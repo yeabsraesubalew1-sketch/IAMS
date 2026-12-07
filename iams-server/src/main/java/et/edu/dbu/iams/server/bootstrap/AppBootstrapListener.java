@@ -18,6 +18,7 @@ public class AppBootstrapListener implements ServletContextListener {
 
     public static final String CONFIG_ATTR = "iams.serverConfig";
     public static final String DB_MANAGER_ATTR = "iams.databaseManager";
+    public static final String SERVICES_ATTR = "iams.serverServices";
 
     private static final Logger log = LoggerFactory.getLogger(AppBootstrapListener.class);
 
@@ -30,6 +31,18 @@ public class AppBootstrapListener implements ServletContextListener {
 
         DatabaseManager databaseManager = DatabaseManager.initialize(config);
         context.setAttribute(DB_MANAGER_ATTR, databaseManager);
+
+        if (config.isDatabaseConfigured()) {
+            try {
+                ServerServices services = ServerServices.createDefault(config, databaseManager);
+                context.setAttribute(SERVICES_ATTR, services);
+                log.info("IAMS backend application services initialized.");
+            } catch (RuntimeException ex) {
+                log.error("Failed to initialize backend services; protected endpoints will fail closed.", ex);
+            }
+        } else {
+            log.warn("Database is unconfigured; M01 services deferred until DB configuration is provided.");
+        }
     }
 
     @Override
@@ -67,5 +80,10 @@ public class AppBootstrapListener implements ServletContextListener {
     public static DatabaseManager getDatabaseManager(ServletContext context) {
         Object attr = context.getAttribute(DB_MANAGER_ATTR);
         return attr instanceof DatabaseManager db ? db : null;
+    }
+
+    public static ServerServices getServices(ServletContext context) {
+        Object attr = context.getAttribute(SERVICES_ATTR);
+        return attr instanceof ServerServices services ? services : null;
     }
 }

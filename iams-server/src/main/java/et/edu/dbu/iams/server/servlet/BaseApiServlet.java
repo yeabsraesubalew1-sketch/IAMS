@@ -12,6 +12,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 /**
@@ -27,7 +29,11 @@ public abstract class BaseApiServlet extends HttpServlet {
             throws ServletException, IOException {
         String requestId = RequestCorrelationFilter.getRequestId(req);
         try {
-            super.service(req, resp);
+            if ("PATCH".equalsIgnoreCase(req.getMethod())) {
+                doPatch(req, resp);
+            } else {
+                super.service(req, resp);
+            }
         } catch (ApiException ex) {
             log.warn("Request failed: {} {} -> status={}, code={}",
                     req.getMethod(), req.getRequestURI(), ex.getHttpStatus(), ex.getErrorCode());
@@ -51,6 +57,20 @@ public abstract class BaseApiServlet extends HttpServlet {
 
     protected <T> T readJson(HttpServletRequest req, Class<T> type) throws IOException {
         return JsonCodec.readJson(req, type);
+    }
+
+    protected <T> T readOptionalJson(HttpServletRequest req, Class<T> type) throws IOException {
+        try (InputStream in = req.getInputStream()) {
+            byte[] bytes = in.readAllBytes();
+            if (bytes.length == 0) {
+                return null;
+            }
+            String raw = new String(bytes, StandardCharsets.UTF_8);
+            if (raw.isBlank()) {
+                return null;
+            }
+            return JsonCodec.readJson(raw, type);
+        }
     }
 
     protected void writeJson(HttpServletResponse resp, int status, Object payload) throws IOException {
@@ -78,6 +98,10 @@ public abstract class BaseApiServlet extends HttpServlet {
 
     @Override
     protected void doDelete(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        writeMethodNotAllowed(req, resp);
+    }
+
+    protected void doPatch(HttpServletRequest req, HttpServletResponse resp) throws IOException {
         writeMethodNotAllowed(req, resp);
     }
 

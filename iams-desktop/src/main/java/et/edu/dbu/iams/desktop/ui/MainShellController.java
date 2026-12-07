@@ -1,9 +1,17 @@
 package et.edu.dbu.iams.desktop.ui;
 
+import et.edu.dbu.iams.contracts.AuthPolicyUpdateRequest;
+import et.edu.dbu.iams.contracts.BootstrapAdminRequest;
+import et.edu.dbu.iams.contracts.CapabilityCode;
+import et.edu.dbu.iams.contracts.DeactivateUserResponse;
 import et.edu.dbu.iams.contracts.HealthCheckItem;
 import et.edu.dbu.iams.contracts.HealthStatus;
 import et.edu.dbu.iams.contracts.LiveHealthResponse;
+import et.edu.dbu.iams.contracts.LoginRequest;
+import et.edu.dbu.iams.contracts.PasswordChangeRequest;
 import et.edu.dbu.iams.contracts.ReadyHealthResponse;
+import et.edu.dbu.iams.contracts.SessionInfoResponse;
+import et.edu.dbu.iams.contracts.UserSummaryDto;
 import et.edu.dbu.iams.desktop.config.DesktopConfig;
 import et.edu.dbu.iams.desktop.http.ApiClientException;
 import et.edu.dbu.iams.desktop.http.IamsHttpClient;
@@ -17,7 +25,11 @@ import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
+import javafx.scene.control.PasswordField;
 import javafx.scene.control.ProgressIndicator;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.control.TextArea;
+import javafx.scene.control.TextField;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
@@ -29,14 +41,23 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 /**
  * Controller for the primary JavaFX application shell.
- * Hosts extensible navigation, asynchronous health checks, and neutral M00 status presentation.
+ * Coordinates asynchronous health monitoring, one-time loopback bootstrap setup,
+ * cookie-backed session authentication, logout, 401 session-expiry transitions,
+ * and capability-scoped navigation visibility (UI hint only; server remains authoritative).
  */
 public class MainShellController {
+
+    public static final String NAV_FOUNDATION_ID = "foundation-overview";
+    public static final String NAV_ACCESS_ID = "auth-access";
+    public static final String NAV_SESSION_ID = "session-profile";
+    public static final String NAV_USERS_ID = "user-governance";
 
     private static final Logger log = LoggerFactory.getLogger(MainShellController.class);
     private static final DateTimeFormatter TIME_FMT =
@@ -46,6 +67,10 @@ public class MainShellController {
     private Label titleLabel;
     @FXML
     private Label subtitleLabel;
+    @FXML
+    private Label sessionUserLabel;
+    @FXML
+    private Button logoutButton;
     @FXML
     private Label backendUrlLabel;
     @FXML
@@ -66,10 +91,11 @@ public class MainShellController {
 
     private DesktopConfig config;
     private IamsHttpClient httpClient;
+    private volatile SessionInfoResponse currentSession;
+    private volatile boolean bootstrapAvailable;
 
-    // Neutral foundation view labels updated asynchronously
+    // Foundation status view
     private VBox foundationView;
-    private Label foundationHeadingLabel;
     private Label foundationBackendValue;
     private Label liveStatusValue;
     private Label readyStatusValue;
@@ -80,9 +106,44 @@ public class MainShellController {
     private VBox errorBanner;
     private Label errorMessageLabel;
 
+    // Access (Login + Bootstrap) view
+    private ScrollPane accessScrollView;
+    private VBox bootstrapCard;
+    private TextField bootstrapPersonIdField;
+    private TextField bootstrapUsernameField;
+    private TextField bootstrapEmailField;
+    private TextField bootstrapDisplayNameField;
+    private PasswordField bootstrapPasswordField;
+    private PasswordField bootstrapChallengeField;
+    private TextField loginIdentifierField;
+    private PasswordField loginPasswordField;
+    private Label accessFeedbackLabel;
+
+    // Authenticated Session & Password view
+    private VBox sessionProfileView;
+    private Label profileSummaryLabel;
+    private PasswordField currentPasswordField;
+    private PasswordField newPasswordField;
+    private Label passwordFeedbackLabel;
+
+    // Capability-gated Users & Governance view
+    private ScrollPane usersGovernanceView;
+    private TextField userSearchField;
+    private TextArea usersResultArea;
+    private TextField targetUserIdField;
+    private TextField lifecycleReasonField;
+    private TextField policyTimeoutField;
+    private Label governanceFeedbackLabel;
+
     public void initializeContext(DesktopConfig config, IamsHttpClient httpClient) {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.httpClient = Objects.requireNonNull(httpClient, "httpClient must not be null");
+        this.httpClient.setUnauthorizedListener(ex -> {
+            this.currentSession = null;
+            runOnFxThread(() ->
+                    handleSessionExpired("Session expired or invalidated. Please sign in again.")
+            );
+        });
         if (backendUrlLabel != null) {
             backendUrlLabel.setText(config.backendBaseUri().toString());
         }
@@ -94,9 +155,12 @@ public class MainShellController {
     @FXML
     public void initialize() {
         titleLabel.setText("Institutional Asset Management System (IAMS)");
-        subtitleLabel.setText("Debre Berhan University • Release 1.0 Technical Foundation");
+        subtitleLabel.setText("Debre Berhan University • Release 1.0");
 
         buildFoundationView();
+        buildAccessView();
+        buildSessionProfileView();
+        buildUsersGovernanceView();
         configureNavigation();
 
         if (config != null) {
@@ -115,6 +179,11 @@ public class MainShellController {
     @FXML
     public void onRefreshHealthClicked() {
         refreshBackendHealth();
+    }
+
+    @FXML
+    public void onLogoutClicked() {
+        logoutAsync();
     }
 
     public CompletableFuture<Void> refreshBackendHealth() {
@@ -151,12 +220,192 @@ public class MainShellController {
                 });
     }
 
+    public CompletableFuture<SessionInfoResponse> initializeSessionAsync() {
+        if (httpClient == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        runOnFxThread(() -> beginLoading("Checking existing session..."));
+        return httpClient.sendAsync("GET", "/api/v1/auth/session", null, null, SessionInfoResponse.class, false)
+                .handle((session, err) -> {
+                    if (err == null && session != null) {
+                        this.currentSession = session;
+                        runOnFxThread(() -> {
+                            applyAuthenticatedSession(session);
+                            endLoading("Session active for " + session.username() + ".");
+                        });
+                        return session;
+                    }
+                    this.currentSession = null;
+                    checkBootstrapAvailabilityAsync();
+                    runOnFxThread(() -> {
+                        applyUnauthenticatedState(null);
+                        endLoading("Sign in required.");
+                    });
+                    return null;
+                });
+    }
+
+    public CompletableFuture<Boolean> checkBootstrapAvailabilityAsync() {
+        if (httpClient == null) {
+            return CompletableFuture.completedFuture(false);
+        }
+        return httpClient.checkBootstrapStatus()
+                .handle((status, err) -> {
+                    boolean available = err == null && status != null && status.available();
+                    this.bootstrapAvailable = available;
+                    runOnFxThread(() -> {
+                        bootstrapCard.setVisible(available);
+                        bootstrapCard.setManaged(available);
+                    });
+                    return available;
+                });
+    }
+
+    public CompletableFuture<SessionInfoResponse> loginAsync(String identifier, String password) {
+        if (httpClient == null) {
+            return CompletableFuture.failedFuture(new IllegalStateException("HTTP client not initialized"));
+        }
+        runOnFxThread(() -> {
+            beginLoading("Signing in...");
+            accessFeedbackLabel.setText("");
+        });
+        return httpClient.login(new LoginRequest(identifier, password))
+                .handle((session, err) -> {
+                    if (err != null) {
+                        Throwable cause = unwrap(err);
+                        runOnFxThread(() -> {
+                            accessFeedbackLabel.setText(formatErrorMessage(cause));
+                            endLoading("Sign in failed.");
+                        });
+                        throw new RuntimeException(cause);
+                    }
+                    this.currentSession = session;
+                    runOnFxThread(() -> {
+                        if (loginPasswordField != null) {
+                            loginPasswordField.clear();
+                        }
+                        applyAuthenticatedSession(session);
+                        endLoading("Signed in as " + session.username() + ".");
+                    });
+                    return session;
+                });
+    }
+
+    public CompletableFuture<UserSummaryDto> bootstrapAsync(
+            String challengeToken,
+            BootstrapAdminRequest request
+    ) {
+        if (httpClient == null) {
+            return CompletableFuture.failedFuture(new IllegalStateException("HTTP client not initialized"));
+        }
+        runOnFxThread(() -> {
+            beginLoading("Completing one-time administrator bootstrap...");
+            accessFeedbackLabel.setText("");
+        });
+        return httpClient.bootstrapAdmin(challengeToken, request)
+                .handle((created, err) -> {
+                    if (err != null) {
+                        Throwable cause = unwrap(err);
+                        runOnFxThread(() -> {
+                            accessFeedbackLabel.setText(formatErrorMessage(cause));
+                            endLoading("Bootstrap failed.");
+                        });
+                        throw new RuntimeException(cause);
+                    }
+                    this.bootstrapAvailable = false;
+                    runOnFxThread(() -> {
+                        if (bootstrapPasswordField != null) bootstrapPasswordField.clear();
+                        if (bootstrapChallengeField != null) bootstrapChallengeField.clear();
+                        bootstrapCard.setVisible(false);
+                        bootstrapCard.setManaged(false);
+                        accessFeedbackLabel.setText(
+                                "Initial Institutional Administrator '" + created.username()
+                                        + "' created. Bootstrap permanently disabled; please sign in."
+                        );
+                        endLoading("Bootstrap complete.");
+                    });
+                    return created;
+                });
+    }
+
+    public CompletableFuture<Void> logoutAsync() {
+        if (httpClient == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        runOnFxThread(() -> beginLoading("Signing out..."));
+        return httpClient.logout()
+                .handle((ignored, err) -> {
+                    this.currentSession = null;
+                    runOnFxThread(() -> {
+                        applyUnauthenticatedState("Signed out cleanly.");
+                        endLoading("Signed out.");
+                    });
+                    return null;
+                });
+    }
+
+    public CompletableFuture<Void> changePasswordAsync(String currentPassword, String newPassword) {
+        if (httpClient == null) {
+            return CompletableFuture.failedFuture(new IllegalStateException("HTTP client not initialized"));
+        }
+        runOnFxThread(() -> {
+            beginLoading("Updating password...");
+            passwordFeedbackLabel.setText("");
+        });
+        return httpClient.changeOwnPassword(new PasswordChangeRequest(currentPassword, newPassword))
+                .handle((ignored, err) -> {
+                    if (err != null) {
+                        Throwable cause = unwrap(err);
+                        runOnFxThread(() -> {
+                            passwordFeedbackLabel.setText(formatErrorMessage(cause));
+                            endLoading("Password update failed.");
+                        });
+                        throw new RuntimeException(cause);
+                    }
+                    runOnFxThread(() -> {
+                        if (currentPasswordField != null) currentPasswordField.clear();
+                        if (newPasswordField != null) newPasswordField.clear();
+                        handleSessionExpired("Password changed. All sessions were invalidated; please sign in again.");
+                        endLoading("Password changed.");
+                    });
+                    return null;
+                });
+    }
+
+    public SessionInfoResponse getCurrentSession() {
+        return currentSession;
+    }
+
+    public boolean isBootstrapAvailable() {
+        return bootstrapAvailable;
+    }
+
+    public String getSelectedNavigationId() {
+        NavigationItem selected = navigationListView != null
+                ? navigationListView.getSelectionModel().getSelectedItem()
+                : null;
+        return selected != null ? selected.id() : null;
+    }
+
+    public void selectNavigationItem(String id) {
+        for (NavigationItem item : navigationItems) {
+            if (item.id().equals(id)) {
+                navigationListView.getSelectionModel().select(item);
+                return;
+            }
+        }
+    }
+
     public String getConnectivityBadgeText() {
         return connectivityBadge != null ? connectivityBadge.getText() : "";
     }
 
     public String getStatusText() {
         return statusLabel != null ? statusLabel.getText() : "";
+    }
+
+    public String getSessionUserText() {
+        return sessionUserLabel != null ? sessionUserLabel.getText() : "";
     }
 
     public boolean isLoadingIndicatorVisible() {
@@ -173,6 +422,84 @@ public class MainShellController {
 
     public String getReadyStatusText() {
         return readyStatusValue != null ? readyStatusValue.getText() : "";
+    }
+
+    private void applyAuthenticatedSession(SessionInfoResponse session) {
+        this.currentSession = session;
+        if (sessionUserLabel != null) {
+            String roleSummary = session.roles().stream().map(Enum::name).collect(Collectors.joining(", "));
+            sessionUserLabel.setText(session.displayName() + " (" + session.username() + ") [" + roleSummary + "]");
+        }
+        if (logoutButton != null) {
+            logoutButton.setVisible(true);
+            logoutButton.setManaged(true);
+        }
+        if (profileSummaryLabel != null) {
+            profileSummaryLabel.setText(
+                    "User ID: " + session.userId()
+                            + "\nPerson ID: " + session.institutionalPersonId()
+                            + "\nRoles: " + session.roles()
+                            + "\nAffiliations: " + session.affiliations()
+                            + "\nDepartments: " + session.departmentIds()
+                            + "\nSession Timeout (min): " + session.sessionInactivityTimeoutMinutes()
+            );
+        }
+        rebuildNavigationForSession(session);
+        selectNavigationItem(NAV_SESSION_ID);
+    }
+
+    private void handleSessionExpired(String notice) {
+        applyUnauthenticatedState(notice);
+    }
+
+    private void applyUnauthenticatedState(String notice) {
+        this.currentSession = null;
+        if (sessionUserLabel != null) {
+            sessionUserLabel.setText("Not signed in");
+        }
+        if (logoutButton != null) {
+            logoutButton.setVisible(false);
+            logoutButton.setManaged(false);
+        }
+        if (accessFeedbackLabel != null && notice != null) {
+            accessFeedbackLabel.setText(notice);
+        }
+        rebuildNavigationForSession(null);
+        selectNavigationItem(NAV_ACCESS_ID);
+    }
+
+    private void rebuildNavigationForSession(SessionInfoResponse session) {
+        navigationItems.clear();
+        navigationItems.add(new NavigationItem(
+                NAV_FOUNDATION_ID,
+                "Foundation Status",
+                "System & Connectivity",
+                () -> foundationView
+        ));
+        if (session == null) {
+            navigationItems.add(new NavigationItem(
+                    NAV_ACCESS_ID,
+                    "Sign In & Setup",
+                    "Authentication & Bootstrap",
+                    () -> accessScrollView
+            ));
+            return;
+        }
+        navigationItems.add(new NavigationItem(
+                NAV_SESSION_ID,
+                "My Session",
+                "Profile & Password",
+                () -> sessionProfileView
+        ));
+        Set<CapabilityCode> caps = session.capabilities();
+        if (caps.contains(CapabilityCode.USER_ACCOUNT_READ) || caps.contains(CapabilityCode.USER_ACCOUNT_MANAGE)) {
+            navigationItems.add(new NavigationItem(
+                    NAV_USERS_ID,
+                    "Users & Governance",
+                    caps.contains(CapabilityCode.USER_ACCOUNT_MANAGE) ? "Manage Accounts & Policy" : "Directory Read",
+                    () -> usersGovernanceView
+            ));
+        }
     }
 
     private void configureNavigation() {
@@ -203,12 +530,7 @@ public class MainShellController {
             }
         });
 
-        registerNavigationItem(new NavigationItem(
-                "foundation-overview",
-                "Foundation Status",
-                "M00 System & Connectivity",
-                () -> foundationView
-        ));
+        rebuildNavigationForSession(null);
         navigationListView.getSelectionModel().selectFirst();
     }
 
@@ -217,12 +539,12 @@ public class MainShellController {
         foundationView.setPadding(new Insets(24));
         foundationView.getStyleClass().add("content-card");
 
-        foundationHeadingLabel = new Label("IAMS Application Foundation Running");
+        Label foundationHeadingLabel = new Label("IAMS Application Foundation & Runtime Status");
         foundationHeadingLabel.getStyleClass().add("section-heading");
 
         Label introLabel = new Label(
                 "This desktop client communicates exclusively with the IAMS Jakarta Servlet backend over HTTP/JSON. "
-                        + "Future operational modules will mount into the navigation sidebar without altering the shell."
+                        + "Authentication, role evaluation, and audit logging are enforced server-side."
         );
         introLabel.setWrapText(true);
         introLabel.getStyleClass().add("muted-text");
@@ -262,6 +584,253 @@ public class MainShellController {
         errorBanner.setManaged(false);
 
         foundationView.getChildren().addAll(foundationHeadingLabel, introLabel, grid, errorBanner);
+    }
+
+    private void buildAccessView() {
+        VBox container = new VBox(16);
+        container.setPadding(new Insets(20));
+
+        VBox loginCard = new VBox(10);
+        loginCard.setPadding(new Insets(18));
+        loginCard.getStyleClass().add("content-card");
+
+        Label loginHeading = new Label("Sign In");
+        loginHeading.getStyleClass().add("section-heading");
+        loginIdentifierField = new TextField();
+        loginIdentifierField.setPromptText("Username or institutional email");
+        loginPasswordField = new PasswordField();
+        loginPasswordField.setPromptText("Password");
+
+        Button loginButton = new Button("Sign In");
+        loginButton.getStyleClass().add("action-button");
+        loginButton.setOnAction(e -> loginAsync(loginIdentifierField.getText(), loginPasswordField.getText()));
+
+        accessFeedbackLabel = new Label();
+        accessFeedbackLabel.setWrapText(true);
+        accessFeedbackLabel.getStyleClass().add("muted-text");
+
+        loginCard.getChildren().addAll(
+                loginHeading,
+                new Label("Identifier (Username or Email)"),
+                loginIdentifierField,
+                new Label("Password"),
+                loginPasswordField,
+                loginButton,
+                accessFeedbackLabel
+        );
+
+        bootstrapCard = new VBox(10);
+        bootstrapCard.setPadding(new Insets(18));
+        bootstrapCard.getStyleClass().add("form-panel");
+        bootstrapCard.setVisible(false);
+        bootstrapCard.setManaged(false);
+
+        Label bootHeading = new Label("One-Time Initial Administrator Bootstrap");
+        bootHeading.getStyleClass().add("form-heading");
+        Label bootHint = new Label("Loopback only. Generate a 10-minute challenge via BootstrapAdminCommand on the server host.");
+        bootHint.setWrapText(true);
+        bootHint.getStyleClass().add("muted-text");
+
+        bootstrapPersonIdField = new TextField();
+        bootstrapPersonIdField.setPromptText("Institutional Person ID (e.g., DBU-ADM-001)");
+        bootstrapUsernameField = new TextField();
+        bootstrapUsernameField.setPromptText("Username (3-64 chars)");
+        bootstrapEmailField = new TextField();
+        bootstrapEmailField.setPromptText("Institutional email");
+        bootstrapDisplayNameField = new TextField();
+        bootstrapDisplayNameField.setPromptText("Full display name");
+        bootstrapPasswordField = new PasswordField();
+        bootstrapPasswordField.setPromptText("Password (min 12 chars)");
+        bootstrapChallengeField = new PasswordField();
+        bootstrapChallengeField.setPromptText("One-time operator challenge token");
+
+        Button bootstrapButton = new Button("Complete Initial Bootstrap");
+        bootstrapButton.getStyleClass().add("action-button");
+        bootstrapButton.setOnAction(e -> bootstrapAsync(
+                bootstrapChallengeField.getText(),
+                new BootstrapAdminRequest(
+                        bootstrapPersonIdField.getText(),
+                        bootstrapUsernameField.getText(),
+                        bootstrapEmailField.getText(),
+                        bootstrapDisplayNameField.getText(),
+                        bootstrapPasswordField.getText()
+                )
+        ));
+
+        bootstrapCard.getChildren().addAll(
+                bootHeading, bootHint,
+                bootstrapPersonIdField, bootstrapUsernameField, bootstrapEmailField,
+                bootstrapDisplayNameField, bootstrapPasswordField, bootstrapChallengeField,
+                bootstrapButton
+        );
+
+        container.getChildren().addAll(loginCard, bootstrapCard);
+        accessScrollView = new ScrollPane(container);
+        accessScrollView.setFitToWidth(true);
+    }
+
+    private void buildSessionProfileView() {
+        sessionProfileView = new VBox(16);
+        sessionProfileView.setPadding(new Insets(24));
+        sessionProfileView.getStyleClass().add("content-card");
+
+        Label heading = new Label("Authenticated Session");
+        heading.getStyleClass().add("section-heading");
+
+        profileSummaryLabel = new Label("Not authenticated.");
+        profileSummaryLabel.setWrapText(true);
+        profileSummaryLabel.getStyleClass().add("status-value");
+
+        VBox pwdBox = new VBox(8);
+        pwdBox.setPadding(new Insets(14));
+        pwdBox.getStyleClass().add("form-panel");
+        Label pwdHeading = new Label("Change Own Password");
+        pwdHeading.getStyleClass().add("form-heading");
+        currentPasswordField = new PasswordField();
+        currentPasswordField.setPromptText("Current password");
+        newPasswordField = new PasswordField();
+        newPasswordField.setPromptText("New password (min 12 chars)");
+        passwordFeedbackLabel = new Label();
+        passwordFeedbackLabel.setWrapText(true);
+
+        Button changePwdBtn = new Button("Update Password & Re-authenticate");
+        changePwdBtn.getStyleClass().add("action-button");
+        changePwdBtn.setOnAction(e ->
+                changePasswordAsync(currentPasswordField.getText(), newPasswordField.getText()));
+
+        pwdBox.getChildren().addAll(pwdHeading, currentPasswordField, newPasswordField, changePwdBtn, passwordFeedbackLabel);
+        sessionProfileView.getChildren().addAll(heading, profileSummaryLabel, pwdBox);
+    }
+
+    private void buildUsersGovernanceView() {
+        VBox box = new VBox(12);
+        box.setPadding(new Insets(20));
+        box.getStyleClass().add("content-card");
+
+        Label heading = new Label("User Governance & Session Policy");
+        heading.getStyleClass().add("section-heading");
+
+        userSearchField = new TextField();
+        userSearchField.setPromptText("Search username, email, or Person ID");
+        Button loadUsersBtn = new Button("Search Users");
+        loadUsersBtn.getStyleClass().add("action-button");
+        loadUsersBtn.setOnAction(e -> refreshUsersDirectory());
+
+        HBox searchRow = new HBox(10, userSearchField, loadUsersBtn);
+        HBox.setHgrow(userSearchField, Priority.ALWAYS);
+
+        usersResultArea = new TextArea();
+        usersResultArea.setEditable(false);
+        usersResultArea.setPrefRowCount(10);
+
+        targetUserIdField = new TextField();
+        targetUserIdField.setPromptText("Target User ID");
+        lifecycleReasonField = new TextField();
+        lifecycleReasonField.setPromptText("Audit reason");
+
+        Button activateBtn = new Button("Activate");
+        activateBtn.getStyleClass().add("action-button");
+        activateBtn.setOnAction(e -> runUserLifecycleAction(true));
+
+        Button deactivateBtn = new Button("Deactivate");
+        deactivateBtn.getStyleClass().add("secondary-button");
+        deactivateBtn.setOnAction(e -> runUserLifecycleAction(false));
+
+        HBox lifecycleRow = new HBox(10, targetUserIdField, lifecycleReasonField, activateBtn, deactivateBtn);
+        HBox.setHgrow(lifecycleReasonField, Priority.ALWAYS);
+
+        policyTimeoutField = new TextField();
+        policyTimeoutField.setPromptText("Inactivity timeout (5-120 min)");
+        Button updatePolicyBtn = new Button("Update Session Timeout");
+        updatePolicyBtn.getStyleClass().add("action-button");
+        updatePolicyBtn.setOnAction(e -> updatePolicyFromUi());
+        HBox policyRow = new HBox(10, policyTimeoutField, updatePolicyBtn);
+
+        governanceFeedbackLabel = new Label();
+        governanceFeedbackLabel.setWrapText(true);
+
+        box.getChildren().addAll(heading, searchRow, usersResultArea, lifecycleRow, policyRow, governanceFeedbackLabel);
+        usersGovernanceView = new ScrollPane(box);
+        usersGovernanceView.setFitToWidth(true);
+    }
+
+    private void refreshUsersDirectory() {
+        if (httpClient == null) return;
+        beginLoading("Loading user accounts...");
+        httpClient.listUsers(userSearchField.getText())
+                .handle((res, err) -> {
+                    runOnFxThread(() -> {
+                        if (err != null) {
+                            governanceFeedbackLabel.setText(formatErrorMessage(unwrap(err)));
+                        } else {
+                            String formatted = res.users().stream()
+                                    .map(u -> String.format("#%d | %s | %s | %s | status=%s | roles=%s | depts=%s",
+                                            u.userId(), u.institutionalPersonId(), u.username(),
+                                            u.displayName(), u.accountStatus(), u.roles(), u.departmentIds()))
+                                    .collect(Collectors.joining("\n"));
+                            usersResultArea.setText(formatted.isEmpty() ? "No matching users found." : formatted);
+                            governanceFeedbackLabel.setText("Loaded " + res.users().size() + " user(s).");
+                        }
+                        endLoading("User lookup complete.");
+                    });
+                    return null;
+                });
+    }
+
+    private void runUserLifecycleAction(boolean activate) {
+        if (httpClient == null) return;
+        long userId;
+        try {
+            userId = Long.parseLong(targetUserIdField.getText().trim());
+        } catch (NumberFormatException ex) {
+            governanceFeedbackLabel.setText("Enter a valid numeric Target User ID.");
+            return;
+        }
+        String reason = lifecycleReasonField.getText();
+        beginLoading(activate ? "Activating user..." : "Deactivating user...");
+        if (activate) {
+            httpClient.activateUser(userId, reason).handle((res, err) -> {
+                runOnFxThread(() -> {
+                    governanceFeedbackLabel.setText(err != null
+                            ? formatErrorMessage(unwrap(err))
+                            : "Activated user #" + res.userId());
+                    endLoading("Activation request finished.");
+                });
+                return null;
+            });
+        } else {
+            httpClient.deactivateUser(userId, reason).handle((DeactivateUserResponse res, Throwable err) -> {
+                runOnFxThread(() -> {
+                    governanceFeedbackLabel.setText(err != null
+                            ? formatErrorMessage(unwrap(err))
+                            : "Deactivated user #" + res.user().userId()
+                                    + " (escalated items: " + res.escalatedWorkflowItemCount() + ")");
+                    endLoading("Deactivation request finished.");
+                });
+                return null;
+            });
+        }
+    }
+
+    private void updatePolicyFromUi() {
+        if (httpClient == null) return;
+        int minutes;
+        try {
+            minutes = Integer.parseInt(policyTimeoutField.getText().trim());
+        } catch (NumberFormatException ex) {
+            governanceFeedbackLabel.setText("Enter an integer between 5 and 120.");
+            return;
+        }
+        beginLoading("Updating session policy...");
+        httpClient.updateAuthPolicy(new AuthPolicyUpdateRequest(minutes)).handle((res, err) -> {
+            runOnFxThread(() -> {
+                governanceFeedbackLabel.setText(err != null
+                        ? formatErrorMessage(unwrap(err))
+                        : "Updated session inactivity timeout to " + res.sessionInactivityTimeoutMinutes() + " minutes.");
+                endLoading("Policy update finished.");
+            });
+            return null;
+        });
     }
 
     private HBox statusRow(String key, Label valueLabel) {
@@ -383,6 +952,10 @@ public class MainShellController {
         } catch (Exception ex) {
             return ex.getCause() != null ? ex.getCause() : ex;
         }
+    }
+
+    private static Throwable unwrap(Throwable err) {
+        return err.getCause() != null ? err.getCause() : err;
     }
 
     private static void runOnFxThread(Runnable runnable) {

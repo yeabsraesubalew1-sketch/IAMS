@@ -1,6 +1,7 @@
 -- Step 2 (Post-Migration): Grant least-privilege runtime permissions after Flyway has created tables.
--- Runtime account receives INSERT+SELECT (NO UPDATE, NO DELETE, NO DDL) on audit_log.
+-- Runtime account receives INSERT+SELECT ONLY (NO UPDATE, NO DELETE, NO DDL) on audit_log.
 
+-- Production schema (iams)
 GRANT SELECT ON iams.flyway_schema_history TO 'iams_runtime'@'localhost';
 GRANT SELECT ON iams.flyway_schema_history TO 'iams_runtime'@'127.0.0.1';
 GRANT SELECT ON iams.flyway_schema_history TO 'iams_runtime'@'%';
@@ -9,9 +10,36 @@ GRANT SELECT, INSERT ON iams.audit_log TO 'iams_runtime'@'localhost';
 GRANT SELECT, INSERT ON iams.audit_log TO 'iams_runtime'@'127.0.0.1';
 GRANT SELECT, INSERT ON iams.audit_log TO 'iams_runtime'@'%';
 
--- Integration test database grants (iams_test): SELECT + INSERT only (NO UPDATE, NO DELETE, NO DDL)
-GRANT SELECT, INSERT ON iams_test.* TO 'iams_runtime'@'localhost';
-GRANT SELECT, INSERT ON iams_test.* TO 'iams_runtime'@'127.0.0.1';
-GRANT SELECT, INSERT ON iams_test.* TO 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON iams.user_account TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON iams.user_credential TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON iams.user_affiliation TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT ON iams.operational_role TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON iams.user_role_assignment TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON iams.auth_session TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, UPDATE ON iams.bootstrap_state TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, UPDATE ON iams.governance_lock TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, UPDATE ON iams.system_policy TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON iams.user_department_membership TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON iams.asset_manager_scope TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON iams.asset_manager_scope_department TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+-- M02 read-only directory access once V2 department exists
+-- GRANT SELECT ON iams.department TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+
+-- Integration test schema (iams_test): audit_log remains strictly SELECT + INSERT (no UPDATE, DELETE, or DDL)
+GRANT SELECT ON iams_test.flyway_schema_history TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT ON iams_test.audit_log TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT ON iams_test.department TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT ON iams_test.operational_role TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON iams_test.user_account TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON iams_test.user_credential TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON iams_test.user_affiliation TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON iams_test.user_role_assignment TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON iams_test.auth_session TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, UPDATE ON iams_test.bootstrap_state TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, UPDATE ON iams_test.governance_lock TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, UPDATE ON iams_test.system_policy TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON iams_test.user_department_membership TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON iams_test.asset_manager_scope TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON iams_test.asset_manager_scope_department TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 
 FLUSH PRIVILEGES;

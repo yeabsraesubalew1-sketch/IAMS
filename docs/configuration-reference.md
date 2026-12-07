@@ -24,6 +24,7 @@ Config file resolution order: `IAMS_SERVER_CONFIG` (env) -> `iams.server.config`
 | `IAMS_TRUSTED_PROXIES` | `iams.transport.trustedProxies` | No | `""` | Comma-separated IP addresses of trusted reverse proxies. |
 | `IAMS_SERVICE_NAME` | `iams.service.name` | No | `iams-server` | Service name reported in `/health/live` and `/health/ready`. |
 | `IAMS_APP_VERSION` | `iams.app.version` | No | `1.0.0-M00` | Version string reported in `/health/live` and `/health/ready`. |
+| `IAMS_PASSWORD_MIN_LENGTH` | `iams.password.minLength` | No | `12` | Minimum password length policy (`8..128`). |
 
 ---
 

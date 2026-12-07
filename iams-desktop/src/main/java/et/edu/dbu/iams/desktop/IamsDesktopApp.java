@@ -5,8 +5,10 @@ import et.edu.dbu.iams.desktop.http.IamsHttpClient;
 import et.edu.dbu.iams.desktop.ui.MainShellController;
 import javafx.application.Application;
 import javafx.fxml.FXMLLoader;
+import javafx.geometry.Rectangle2D;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
+import javafx.stage.Screen;
 import javafx.stage.Stage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,20 +35,28 @@ public class IamsDesktopApp extends Application {
         LoadedShell loaded = loadShell(config, httpClient);
         this.shellController = loaded.controller();
 
-        Scene scene = new Scene(loaded.root(), 1280, 760);
+        Rectangle2D visualBounds = Screen.getPrimary().getVisualBounds();
+        double initWidth = Math.min(1040, visualBounds.getWidth() * 0.90);
+        double initHeight = Math.min(640, visualBounds.getHeight() * 0.88);
+        double minWidth = Math.min(820, visualBounds.getWidth() * 0.85);
+        double minHeight = Math.min(540, visualBounds.getHeight() * 0.80);
+
+        Scene scene = new Scene(loaded.root(), initWidth, initHeight);
         URL cssUrl = getClass().getResource(STYLESHEET);
         if (cssUrl != null) {
             scene.getStylesheets().add(cssUrl.toExternalForm());
         }
 
         primaryStage.setTitle("IAMS — Institutional Asset Management System");
-        primaryStage.setMinWidth(1280);
-        primaryStage.setMinHeight(720);
+        primaryStage.setMinWidth(minWidth);
+        primaryStage.setMinHeight(minHeight);
         primaryStage.setScene(scene);
+        primaryStage.centerOnScreen();
         primaryStage.show();
 
         log.info("IAMS Desktop shell started (backend={}).", config.backendBaseUri());
         shellController.refreshBackendHealth();
+        shellController.initializeSessionAsync();
     }
 
     public static LoadedShell loadShell(DesktopConfig config, IamsHttpClient httpClient) throws IOException {

@@ -1,0 +1,197 @@
+package et.edu.dbu.iams.server.bootstrap;
+
+import et.edu.dbu.iams.server.audit.AuditWriter;
+import et.edu.dbu.iams.server.audit.JdbcAuditWriter;
+import et.edu.dbu.iams.server.auth.AuthenticationService;
+import et.edu.dbu.iams.server.auth.BootstrapRepository;
+import et.edu.dbu.iams.server.auth.BootstrapService;
+import et.edu.dbu.iams.server.auth.LoginThrottle;
+import et.edu.dbu.iams.server.auth.PasswordHasher;
+import et.edu.dbu.iams.server.auth.PasswordPolicyValidator;
+import et.edu.dbu.iams.server.auth.SessionRepository;
+import et.edu.dbu.iams.server.auth.SessionService;
+import et.edu.dbu.iams.server.auth.SessionTokenGenerator;
+import et.edu.dbu.iams.server.authorization.AuthorizationDenialRecorder;
+import et.edu.dbu.iams.server.authorization.AuthorizationService;
+import et.edu.dbu.iams.server.config.ServerConfig;
+import et.edu.dbu.iams.server.db.DatabaseManager;
+import et.edu.dbu.iams.server.db.TransactionManager;
+import et.edu.dbu.iams.server.integration.ActiveCustodyQuery;
+import et.edu.dbu.iams.server.integration.AssetCategoryDirectory;
+import et.edu.dbu.iams.server.integration.DepartmentDirectory;
+import et.edu.dbu.iams.server.integration.EscalationQueueGateway;
+import et.edu.dbu.iams.server.integration.FailClosedActiveCustodyQuery;
+import et.edu.dbu.iams.server.integration.FailClosedAssetCategoryDirectory;
+import et.edu.dbu.iams.server.integration.FailClosedEscalationQueueGateway;
+import et.edu.dbu.iams.server.integration.FailClosedOpenWorkflowAssignmentGateway;
+import et.edu.dbu.iams.server.integration.JdbcDepartmentDirectory;
+import et.edu.dbu.iams.server.integration.OpenWorkflowAssignmentGateway;
+import et.edu.dbu.iams.server.user.AccountLifecycleService;
+import et.edu.dbu.iams.server.user.SystemPolicyRepository;
+import et.edu.dbu.iams.server.user.UserAccountRepository;
+import et.edu.dbu.iams.server.user.UserAccountService;
+import et.edu.dbu.iams.server.user.UserAffiliationRepository;
+import et.edu.dbu.iams.server.user.UserCredentialRepository;
+import et.edu.dbu.iams.server.user.UserInventoryScopeRepository;
+import et.edu.dbu.iams.server.user.UserMembershipRepository;
+import et.edu.dbu.iams.server.user.UserRoleRepository;
+
+import java.time.Clock;
+
+/**
+ * Explicit typed composition root for backend services constructed at startup.
+ */
+public record ServerServices(
+        TransactionManager transactionManager,
+        AuditWriter auditWriter,
+        AuthorizationDenialRecorder denialRecorder,
+        AuthorizationService authorizationService,
+        SessionService sessionService,
+        AuthenticationService authenticationService,
+        BootstrapService bootstrapService,
+        SystemPolicyRepository policyRepository,
+        UserAccountService userAccountService,
+        AccountLifecycleService accountLifecycleService
+) {
+    public static ServerServices createDefault(ServerConfig config, DatabaseManager dbManager) {
+        return create(
+                config,
+                dbManager,
+                new JdbcDepartmentDirectory(),
+                new FailClosedAssetCategoryDirectory(),
+                new FailClosedActiveCustodyQuery(),
+                new FailClosedOpenWorkflowAssignmentGateway(),
+                new FailClosedEscalationQueueGateway(),
+                Clock.systemUTC()
+        );
+    }
+
+    public static ServerServices create(
+            ServerConfig config,
+            DatabaseManager dbManager,
+            DepartmentDirectory departmentDirectory,
+            AssetCategoryDirectory categoryDirectory,
+            ActiveCustodyQuery activeCustodyQuery,
+            OpenWorkflowAssignmentGateway openWorkflowAssignmentGateway,
+            EscalationQueueGateway escalationQueueGateway,
+            Clock clock
+    ) {
+        TransactionManager txManager = new TransactionManager(dbManager.getDataSource());
+        AuditWriter auditWriter = new JdbcAuditWriter();
+        AuthorizationDenialRecorder denialRecorder = new AuthorizationDenialRecorder(txManager, auditWriter);
+        AuthorizationService authorizationService = new AuthorizationService(denialRecorder);
+
+        UserAccountRepository accountRepository = new UserAccountRepository();
+        UserCredentialRepository credentialRepository = new UserCredentialRepository();
+        UserAffiliationRepository affiliationRepository = new UserAffiliationRepository();
+        UserRoleRepository roleRepository = new UserRoleRepository();
+        UserMembershipRepository membershipRepository = new UserMembershipRepository();
+        UserInventoryScopeRepository scopeRepository = new UserInventoryScopeRepository();
+        SessionRepository sessionRepository = new SessionRepository();
+        BootstrapRepository bootstrapRepository = new BootstrapRepository();
+        SystemPolicyRepository policyRepository = new SystemPolicyRepository();
+
+        PasswordHasher passwordHasher = new PasswordHasher();
+        PasswordPolicyValidator passwordPolicyValidator = new PasswordPolicyValidator(config.passwordMinLength());
+        SessionTokenGenerator tokenGenerator = new SessionTokenGenerator();
+        LoginThrottle loginThrottle = new LoginThrottle(
+                LoginThrottle.DEFAULT_MAX_CONSECUTIVE_FAILURES,
+                LoginThrottle.DEFAULT_COOLDOWN_DURATION,
+                clock
+        );
+
+        SessionService sessionService = new SessionService(
+                txManager,
+                sessionRepository,
+                policyRepository,
+                roleRepository,
+                affiliationRepository,
+                membershipRepository,
+                scopeRepository,
+                auditWriter,
+                authorizationService,
+                tokenGenerator,
+                clock
+        );
+
+        AuthenticationService authenticationService = new AuthenticationService(
+                txManager,
+                accountRepository,
+                credentialRepository,
+                sessionRepository,
+                sessionService,
+                passwordHasher,
+                passwordPolicyValidator,
+                loginThrottle,
+                auditWriter,
+                denialRecorder,
+                clock
+        );
+
+        BootstrapService bootstrapService = new BootstrapService(
+                txManager,
+                bootstrapRepository,
+                accountRepository,
+                credentialRepository,
+                affiliationRepository,
+                roleRepository,
+                passwordHasher,
+                passwordPolicyValidator,
+                tokenGenerator,
+                auditWriter,
+                denialRecorder,
+                clock
+        );
+
+        UserAccountService userAccountService = new UserAccountService(
+                txManager,
+                accountRepository,
+                credentialRepository,
+                affiliationRepository,
+                roleRepository,
+                membershipRepository,
+                scopeRepository,
+                departmentDirectory,
+                categoryDirectory,
+                activeCustodyQuery,
+                passwordHasher,
+                passwordPolicyValidator,
+                authorizationService,
+                auditWriter,
+                clock
+        );
+
+        AccountLifecycleService accountLifecycleService = new AccountLifecycleService(
+                txManager,
+                accountRepository,
+                credentialRepository,
+                affiliationRepository,
+                roleRepository,
+                membershipRepository,
+                userAccountService,
+                departmentDirectory,
+                activeCustodyQuery,
+                openWorkflowAssignmentGateway,
+                escalationQueueGateway,
+                sessionService,
+                passwordHasher,
+                passwordPolicyValidator,
+                authorizationService,
+                auditWriter,
+                clock
+        );
+
+        return new ServerServices(
+                txManager,
+                auditWriter,
+                denialRecorder,
+                authorizationService,
+                sessionService,
+                authenticationService,
+                bootstrapService,
+                policyRepository,
+                userAccountService,
+                accountLifecycleService
+        );
+    }
+}

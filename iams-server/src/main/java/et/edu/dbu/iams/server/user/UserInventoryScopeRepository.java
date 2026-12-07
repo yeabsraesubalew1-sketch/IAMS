@@ -1,0 +1,207 @@
+package et.edu.dbu.iams.server.user;
+
+import et.edu.dbu.iams.contracts.InventoryScopeDto;
+import et.edu.dbu.iams.contracts.InventoryScopeMode;
+import et.edu.dbu.iams.server.db.DatabaseException;
+import et.edu.dbu.iams.server.db.JdbcSupport;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Types;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * JDBC repository for {@code asset_manager_scope} and {@code asset_manager_scope_department}.
+ * Category subset association is deferred to V5 after Asset Catalogue V4 exists.
+ */
+public class UserInventoryScopeRepository {
+
+    public Optional<InventoryScopeDto> findScope(Connection connection, long userId) {
+        return Optional.ofNullable(findScopesForUsers(connection, Set.of(userId)).get(userId));
+    }
+
+    public Map<Long, InventoryScopeDto> findScopesForUsers(Connection connection, Set<Long> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Map.of();
+        }
+        String placeholders = userIds.stream().map(id -> "?").collect(Collectors.joining(", "));
+        String scopeSql = """
+                SELECT scope_id, user_id, scope_mode
+                FROM asset_manager_scope
+                WHERE user_id IN (%s)
+                """.formatted(placeholders);
+
+        Map<Long, Long> scopeIdToUser = new LinkedHashMap<>();
+        Map<Long, InventoryScopeMode> userModes = new LinkedHashMap<>();
+        try (PreparedStatement stmt = connection.prepareStatement(scopeSql)) {
+            int idx = 1;
+            for (Long userId : userIds) {
+                stmt.setLong(idx++, userId);
+            }
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    long scopeId = rs.getLong("scope_id");
+                    long userId = rs.getLong("user_id");
+                    scopeIdToUser.put(scopeId, userId);
+                    userModes.put(userId, InventoryScopeMode.valueOf(rs.getString("scope_mode")));
+                }
+            }
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to load asset manager scope.", ex);
+        }
+
+        if (userModes.isEmpty()) {
+            return Map.of();
+        }
+
+        Map<Long, Set<Long>> userDepartments = new LinkedHashMap<>();
+        String scopePlaceholders = scopeIdToUser.keySet().stream().map(id -> "?").collect(Collectors.joining(", "));
+        String deptSql = """
+                SELECT scope_id, department_id
+                FROM asset_manager_scope_department
+                WHERE scope_id IN (%s)
+                ORDER BY department_id ASC
+                """.formatted(scopePlaceholders);
+        try (PreparedStatement stmt = connection.prepareStatement(deptSql)) {
+            int idx = 1;
+            for (Long scopeId : scopeIdToUser.keySet()) {
+                stmt.setLong(idx++, scopeId);
+            }
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    long scopeId = rs.getLong("scope_id");
+                    long deptId = rs.getLong("department_id");
+                    long userId = scopeIdToUser.get(scopeId);
+                    userDepartments.computeIfAbsent(userId, k -> new LinkedHashSet<>()).add(deptId);
+                }
+            }
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to load asset manager department scopes.", ex);
+        }
+
+        Map<Long, InventoryScopeDto> result = new LinkedHashMap<>();
+        userModes.forEach((uid, mode) -> result.put(
+                uid,
+                new InventoryScopeDto(mode, userDepartments.getOrDefault(uid, Set.of()), Set.of())
+        ));
+        return result;
+    }
+
+    public void upsertScope(
+            Connection connection,
+            long userId,
+            InventoryScopeDto scope,
+            Long actorUserId,
+            Instant now
+    ) {
+        Long existingScopeId = findScopeId(connection, userId);
+        long scopeId;
+        if (existingScopeId == null) {
+            String insertSql = """
+                    INSERT INTO asset_manager_scope (user_id, scope_mode, updated_by_user_id, updated_at_utc)
+                    VALUES (?, ?, ?, ?)
+                    """;
+            try (PreparedStatement stmt = connection.prepareStatement(insertSql, Statement.RETURN_GENERATED_KEYS)) {
+                stmt.setLong(1, userId);
+                stmt.setString(2, scope.mode().name());
+                setNullableActor(stmt, 3, actorUserId);
+                JdbcSupport.setUtcTimestamp(stmt, 4, now);
+                stmt.executeUpdate();
+                try (ResultSet keys = stmt.getGeneratedKeys()) {
+                    keys.next();
+                    scopeId = keys.getLong(1);
+                }
+            } catch (SQLException ex) {
+                throw new DatabaseException("Failed to create asset manager scope.", ex);
+            }
+        } else {
+            scopeId = existingScopeId;
+            String updateSql = """
+                    UPDATE asset_manager_scope
+                    SET scope_mode = ?, updated_by_user_id = ?, updated_at_utc = ?
+                    WHERE scope_id = ?
+                    """;
+            try (PreparedStatement stmt = connection.prepareStatement(updateSql)) {
+                stmt.setString(1, scope.mode().name());
+                setNullableActor(stmt, 2, actorUserId);
+                JdbcSupport.setUtcTimestamp(stmt, 3, now);
+                stmt.setLong(4, scopeId);
+                stmt.executeUpdate();
+            } catch (SQLException ex) {
+                throw new DatabaseException("Failed to update asset manager scope.", ex);
+            }
+        }
+
+        clearDepartmentRows(connection, scopeId);
+        if (scope.mode() == InventoryScopeMode.RESTRICTED && !scope.departmentIds().isEmpty()) {
+            String insDeptSql = """
+                    INSERT INTO asset_manager_scope_department (scope_id, department_id)
+                    VALUES (?, ?)
+                    """;
+            try (PreparedStatement stmt = connection.prepareStatement(insDeptSql)) {
+                for (Long deptId : scope.departmentIds()) {
+                    stmt.setLong(1, scopeId);
+                    stmt.setLong(2, deptId);
+                    stmt.addBatch();
+                }
+                stmt.executeBatch();
+            } catch (SQLException ex) {
+                throw new DatabaseException("Failed to store asset manager scope departments.", ex);
+            }
+        }
+    }
+
+    public void deleteScope(Connection connection, long userId) {
+        Long scopeId = findScopeId(connection, userId);
+        if (scopeId == null) {
+            return;
+        }
+        clearDepartmentRows(connection, scopeId);
+        try (PreparedStatement stmt = connection.prepareStatement(
+                "DELETE FROM asset_manager_scope WHERE scope_id = ?")) {
+            stmt.setLong(1, scopeId);
+            stmt.executeUpdate();
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to delete asset manager scope.", ex);
+        }
+    }
+
+    private Long findScopeId(Connection connection, long userId) {
+        try (PreparedStatement stmt = connection.prepareStatement(
+                "SELECT scope_id FROM asset_manager_scope WHERE user_id = ?")) {
+            stmt.setLong(1, userId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : null;
+            }
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to find asset manager scope row.", ex);
+        }
+    }
+
+    private void clearDepartmentRows(Connection connection, long scopeId) {
+        try (PreparedStatement stmt = connection.prepareStatement(
+                "DELETE FROM asset_manager_scope_department WHERE scope_id = ?")) {
+            stmt.setLong(1, scopeId);
+            stmt.executeUpdate();
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to clear asset manager department scope rows.", ex);
+        }
+    }
+
+    private static void setNullableActor(PreparedStatement stmt, int idx, Long actorUserId) throws SQLException {
+        if (actorUserId == null) {
+            stmt.setNull(idx, Types.BIGINT);
+        } else {
+            stmt.setLong(idx, actorUserId);
+        }
+    }
+}

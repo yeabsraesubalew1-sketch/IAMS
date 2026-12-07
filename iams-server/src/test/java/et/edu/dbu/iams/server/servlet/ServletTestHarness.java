@@ -3,6 +3,7 @@ package et.edu.dbu.iams.server.servlet;
 import jakarta.servlet.ReadListener;
 import jakarta.servlet.ServletContext;
 import jakarta.servlet.ServletInputStream;
+import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
@@ -10,9 +11,13 @@ import java.io.ByteArrayInputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.lang.reflect.Proxy;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -54,11 +59,31 @@ public final class ServletTestHarness {
             Map<String, String> headers,
             ServletContext servletContext
     ) {
+        return stubRequest("", method, uri, body, secure, remoteAddr, serverName, headers, servletContext);
+    }
+
+    public static HttpServletRequest stubRequest(
+            String contextPath,
+            String method,
+            String fullUriWithOptionalQuery,
+            String body,
+            boolean secure,
+            String remoteAddr,
+            String serverName,
+            Map<String, String> headers,
+            ServletContext servletContext
+    ) {
         Map<String, Object> attrs = new HashMap<>();
         Map<String, String> lowerHeaders = new HashMap<>();
         if (headers != null) {
             headers.forEach((k, v) -> lowerHeaders.put(k.toLowerCase(), v));
         }
+        String cleanContext = contextPath == null ? "" : contextPath;
+        int qIdx = fullUriWithOptionalQuery.indexOf('?');
+        String uri = qIdx >= 0 ? fullUriWithOptionalQuery.substring(0, qIdx) : fullUriWithOptionalQuery;
+        String query = qIdx >= 0 ? fullUriWithOptionalQuery.substring(qIdx + 1) : null;
+        Map<String, String> queryParams = parseQuery(query);
+        Cookie[] parsedCookies = parseCookies(lowerHeaders.get("cookie"));
         byte[] bodyBytes = body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8);
 
         return (HttpServletRequest) Proxy.newProxyInstance(
@@ -66,7 +91,11 @@ public final class ServletTestHarness {
                 new Class<?>[]{HttpServletRequest.class},
                 (proxy, m, args) -> switch (m.getName()) {
                     case "getMethod" -> method;
+                    case "getContextPath" -> cleanContext;
                     case "getRequestURI" -> uri;
+                    case "getQueryString" -> query;
+                    case "getParameter" -> queryParams.get(args[0]);
+                    case "getCookies" -> parsedCookies;
                     case "getProtocol" -> "HTTP/1.1";
                     case "isSecure" -> secure;
                     case "getRemoteAddr" -> remoteAddr;
@@ -88,6 +117,37 @@ public final class ServletTestHarness {
         );
     }
 
+    private static Map<String, String> parseQuery(String query) {
+        if (query == null || query.isBlank()) {
+            return Map.of();
+        }
+        Map<String, String> params = new LinkedHashMap<>();
+        for (String pair : query.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) {
+                String k = URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8);
+                String v = URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+                params.put(k, v);
+            }
+        }
+        return params;
+    }
+
+    private static Cookie[] parseCookies(String cookieHeader) {
+        if (cookieHeader == null || cookieHeader.isBlank()) {
+            return null;
+        }
+        List<Cookie> cookies = new ArrayList<>();
+        for (String part : cookieHeader.split(";")) {
+            String trimmed = part.trim();
+            int eq = trimmed.indexOf('=');
+            if (eq > 0) {
+                cookies.add(new Cookie(trimmed.substring(0, eq).trim(), trimmed.substring(eq + 1).trim()));
+            }
+        }
+        return cookies.isEmpty() ? null : cookies.toArray(new Cookie[0]);
+    }
+
     public static ResponseCapture stubResponse() {
         return new ResponseCapture();
     }
@@ -97,7 +157,7 @@ public final class ServletTestHarness {
         private String contentType;
         private String characterEncoding = "UTF-8";
         private boolean committed;
-        private final Map<String, String> headers = new LinkedHashMap<>();
+        private final Map<String, List<String>> headers = new LinkedHashMap<>();
         private final StringWriter bodyWriter = new StringWriter();
         private final PrintWriter printWriter = new PrintWriter(bodyWriter, true);
         private final HttpServletResponse proxy;
@@ -122,11 +182,25 @@ public final class ServletTestHarness {
                             yield null;
                         }
                         case "getCharacterEncoding" -> characterEncoding;
-                        case "setHeader", "addHeader" -> {
-                            headers.put((String) args[0], (String) args[1]);
+                        case "setHeader" -> {
+                            List<String> list = new ArrayList<>();
+                            list.add((String) args[1]);
+                            headers.put((String) args[0], list);
                             yield null;
                         }
-                        case "getHeader" -> headers.get(args[0]);
+                        case "addHeader" -> {
+                            headers.computeIfAbsent((String) args[0], k -> new ArrayList<>())
+                                    .add((String) args[1]);
+                            yield null;
+                        }
+                        case "getHeader" -> {
+                            List<String> list = headers.get(args[0]);
+                            yield list != null && !list.isEmpty() ? list.get(0) : null;
+                        }
+                        case "getHeaders" -> {
+                            List<String> list = headers.get(args[0]);
+                            yield list == null ? Collections.emptyList() : Collections.unmodifiableList(list);
+                        }
                         case "isCommitted" -> committed;
                         case "getWriter" -> {
                             committed = true;
@@ -146,7 +220,12 @@ public final class ServletTestHarness {
         }
 
         public String header(String name) {
-            return headers.get(name);
+            List<String> list = headers.get(name);
+            return list != null && !list.isEmpty() ? list.get(0) : null;
+        }
+
+        public List<String> headers(String name) {
+            return headers.getOrDefault(name, List.of());
         }
 
         public String body() {

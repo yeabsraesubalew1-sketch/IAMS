@@ -27,6 +27,7 @@ public final class ServerConfig {
     public static final long DEFAULT_CONN_TIMEOUT_MS = 5_000L;
     public static final long DEFAULT_IDLE_TIMEOUT_MS = 600_000L;
     public static final long DEFAULT_MAX_LIFETIME_MS = 1_800_000L;
+    public static final int DEFAULT_PASSWORD_MIN_LENGTH = 12;
 
     private final String dbUrl;
     private final String dbUser;
@@ -41,6 +42,7 @@ public final class ServerConfig {
     private final Set<String> trustedProxies;
     private final String serviceName;
     private final String appVersion;
+    private final int passwordMinLength;
 
     public ServerConfig(
             String dbUrl,
@@ -56,6 +58,40 @@ public final class ServerConfig {
             Set<String> trustedProxies,
             String serviceName,
             String appVersion
+    ) {
+        this(
+                dbUrl,
+                dbUser,
+                dbPassword,
+                dbPoolMaxSize,
+                dbPoolMinIdle,
+                dbConnectionTimeoutMs,
+                dbIdleTimeoutMs,
+                dbMaxLifetimeMs,
+                institutionalTimezone,
+                trustProxy,
+                trustedProxies,
+                serviceName,
+                appVersion,
+                DEFAULT_PASSWORD_MIN_LENGTH
+        );
+    }
+
+    public ServerConfig(
+            String dbUrl,
+            String dbUser,
+            String dbPassword,
+            int dbPoolMaxSize,
+            int dbPoolMinIdle,
+            long dbConnectionTimeoutMs,
+            long dbIdleTimeoutMs,
+            long dbMaxLifetimeMs,
+            ZoneId institutionalTimezone,
+            boolean trustProxy,
+            Set<String> trustedProxies,
+            String serviceName,
+            String appVersion,
+            int passwordMinLength
     ) {
         if (dbPoolMaxSize < 1) {
             throw new IllegalArgumentException("IAMS_DB_POOL_MAX_SIZE must be >= 1");
@@ -84,6 +120,10 @@ public final class ServerConfig {
                 : Collections.unmodifiableSet(new LinkedHashSet<>(trustedProxies));
         this.serviceName = isBlank(serviceName) ? DEFAULT_SERVICE_NAME : serviceName.trim();
         this.appVersion = isBlank(appVersion) ? DEFAULT_APP_VERSION : appVersion.trim();
+        if (passwordMinLength < 8 || passwordMinLength > 128) {
+            throw new IllegalArgumentException("IAMS_PASSWORD_MIN_LENGTH must be between 8 and 128");
+        }
+        this.passwordMinLength = passwordMinLength;
     }
 
     public static ServerConfig load() {
@@ -122,6 +162,11 @@ public final class ServerConfig {
 
         String serviceName = lookup("IAMS_SERVICE_NAME", "iams.service.name", env, sysProps, fileProps);
         String appVersion = lookup("IAMS_APP_VERSION", "iams.app.version", env, sysProps, fileProps);
+        int passwordMinLength = parseInt(
+                lookup("IAMS_PASSWORD_MIN_LENGTH", "iams.password.minLength", env, sysProps, fileProps),
+                DEFAULT_PASSWORD_MIN_LENGTH,
+                "IAMS_PASSWORD_MIN_LENGTH"
+        );
 
         return new ServerConfig(
                 dbUrl,
@@ -136,7 +181,8 @@ public final class ServerConfig {
                 trustProxy,
                 trustedProxies,
                 serviceName,
-                appVersion
+                appVersion,
+                passwordMinLength
         );
     }
 
@@ -194,6 +240,10 @@ public final class ServerConfig {
 
     public String appVersion() {
         return appVersion;
+    }
+
+    public int passwordMinLength() {
+        return passwordMinLength;
     }
 
     @Override
