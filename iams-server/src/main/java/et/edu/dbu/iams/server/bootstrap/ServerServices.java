@@ -26,6 +26,10 @@ import et.edu.dbu.iams.server.integration.FailClosedEscalationQueueGateway;
 import et.edu.dbu.iams.server.integration.FailClosedOpenWorkflowAssignmentGateway;
 import et.edu.dbu.iams.server.integration.JdbcDepartmentDirectory;
 import et.edu.dbu.iams.server.integration.OpenWorkflowAssignmentGateway;
+import et.edu.dbu.iams.server.organization.DepartmentRepository;
+import et.edu.dbu.iams.server.organization.DepartmentService;
+import et.edu.dbu.iams.server.organization.LocationRepository;
+import et.edu.dbu.iams.server.organization.LocationService;
 import et.edu.dbu.iams.server.user.AccountLifecycleService;
 import et.edu.dbu.iams.server.user.SystemPolicyRepository;
 import et.edu.dbu.iams.server.user.UserAccountRepository;
@@ -51,8 +55,37 @@ public record ServerServices(
         BootstrapService bootstrapService,
         SystemPolicyRepository policyRepository,
         UserAccountService userAccountService,
-        AccountLifecycleService accountLifecycleService
+        AccountLifecycleService accountLifecycleService,
+        DepartmentService departmentService,
+        LocationService locationService
 ) {
+    public ServerServices(
+            TransactionManager transactionManager,
+            AuditWriter auditWriter,
+            AuthorizationDenialRecorder denialRecorder,
+            AuthorizationService authorizationService,
+            SessionService sessionService,
+            AuthenticationService authenticationService,
+            BootstrapService bootstrapService,
+            SystemPolicyRepository policyRepository,
+            UserAccountService userAccountService,
+            AccountLifecycleService accountLifecycleService
+    ) {
+        this(
+                transactionManager,
+                auditWriter,
+                denialRecorder,
+                authorizationService,
+                sessionService,
+                authenticationService,
+                bootstrapService,
+                policyRepository,
+                userAccountService,
+                accountLifecycleService,
+                new DepartmentService(transactionManager, new DepartmentRepository(), authorizationService, auditWriter, Clock.systemUTC()),
+                new LocationService(transactionManager, new LocationRepository(), authorizationService, auditWriter, Clock.systemUTC())
+        );
+    }
     public static ServerServices createDefault(ServerConfig config, DatabaseManager dbManager) {
         return create(
                 config,
@@ -181,6 +214,23 @@ public record ServerServices(
                 clock
         );
 
+        DepartmentRepository departmentRepository = new DepartmentRepository();
+        LocationRepository locationRepository = new LocationRepository();
+        DepartmentService departmentService = new DepartmentService(
+                txManager,
+                departmentRepository,
+                authorizationService,
+                auditWriter,
+                clock
+        );
+        LocationService locationService = new LocationService(
+                txManager,
+                locationRepository,
+                authorizationService,
+                auditWriter,
+                clock
+        );
+
         return new ServerServices(
                 txManager,
                 auditWriter,
@@ -191,7 +241,9 @@ public record ServerServices(
                 bootstrapService,
                 policyRepository,
                 userAccountService,
-                accountLifecycleService
+                accountLifecycleService,
+                departmentService,
+                locationService
         );
     }
 }

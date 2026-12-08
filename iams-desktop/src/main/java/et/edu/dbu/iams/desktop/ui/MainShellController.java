@@ -58,6 +58,8 @@ public class MainShellController {
     public static final String NAV_ACCESS_ID = "auth-access";
     public static final String NAV_SESSION_ID = "session-profile";
     public static final String NAV_USERS_ID = "user-governance";
+    public static final String NAV_DEPARTMENTS_ID = "org-departments";
+    public static final String NAV_LOCATIONS_ID = "org-locations";
 
     private static final Logger log = LoggerFactory.getLogger(MainShellController.class);
     private static final DateTimeFormatter TIME_FMT =
@@ -135,6 +137,10 @@ public class MainShellController {
     private TextField policyTimeoutField;
     private Label governanceFeedbackLabel;
 
+    // M02 Organization views (Departments & Physical Locations)
+    private DepartmentsViewPane departmentsViewPane;
+    private LocationsViewPane locationsViewPane;
+
     public void initializeContext(DesktopConfig config, IamsHttpClient httpClient) {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.httpClient = Objects.requireNonNull(httpClient, "httpClient must not be null");
@@ -150,6 +156,12 @@ public class MainShellController {
         if (foundationBackendValue != null) {
             foundationBackendValue.setText(config.backendBaseUri().toString());
         }
+        if (departmentsViewPane != null) {
+            departmentsViewPane.setHttpClient(httpClient);
+        }
+        if (locationsViewPane != null) {
+            locationsViewPane.setHttpClient(httpClient);
+        }
     }
 
     @FXML
@@ -161,6 +173,12 @@ public class MainShellController {
         buildAccessView();
         buildSessionProfileView();
         buildUsersGovernanceView();
+        departmentsViewPane = new DepartmentsViewPane(this::beginLoading, this::endLoading);
+        locationsViewPane = new LocationsViewPane(this::beginLoading, this::endLoading);
+        if (httpClient != null) {
+            departmentsViewPane.setHttpClient(httpClient);
+            locationsViewPane.setHttpClient(httpClient);
+        }
         configureNavigation();
 
         if (config != null) {
@@ -424,6 +442,14 @@ public class MainShellController {
         return readyStatusValue != null ? readyStatusValue.getText() : "";
     }
 
+    public DepartmentsViewPane getDepartmentsViewPane() {
+        return departmentsViewPane;
+    }
+
+    public LocationsViewPane getLocationsViewPane() {
+        return locationsViewPane;
+    }
+
     private void applyAuthenticatedSession(SessionInfoResponse session) {
         this.currentSession = session;
         if (sessionUserLabel != null) {
@@ -444,6 +470,12 @@ public class MainShellController {
                             + "\nSession Timeout (min): " + session.sessionInactivityTimeoutMinutes()
             );
         }
+        if (departmentsViewPane != null) {
+            departmentsViewPane.setManageEnabled(session.capabilities().contains(CapabilityCode.ORG_POLICY_MANAGE));
+        }
+        if (locationsViewPane != null) {
+            locationsViewPane.setManageEnabled(session.capabilities().contains(CapabilityCode.ORG_POLICY_MANAGE));
+        }
         rebuildNavigationForSession(session);
         selectNavigationItem(NAV_SESSION_ID);
     }
@@ -463,6 +495,12 @@ public class MainShellController {
         }
         if (accessFeedbackLabel != null && notice != null) {
             accessFeedbackLabel.setText(notice);
+        }
+        if (departmentsViewPane != null) {
+            departmentsViewPane.setManageEnabled(false);
+        }
+        if (locationsViewPane != null) {
+            locationsViewPane.setManageEnabled(false);
         }
         rebuildNavigationForSession(null);
         selectNavigationItem(NAV_ACCESS_ID);
@@ -492,6 +530,21 @@ public class MainShellController {
                 () -> sessionProfileView
         ));
         Set<CapabilityCode> caps = session.capabilities();
+        if (caps.contains(CapabilityCode.ORG_POLICY_READ) || caps.contains(CapabilityCode.ORG_POLICY_MANAGE)) {
+            boolean canManageOrg = caps.contains(CapabilityCode.ORG_POLICY_MANAGE);
+            navigationItems.add(new NavigationItem(
+                    NAV_DEPARTMENTS_ID,
+                    "Organization • Departments",
+                    canManageOrg ? "Manage Departments" : "Department Directory",
+                    () -> departmentsViewPane.getView()
+            ));
+            navigationItems.add(new NavigationItem(
+                    NAV_LOCATIONS_ID,
+                    "Organization • Locations",
+                    canManageOrg ? "Manage Physical Hierarchy" : "Location Hierarchy Browser",
+                    () -> locationsViewPane.getView()
+            ));
+        }
         if (caps.contains(CapabilityCode.USER_ACCOUNT_READ) || caps.contains(CapabilityCode.USER_ACCOUNT_MANAGE)) {
             navigationItems.add(new NavigationItem(
                     NAV_USERS_ID,
@@ -527,6 +580,11 @@ public class MainShellController {
             if (newItem != null) {
                 Node view = newItem.viewSupplier().get();
                 contentPane.getChildren().setAll(view);
+                if (NAV_DEPARTMENTS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
+                    departmentsViewPane.refreshDepartmentsAsync();
+                } else if (NAV_LOCATIONS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
+                    locationsViewPane.refreshLocationsAsync();
+                }
             }
         });
 

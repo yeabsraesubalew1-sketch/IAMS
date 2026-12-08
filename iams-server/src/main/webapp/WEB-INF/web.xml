@@ -89,6 +89,33 @@
         <url-pattern>/api/v1/users/*</url-pattern>
     </servlet-mapping>
 
+    <!-- M02 Organization & Physical Locations Servlets -->
+    <servlet>
+        <servlet-name>DepartmentsServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.organization.DepartmentsServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>DepartmentsServlet</servlet-name>
+        <url-pattern>/api/v1/departments</url-pattern>
+    </servlet-mapping>
+    <servlet-mapping>
+        <servlet-name>DepartmentsServlet</servlet-name>
+        <url-pattern>/api/v1/departments/*</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
+        <servlet-name>LocationsServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.organization.LocationsServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>LocationsServlet</servlet-name>
+        <url-pattern>/api/v1/locations</url-pattern>
+    </servlet-mapping>
+    <servlet-mapping>
+        <servlet-name>LocationsServlet</servlet-name>
+        <url-pattern>/api/v1/locations/*</url-pattern>
+    </servlet-mapping>
+
     <servlet>
         <servlet-name>ApiNotFoundServlet</servlet-name>
         <servlet-class>et.edu.dbu.iams.server.servlet.ApiNotFoundServlet</servlet-class>

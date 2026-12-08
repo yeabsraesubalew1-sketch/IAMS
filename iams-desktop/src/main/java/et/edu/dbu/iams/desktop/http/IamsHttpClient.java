@@ -8,19 +8,30 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import et.edu.dbu.iams.contracts.AccountLifecycleRequest;
 import et.edu.dbu.iams.contracts.ApiError;
 import et.edu.dbu.iams.contracts.ApiErrorResponse;
+import et.edu.dbu.iams.contracts.ArchiveOrganizationRequest;
 import et.edu.dbu.iams.contracts.AuthPolicyResponse;
 import et.edu.dbu.iams.contracts.AuthPolicyUpdateRequest;
 import et.edu.dbu.iams.contracts.BootstrapAdminRequest;
 import et.edu.dbu.iams.contracts.BootstrapStatusResponse;
+import et.edu.dbu.iams.contracts.CreateDepartmentRequest;
+import et.edu.dbu.iams.contracts.CreateLocationRequest;
 import et.edu.dbu.iams.contracts.CreateUserRequest;
 import et.edu.dbu.iams.contracts.CredentialResetRequest;
 import et.edu.dbu.iams.contracts.DeactivateUserResponse;
+import et.edu.dbu.iams.contracts.DepartmentDto;
+import et.edu.dbu.iams.contracts.DepartmentListResponse;
 import et.edu.dbu.iams.contracts.LiveHealthResponse;
+import et.edu.dbu.iams.contracts.LocationDto;
+import et.edu.dbu.iams.contracts.LocationListResponse;
+import et.edu.dbu.iams.contracts.LocationType;
 import et.edu.dbu.iams.contracts.LoginRequest;
+import et.edu.dbu.iams.contracts.OrganizationStatus;
 import et.edu.dbu.iams.contracts.PasswordChangeRequest;
 import et.edu.dbu.iams.contracts.ReadyHealthResponse;
 import et.edu.dbu.iams.contracts.SessionInfoResponse;
 import et.edu.dbu.iams.contracts.TransportHeaders;
+import et.edu.dbu.iams.contracts.UpdateDepartmentRequest;
+import et.edu.dbu.iams.contracts.UpdateLocationRequest;
 import et.edu.dbu.iams.contracts.UserListResponse;
 import et.edu.dbu.iams.contracts.UserSummaryDto;
 import et.edu.dbu.iams.desktop.config.DesktopConfig;
@@ -156,6 +167,84 @@ public final class IamsHttpClient {
 
     public CompletableFuture<Void> resetCredentials(long userId, CredentialResetRequest request) {
         return sendAsync("POST", "/api/v1/users/" + userId + "/credentials/reset", request, Void.class);
+    }
+
+    public CompletableFuture<DepartmentListResponse> listDepartments(String searchQuery, OrganizationStatus statusFilter) {
+        StringBuilder path = new StringBuilder("/api/v1/departments");
+        String sep = "?";
+        if (searchQuery != null && !searchQuery.isBlank()) {
+            path.append(sep).append("q=").append(URLEncoder.encode(searchQuery.trim(), StandardCharsets.UTF_8));
+            sep = "&";
+        }
+        if (statusFilter != null) {
+            path.append(sep).append("status=").append(statusFilter.name());
+        }
+        return sendAsync("GET", path.toString(), null, DepartmentListResponse.class);
+    }
+
+    public CompletableFuture<DepartmentDto> getDepartment(long departmentId) {
+        return sendAsync("GET", "/api/v1/departments/" + departmentId, null, DepartmentDto.class);
+    }
+
+    public CompletableFuture<DepartmentDto> createDepartment(CreateDepartmentRequest request) {
+        return sendAsync("POST", "/api/v1/departments", request, DepartmentDto.class);
+    }
+
+    public CompletableFuture<DepartmentDto> updateDepartment(long departmentId, UpdateDepartmentRequest request) {
+        return sendAsync("PATCH", "/api/v1/departments/" + departmentId, request, DepartmentDto.class);
+    }
+
+    public CompletableFuture<DepartmentDto> archiveDepartment(long departmentId, String reason) {
+        return sendAsync("POST", "/api/v1/departments/" + departmentId + "/archive",
+                new ArchiveOrganizationRequest(reason), DepartmentDto.class);
+    }
+
+    public CompletableFuture<LocationListResponse> listLocations(
+            String searchQuery,
+            Long parentLocationId,
+            boolean rootOnly,
+            LocationType typeFilter,
+            OrganizationStatus statusFilter
+    ) {
+        StringBuilder path = new StringBuilder("/api/v1/locations");
+        String sep = "?";
+        if (searchQuery != null && !searchQuery.isBlank()) {
+            path.append(sep).append("q=").append(URLEncoder.encode(searchQuery.trim(), StandardCharsets.UTF_8));
+            sep = "&";
+        }
+        if (parentLocationId != null) {
+            path.append(sep).append("parentLocationId=").append(parentLocationId);
+            sep = "&";
+        }
+        if (rootOnly) {
+            path.append(sep).append("rootOnly=true");
+            sep = "&";
+        }
+        if (typeFilter != null) {
+            path.append(sep).append("locationType=").append(typeFilter.name());
+            sep = "&";
+        }
+        if (statusFilter != null) {
+            path.append(sep).append("status=").append(statusFilter.name());
+        }
+        return sendAsync("GET", path.toString(), null, LocationListResponse.class);
+    }
+
+    public CompletableFuture<LocationDto> getLocation(long locationId) {
+        return sendAsync("GET", "/api/v1/locations/" + locationId, null, LocationDto.class);
+    }
+
+    public CompletableFuture<LocationDto> createLocation(CreateLocationRequest request) {
+        return sendAsync("POST", "/api/v1/locations", request, LocationDto.class);
+    }
+
+    public CompletableFuture<LocationDto> updateLocation(long locationId, UpdateLocationRequest request) {
+        return sendAsync("PATCH", "/api/v1/locations/" + locationId, request, LocationDto.class);
+    }
+
+    public CompletableFuture<LocationDto> archiveLocation(long locationId, String reason) {
+        return sendAsync("POST", "/api/v1/locations/" + locationId + "/archive",
+                new ArchiveOrganizationRequest(reason), LocationDto.class);
     }
 
     public <T> CompletableFuture<T> sendAsync(
