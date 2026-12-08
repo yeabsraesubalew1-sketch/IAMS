@@ -217,7 +217,13 @@ public class UserAccountService {
 
         InventoryScopeDto validatedScope = validateScopeForRoles(roles, request.inventoryScope());
 
-        String passwordHash = passwordHasher.hash(request.password().toCharArray());
+        char[] rawPassword = request.password().toCharArray();
+        String passwordHash;
+        try {
+            passwordHash = passwordHasher.hash(rawPassword);
+        } finally {
+            java.util.Arrays.fill(rawPassword, '\0');
+        }
         Instant now = clock.instant();
 
         return transactionManager.executeInTransaction(connection -> {

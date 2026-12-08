@@ -86,15 +86,16 @@ public final class BootstrapAdminCommand {
         char[] passwordChars = console.readPassword("Initial Administrator Password: ");
         char[] confirmChars = console.readPassword("Confirm Password: ");
 
-        if (passwordChars == null || confirmChars == null || !Arrays.equals(passwordChars, confirmChars)) {
+        String password;
+        try {
+            if (passwordChars == null || confirmChars == null || !Arrays.equals(passwordChars, confirmChars)) {
+                throw new IllegalArgumentException("Passwords do not match.");
+            }
+            password = new String(passwordChars);
+        } finally {
             clearChars(passwordChars);
             clearChars(confirmChars);
-            throw new IllegalArgumentException("Passwords do not match.");
         }
-
-        String password = new String(passwordChars);
-        clearChars(passwordChars);
-        clearChars(confirmChars);
 
         BootstrapService.IssuedChallenge issued = bootstrapService.issueChallenge();
         UserSummaryDto created = bootstrapService.bootstrapInitialAdmin(

@@ -143,6 +143,130 @@ class AuthorizationServiceTest {
         ));
     }
 
+    @Test
+    void assetManagerInventoryScopeEnforcesExplicitModesAndIndependentDimensions() {
+        List<AuditEvent> recordedDenials = new ArrayList<>();
+        AuthorizationService authService = newAuthorizationService(recordedDenials);
+
+        // 1. Missing scope denies access (never implies institution-wide)
+        AuthenticatedPrincipal missingScopeMgr = principal(
+                101L, "DBU-MGR-NONE", Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(), null);
+        assertFalse(authService.evaluate(
+                missingScopeMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(10L, 5L), SeparationOfDutiesContext.none()
+        ).allowed());
+        assertFalse(authService.evaluate(
+                missingScopeMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forCollectionQuery(), SeparationOfDutiesContext.none()
+        ).allowed());
+        assertFalse(authService.evaluate(
+                missingScopeMgr, Permission.ALLOCATION_MANAGE, ResourceScope.global(), SeparationOfDutiesContext.none()
+        ).allowed());
+
+        // Malformed scopes (null mode, empty restricted, or institution-wide carrying restricted sets) also deny
+        AuthenticatedPrincipal nullModeMgr = principal(
+                102L, "DBU-MGR-NULLMODE", Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(),
+                new InventoryScopeDto(null, Set.of(10L), Set.of()));
+        assertFalse(authService.evaluate(
+                nullModeMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(10L, 5L), SeparationOfDutiesContext.none()
+        ).allowed());
+
+        AuthenticatedPrincipal emptyRestrictedMgr = principal(
+                103L, "DBU-MGR-EMPTY", Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(),
+                new InventoryScopeDto(InventoryScopeMode.RESTRICTED, Set.of(), Set.of()));
+        assertFalse(authService.evaluate(
+                emptyRestrictedMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(10L, 5L), SeparationOfDutiesContext.none()
+        ).allowed());
+
+        AuthenticatedPrincipal malformedWideMgr = principal(
+                104L, "DBU-MGR-BADWIDE", Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(),
+                new InventoryScopeDto(InventoryScopeMode.INSTITUTION_WIDE, Set.of(10L), Set.of()));
+        assertFalse(authService.evaluate(
+                malformedWideMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(10L, 5L), SeparationOfDutiesContext.none()
+        ).allowed());
+
+        // 2. Explicit INSTITUTION_WIDE scope permits access
+        AuthenticatedPrincipal wideMgr = principal(
+                105L, "DBU-MGR-WIDE", Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(),
+                InventoryScopeDto.institutionWide());
+        assertTrue(authService.evaluate(
+                wideMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(99L, 88L), SeparationOfDutiesContext.none()
+        ).allowed());
+        assertTrue(authService.evaluate(
+                wideMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(null, null), SeparationOfDutiesContext.none()
+        ).allowed());
+
+        // 3. Department-only restricted scope allows matching dept even when resource has a category; denies other depts or missing dept
+        AuthenticatedPrincipal deptOnlyMgr = principal(
+                106L, "DBU-MGR-DEPT", Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(),
+                new InventoryScopeDto(InventoryScopeMode.RESTRICTED, Set.of(10L), Set.of()));
+        assertTrue(authService.evaluate(
+                deptOnlyMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(10L, 5L), SeparationOfDutiesContext.none()
+        ).allowed());
+        assertFalse(authService.evaluate(
+                deptOnlyMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(20L, 5L), SeparationOfDutiesContext.none()
+        ).allowed());
+        assertFalse(authService.evaluate(
+                deptOnlyMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(null, 5L), SeparationOfDutiesContext.none()
+        ).allowed());
+        assertFalse(authService.evaluate(
+                deptOnlyMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(null, null), SeparationOfDutiesContext.none()
+        ).allowed());
+
+        // 4. Category-only restricted scope allows matching category regardless of department (including unallocated); denies other categories or missing category
+        AuthenticatedPrincipal catOnlyMgr = principal(
+                107L, "DBU-MGR-CAT", Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(),
+                new InventoryScopeDto(InventoryScopeMode.RESTRICTED, Set.of(), Set.of(5L)));
+        assertTrue(authService.evaluate(
+                catOnlyMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(20L, 5L), SeparationOfDutiesContext.none()
+        ).allowed());
+        assertTrue(authService.evaluate(
+                catOnlyMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(null, 5L), SeparationOfDutiesContext.none()
+        ).allowed());
+        assertFalse(authService.evaluate(
+                catOnlyMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(20L, 99L), SeparationOfDutiesContext.none()
+        ).allowed());
+        assertFalse(authService.evaluate(
+                catOnlyMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(20L, null), SeparationOfDutiesContext.none()
+        ).allowed());
+        assertFalse(authService.evaluate(
+                catOnlyMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(null, null), SeparationOfDutiesContext.none()
+        ).allowed());
+
+        // 5-8. Both dimensions configured: asset qualifies if department OR category matches; neither or missing attributes denies
+        AuthenticatedPrincipal bothMgr = principal(
+                108L, "DBU-MGR-BOTH", Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(),
+                new InventoryScopeDto(InventoryScopeMode.RESTRICTED, Set.of(10L), Set.of(5L)));
+        // Department match only
+        assertTrue(authService.evaluate(
+                bothMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(10L, 99L), SeparationOfDutiesContext.none()
+        ).allowed());
+        assertTrue(authService.evaluate(
+                bothMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(10L, null), SeparationOfDutiesContext.none()
+        ).allowed());
+        // Category match only
+        assertTrue(authService.evaluate(
+                bothMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(20L, 5L), SeparationOfDutiesContext.none()
+        ).allowed());
+        assertTrue(authService.evaluate(
+                bothMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(null, 5L), SeparationOfDutiesContext.none()
+        ).allowed());
+        // Neither dimension matches
+        assertFalse(authService.evaluate(
+                bothMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(20L, 99L), SeparationOfDutiesContext.none()
+        ).allowed());
+        // Missing resource attributes
+        assertFalse(authService.evaluate(
+                bothMgr, Permission.ALLOCATION_MANAGE, ResourceScope.forInventory(null, null), SeparationOfDutiesContext.none()
+        ).allowed());
+        assertFalse(authService.evaluate(
+                bothMgr, Permission.ALLOCATION_MANAGE, ResourceScope.global(), SeparationOfDutiesContext.none()
+        ).allowed());
+
+        // 9. Empty restricted scope is rejected by scope validation
+        assertThrows(ApiException.class, () -> UserAccountService.validateScopeShape(
+                new InventoryScopeDto(InventoryScopeMode.RESTRICTED, Set.of(), Set.of())
+        ));
+    }
+
     private static AuthorizationService newAuthorizationService(List<AuditEvent> recorded) {
         DataSource noopDs = (DataSource) Proxy.newProxyInstance(
                 AuthorizationServiceTest.class.getClassLoader(),

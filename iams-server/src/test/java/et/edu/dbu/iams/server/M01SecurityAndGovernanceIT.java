@@ -19,6 +19,7 @@ import et.edu.dbu.iams.contracts.OperationalRoleCode;
 import et.edu.dbu.iams.contracts.PasswordChangeRequest;
 import et.edu.dbu.iams.contracts.SessionInfoResponse;
 import et.edu.dbu.iams.contracts.TransportHeaders;
+import et.edu.dbu.iams.contracts.UpdateUserRequest;
 import et.edu.dbu.iams.contracts.UserListResponse;
 import et.edu.dbu.iams.contracts.UserSummaryDto;
 import et.edu.dbu.iams.server.audit.AuditWriteException;
@@ -558,6 +559,54 @@ class M01SecurityAndGovernanceIT {
         assertEquals(204, selfPwdChange.status());
         var afterSelfChange = dispatch("GET", "/api/v1/auth/session", null, true, "127.0.0.1", Map.of("Cookie", reqNewCookie));
         assertEquals(401, afterSelfChange.status());
+
+        // Asset Manager with missing scope record in DB must fail closed (never treated as institution-wide)
+        var mgrCreate = dispatch("POST", "/api/v1/users", JsonCodec.toJson(new CreateUserRequest(
+                "DBU-MGR-SCOPE", "AssetMgrScope", "mgrscope@dbu.edu.et", "Scoped Asset Manager",
+                "MgrScopeSecret#2026", Set.of(AffiliationCode.EMPLOYEE),
+                Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(),
+                new InventoryScopeDto(InventoryScopeMode.RESTRICTED, Set.of(10L), Set.of())
+        )), true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(201, mgrCreate.status());
+        long mgrUserId = JsonCodec.mapper().readValue(mgrCreate.body(), UserSummaryDto.class).userId();
+
+        var mgrLogin = dispatch("POST", "/api/v1/auth/login",
+                JsonCodec.toJson(new LoginRequest("assetmgrscope", "MgrScopeSecret#2026")),
+                true, "127.0.0.1", Map.of());
+        String mgrRawToken = extractCookiePair(mgrLogin.header("Set-Cookie"))
+                .substring((SessionCookieWriter.COOKIE_NAME + "=").length());
+
+        var mgrLoaded = services.sessionService().authenticateToken(mgrRawToken).orElseThrow();
+        assertTrue(services.authorizationService().evaluate(
+                mgrLoaded,
+                et.edu.dbu.iams.server.authorization.Permission.ALLOCATION_MANAGE,
+                et.edu.dbu.iams.server.authorization.ResourceScope.forInventory(10L, 5L),
+                et.edu.dbu.iams.server.authorization.SeparationOfDutiesContext.none()
+        ).allowed());
+        assertFalse(services.authorizationService().evaluate(
+                mgrLoaded,
+                et.edu.dbu.iams.server.authorization.Permission.ALLOCATION_MANAGE,
+                et.edu.dbu.iams.server.authorization.ResourceScope.forInventory(20L, 5L),
+                et.edu.dbu.iams.server.authorization.SeparationOfDutiesContext.none()
+        ).allowed());
+
+        // Delete asset_manager_scope row directly to simulate missing/corrupted authorization record
+        try (Connection conn = DriverManager.getConnection(dbUrl, migrationUser, migrationPassword);
+             PreparedStatement ps = conn.prepareStatement("DELETE FROM asset_manager_scope_department WHERE scope_id IN (SELECT scope_id FROM asset_manager_scope WHERE user_id = ?)");
+             PreparedStatement ps2 = conn.prepareStatement("DELETE FROM asset_manager_scope WHERE user_id = ?")) {
+            ps.setLong(1, mgrUserId);
+            ps.executeUpdate();
+            ps2.setLong(1, mgrUserId);
+            ps2.executeUpdate();
+        }
+        var mgrMissingScope = services.sessionService().authenticateToken(mgrRawToken).orElseThrow();
+        assertNull(mgrMissingScope.inventoryScope());
+        assertFalse(services.authorizationService().evaluate(
+                mgrMissingScope,
+                et.edu.dbu.iams.server.authorization.Permission.ALLOCATION_MANAGE,
+                et.edu.dbu.iams.server.authorization.ResourceScope.forInventory(10L, null),
+                et.edu.dbu.iams.server.authorization.SeparationOfDutiesContext.none()
+        ).allowed());
     }
 
     @Test
@@ -785,6 +834,178 @@ class M01SecurityAndGovernanceIT {
              ResultSet rs = ps.executeQuery()) {
             assertTrue(rs.next());
             assertEquals(0, rs.getInt(1));
+        }
+    }
+
+    @Test
+    @Order(8)
+    void patchUserIdentityPersistsUpdatesAuditsAccountUpdatedAndRejectsUnauthorizedOrInvalidRequests() throws Exception {
+        // Provision a target user and a non-admin caller
+        var targetCreate = dispatch("POST", "/api/v1/users", JsonCodec.toJson(new CreateUserRequest(
+                "DBU-UPD-01", "OriginalUser", "orig@dbu.edu.et", "Original Name",
+                "OriginalSecret#2026", Set.of(AffiliationCode.EMPLOYEE),
+                Set.of(OperationalRoleCode.REQUESTER), Set.of(10L), null
+        )), true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(201, targetCreate.status());
+        long targetUserId = JsonCodec.mapper().readValue(targetCreate.body(), UserSummaryDto.class).userId();
+
+        var nonAdminCreate = dispatch("POST", "/api/v1/users", JsonCodec.toJson(new CreateUserRequest(
+                "DBU-UPD-NONADMIN", "NonAdminViewer", "viewer@dbu.edu.et", "Department Viewer",
+                "ViewerSecret#2026", Set.of(AffiliationCode.EMPLOYEE),
+                Set.of(OperationalRoleCode.DEPARTMENT_SUPERVISOR), Set.of(10L), null
+        )), true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(201, nonAdminCreate.status());
+
+        var nonAdminLogin = dispatch("POST", "/api/v1/auth/login",
+                JsonCodec.toJson(new LoginRequest("nonadminviewer", "ViewerSecret#2026")),
+                true, "127.0.0.1", Map.of());
+        assertEquals(200, nonAdminLogin.status());
+        String nonAdminCookie = extractCookiePair(nonAdminLogin.header("Set-Cookie"));
+
+        int beforeUpdatedAudits = countAuditByAction("ACCOUNT_UPDATED");
+        int beforeDeniedAudits = countAuditByAction("AUTHORIZATION_DENIED");
+
+        // 1. Unauthorized actor is denied 403 and leaves target account + ACCOUNT_UPDATED audit untouched
+        var unauthRes = dispatch("PATCH", "/api/v1/users/" + targetUserId,
+                JsonCodec.toJson(new UpdateUserRequest("HackedUser", "hacked@dbu.edu.et", "Hacked Name")),
+                true, "127.0.0.1", Map.of("Cookie", nonAdminCookie));
+        assertEquals(403, unauthRes.status());
+        ApiErrorResponse unauthErr = JsonCodec.mapper().readValue(unauthRes.body(), ApiErrorResponse.class);
+        assertEquals(ApiErrorCodes.FORBIDDEN, unauthErr.error().code());
+        assertNotNull(unauthErr.error().requestId());
+        assertEquals(beforeDeniedAudits + 1, countAuditByAction("AUTHORIZATION_DENIED"));
+        assertEquals(beforeUpdatedAudits, countAuditByAction("ACCOUNT_UPDATED"));
+        assertPersistedIdentity(targetUserId, "OriginalUser", "originaluser", "orig@dbu.edu.et", "orig@dbu.edu.et", "Original Name", "DBU-UPD-01");
+
+        // 2. Invalid input is rejected with 400 VALIDATION_ERROR and zero partial DB writes or success audit events
+        var invalidRes = dispatch("PATCH", "/api/v1/users/" + targetUserId,
+                JsonCodec.toJson(new UpdateUserRequest("  NewValidUser ", "not-an-email", "New Valid Display")),
+                true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(400, invalidRes.status());
+        ApiErrorResponse invalidErr = JsonCodec.mapper().readValue(invalidRes.body(), ApiErrorResponse.class);
+        assertEquals(ApiErrorCodes.VALIDATION_ERROR, invalidErr.error().code());
+        assertEquals("email", invalidErr.error().details().get("field"));
+        assertNotNull(invalidErr.error().requestId());
+        assertEquals(beforeUpdatedAudits, countAuditByAction("ACCOUNT_UPDATED"));
+        assertPersistedIdentity(targetUserId, "OriginalUser", "originaluser", "orig@dbu.edu.et", "orig@dbu.edu.et", "Original Name", "DBU-UPD-01");
+
+        // 3. Duplicate canonical username collision returns 409 CONFLICT with zero DB/audit mutations
+        var conflictRes = dispatch("PATCH", "/api/v1/users/" + targetUserId,
+                JsonCodec.toJson(new UpdateUserRequest("  nonadminviewer ", "fresh@dbu.edu.et", "Fresh Display")),
+                true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(409, conflictRes.status());
+        ApiErrorResponse conflictErr = JsonCodec.mapper().readValue(conflictRes.body(), ApiErrorResponse.class);
+        assertEquals(ApiErrorCodes.CONFLICT, conflictErr.error().code());
+        assertNotNull(conflictErr.error().requestId());
+        assertEquals(beforeUpdatedAudits, countAuditByAction("ACCOUNT_UPDATED"));
+        assertPersistedIdentity(targetUserId, "OriginalUser", "originaluser", "orig@dbu.edu.et", "orig@dbu.edu.et", "Original Name", "DBU-UPD-01");
+
+        // 4. Malformed/empty JSON payload returns 400 MALFORMED_JSON and non-existent target returns 404 NOT_FOUND
+        var malformedRes = dispatch("PATCH", "/api/v1/users/" + targetUserId,
+                "", true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(400, malformedRes.status());
+        ApiErrorResponse malformedErr = JsonCodec.mapper().readValue(malformedRes.body(), ApiErrorResponse.class);
+        assertEquals(ApiErrorCodes.MALFORMED_JSON, malformedErr.error().code());
+        assertEquals(beforeUpdatedAudits, countAuditByAction("ACCOUNT_UPDATED"));
+
+        var notFoundRes = dispatch("PATCH", "/api/v1/users/999999",
+                JsonCodec.toJson(new UpdateUserRequest("MissingUser", "missing@dbu.edu.et", "Missing")),
+                true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(404, notFoundRes.status());
+        ApiErrorResponse notFoundErr = JsonCodec.mapper().readValue(notFoundRes.body(), ApiErrorResponse.class);
+        assertEquals(ApiErrorCodes.NOT_FOUND, notFoundErr.error().code());
+        assertEquals(beforeUpdatedAudits, countAuditByAction("ACCOUNT_UPDATED"));
+
+        // 5. Authorized admin updates permitted identity fields -> HTTP 200, DB canonical+display persisted, exact ACCOUNT_UPDATED audit emitted
+        var okRes = dispatch("PATCH", "/api/v1/users/" + targetUserId,
+                JsonCodec.toJson(new UpdateUserRequest("  UpdatedUser.01 ", " UPDATED.01@DBU.EDU.ET ", "  Updated Display Name  ")),
+                true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(200, okRes.status());
+        UserSummaryDto updatedDto = JsonCodec.mapper().readValue(okRes.body(), UserSummaryDto.class);
+        assertEquals("UpdatedUser.01", updatedDto.username());
+        assertEquals("UPDATED.01@DBU.EDU.ET", updatedDto.email());
+        assertEquals("Updated Display Name", updatedDto.displayName());
+        assertEquals("DBU-UPD-01", updatedDto.institutionalPersonId());
+
+        assertPersistedIdentity(
+                targetUserId,
+                "UpdatedUser.01",
+                "updateduser.01",
+                "UPDATED.01@DBU.EDU.ET",
+                "updated.01@dbu.edu.et",
+                "Updated Display Name",
+                "DBU-UPD-01"
+        );
+
+        // Login succeeds with updated canonical login identifier
+        var reloginRes = dispatch("POST", "/api/v1/auth/login",
+                JsonCodec.toJson(new LoginRequest("updated.01@dbu.edu.et", "OriginalSecret#2026")),
+                true, "127.0.0.1", Map.of());
+        assertEquals(200, reloginRes.status());
+
+        // Verify exactly 1 ACCOUNT_UPDATED audit row with exact category, actor, target, before/after summaries, and requestId
+        assertEquals(beforeUpdatedAudits + 1, countAuditByAction("ACCOUNT_UPDATED"));
+        String expectedReqId = okRes.header(TransportHeaders.REQUEST_ID);
+        assertNotNull(expectedReqId);
+
+        try (Connection conn = runtimeDbManager.getConnection();
+             PreparedStatement ps = conn.prepareStatement("""
+                     SELECT actor_type, acting_user_id, event_category, action_type,
+                            target_entity_type, target_entity_id, before_summary, after_summary, request_id
+                     FROM audit_log
+                     WHERE action_type = 'ACCOUNT_UPDATED' AND target_entity_id = ?
+                     """)) {
+            ps.setString(1, String.valueOf(targetUserId));
+            try (ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals("USER", rs.getString("actor_type"));
+                assertEquals(adminUserId, rs.getLong("acting_user_id"));
+                assertEquals("BUSINESS", rs.getString("event_category"));
+                assertEquals("ACCOUNT_UPDATED", rs.getString("action_type"));
+                assertEquals("USER_ACCOUNT", rs.getString("target_entity_type"));
+                assertEquals(String.valueOf(targetUserId), rs.getString("target_entity_id"));
+                assertEquals(expectedReqId, rs.getString("request_id"));
+
+                var beforeJson = JsonCodec.mapper().readTree(rs.getString("before_summary"));
+                assertEquals("OriginalUser", beforeJson.get("username").asText());
+                assertEquals("orig@dbu.edu.et", beforeJson.get("email").asText());
+                assertEquals("Original Name", beforeJson.get("displayName").asText());
+
+                var afterJson = JsonCodec.mapper().readTree(rs.getString("after_summary"));
+                assertEquals("UpdatedUser.01", afterJson.get("username").asText());
+                assertEquals("UPDATED.01@DBU.EDU.ET", afterJson.get("email").asText());
+                assertEquals("Updated Display Name", afterJson.get("displayName").asText());
+
+                assertFalse(rs.next(), "Expected exactly one ACCOUNT_UPDATED audit event");
+            }
+        }
+    }
+
+    private static void assertPersistedIdentity(
+            long userId,
+            String expectedUsername,
+            String expectedUsernameCanonical,
+            String expectedEmail,
+            String expectedEmailCanonical,
+            String expectedDisplayName,
+            String expectedPersonId
+    ) throws SQLException {
+        try (Connection conn = runtimeDbManager.getConnection();
+             PreparedStatement ps = conn.prepareStatement("""
+                     SELECT username, username_canonical, email, email_canonical, display_name, institutional_person_id
+                     FROM user_account
+                     WHERE user_id = ?
+                     """)) {
+            ps.setLong(1, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(expectedUsername, rs.getString("username"));
+                assertEquals(expectedUsernameCanonical, rs.getString("username_canonical"));
+                assertEquals(expectedEmail, rs.getString("email"));
+                assertEquals(expectedEmailCanonical, rs.getString("email_canonical"));
+                assertEquals(expectedDisplayName, rs.getString("display_name"));
+                assertEquals(expectedPersonId, rs.getString("institutional_person_id"));
+            }
         }
     }
 

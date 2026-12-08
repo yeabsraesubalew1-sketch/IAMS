@@ -76,14 +76,22 @@ public class TransportSecurityFilter implements Filter {
         if (isSecure) {
             return true;
         }
-        if (config != null
-                && config.trustProxy()
-                && remoteAddr != null
-                && config.trustedProxies().contains(normalizeIp(remoteAddr))
-                && "https".equalsIgnoreCase(forwardedProto != null ? forwardedProto.trim() : "")) {
+        if (isTrustedProxyHttps(remoteAddr, forwardedProto, config)) {
             return true;
         }
         return isLoopbackIp(remoteAddr) && isLoopbackServerName(serverName);
+    }
+
+    public static boolean isTrustedProxyHttps(
+            String remoteAddr,
+            String forwardedProto,
+            ServerConfig config
+    ) {
+        return config != null
+                && config.trustProxy()
+                && remoteAddr != null
+                && config.trustedProxies().contains(normalizeIp(remoteAddr))
+                && "https".equalsIgnoreCase(forwardedProto != null ? forwardedProto.trim() : "");
     }
 
     public static boolean isLoopbackIp(String remoteAddr) {

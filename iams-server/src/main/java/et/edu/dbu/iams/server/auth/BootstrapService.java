@@ -139,7 +139,13 @@ public class BootstrapService {
         Instant now = clock.instant();
 
         // Hash password before acquiring singleton row lock so heavy Argon2id work never holds DB locks.
-        String passwordHash = passwordHasher.hash(request.password().toCharArray());
+        char[] rawPassword = request.password().toCharArray();
+        String passwordHash;
+        try {
+            passwordHash = passwordHasher.hash(rawPassword);
+        } finally {
+            java.util.Arrays.fill(rawPassword, '\0');
+        }
 
         try {
             return transactionManager.executeInTransaction(connection -> {

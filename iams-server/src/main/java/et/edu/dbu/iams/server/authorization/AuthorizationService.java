@@ -182,23 +182,39 @@ public class AuthorizationService {
     }
 
     private static boolean isInventoryScopeSatisfied(InventoryScopeDto scope, ResourceScope target) {
-        if (scope == null || scope.mode() == InventoryScopeMode.INSTITUTION_WIDE) {
-            return true;
-        }
-        if (target.collectionQuery()) {
-            return !scope.departmentIds().isEmpty() || !scope.categoryIds().isEmpty();
-        }
-        if (!target.departmentIds().isEmpty()) {
-            boolean deptMatch = target.matchAllDepartments()
-                    ? scope.departmentIds().containsAll(target.departmentIds())
-                    : target.departmentIds().stream().anyMatch(scope.departmentIds()::contains);
-            if (!deptMatch) {
-                return false;
-            }
-        }
-        if (target.categoryId() != null && !scope.categoryIds().contains(target.categoryId())) {
+        if (scope == null || scope.mode() == null || target == null) {
             return false;
         }
-        return !target.departmentIds().isEmpty() || target.categoryId() != null;
+        if (scope.mode() == InventoryScopeMode.INSTITUTION_WIDE) {
+            return scope.departmentIds().isEmpty() && scope.categoryIds().isEmpty();
+        }
+        boolean hasDeptRestriction = !scope.departmentIds().isEmpty();
+        boolean hasCatRestriction = !scope.categoryIds().isEmpty();
+        if (!hasDeptRestriction && !hasCatRestriction) {
+            return false;
+        }
+        if (target.collectionQuery()) {
+            return true;
+        }
+        boolean deptMatches = hasDeptRestriction && matchesDepartments(scope.departmentIds(), target);
+        boolean catMatches = hasCatRestriction
+                && target.categoryId() != null
+                && scope.categoryIds().contains(target.categoryId());
+        return deptMatches || catMatches;
+    }
+
+    private static boolean matchesDepartments(Set<Long> allowedDepts, ResourceScope target) {
+        if (target.departmentIds().isEmpty()) {
+            return false;
+        }
+        if (target.matchAllDepartments()) {
+            return allowedDepts.containsAll(target.departmentIds());
+        }
+        for (Long deptId : target.departmentIds()) {
+            if (allowedDepts.contains(deptId)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

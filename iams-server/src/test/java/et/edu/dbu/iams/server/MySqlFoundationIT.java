@@ -364,6 +364,15 @@ class MySqlFoundationIT {
                 "filesystem:" + tempMigrations.toAbsolutePath()
         );
 
+        int historyCountBefore;
+        try (Connection conn = runtimeDbManager.getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM flyway_schema_history");
+             ResultSet rs = ps.executeQuery()) {
+            assertTrue(rs.next());
+            historyCountBefore = rs.getInt(1);
+            assertTrue(historyCountBefore >= 1);
+        }
+
         DatabaseManager.ReadinessResult readiness = pendingDbManager.checkReadiness();
         assertFalse(readiness.ready());
         assertEquals(HealthStatus.UP, readiness.checks().get("database").status());
@@ -405,7 +414,7 @@ class MySqlFoundationIT {
             try (PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM flyway_schema_history");
                  ResultSet rs = ps.executeQuery()) {
                 assertTrue(rs.next());
-                assertEquals(1, rs.getInt(1));
+                assertEquals(historyCountBefore, rs.getInt(1));
             }
         }
     }

@@ -46,7 +46,12 @@ public final class PasswordHasher {
         this.iterations = iterations;
         this.parallelism = parallelism;
         this.secureRandom = Objects.requireNonNull(secureRandom, "secureRandom must not be null");
-        this.dummyHash = hash("dummy-timing-equalization-secret-01".toCharArray());
+        char[] dummyChars = "dummy-timing-equalization-secret-01".toCharArray();
+        try {
+            this.dummyHash = hash(dummyChars);
+        } finally {
+            Arrays.fill(dummyChars, '\0');
+        }
     }
 
     public String hash(char[] password) {

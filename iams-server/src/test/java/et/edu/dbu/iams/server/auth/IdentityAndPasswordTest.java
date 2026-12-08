@@ -99,6 +99,14 @@ class IdentityAndPasswordTest {
         assertFalse(hasher.verify(pw, "$argon2id$v=19$m=999,t=2,p=1$c2FsdA$aGFzaA"));
         assertFalse(hasher.verify(null, hash1));
 
+        // Caller-owned password char[] arrays must not be cleared or altered unexpectedly
+        char[] callerOwned = "caller-owned-secret-2026".toCharArray();
+        char[] expectedCopy = Arrays.copyOf(callerOwned, callerOwned.length);
+        String callerHash = hasher.hash(callerOwned);
+        assertArrayEquals(expectedCopy, callerOwned);
+        assertTrue(hasher.verify(callerOwned, callerHash));
+        assertArrayEquals(expectedCopy, callerOwned);
+
         // Oversized input rejected before hashing
         char[] oversized = new char[129];
         Arrays.fill(oversized, 'x');
@@ -164,6 +172,26 @@ class IdentityAndPasswordTest {
 
         SessionCookieWriter.clearSessionCookie(customCtxReq, customRes.response(), cfg);
         assertTrue(customRes.headers("Set-Cookie").get(1).contains("Max-Age=0"));
+
+        // Spoofed X-Forwarded-Proto from untrusted peer must NOT mark cookie Secure even with trustProxy=true
+        ServerConfig proxyCfg = ServerConfig.fromSources(
+                Map.of("IAMS_TRUST_PROXY", "true", "IAMS_TRUSTED_PROXIES", "10.0.0.10"),
+                new Properties(),
+                new Properties()
+        );
+        HttpServletRequest untrustedReq = ServletTestHarness.stubRequest(
+                "", "POST", "/api/v1/auth/login", null, false, "127.0.0.1", "localhost",
+                Map.of("X-Forwarded-Proto", "https"), null);
+        var untrustedRes = ServletTestHarness.stubResponse();
+        SessionCookieWriter.writeSessionCookie(untrustedReq, untrustedRes.response(), t1.rawToken(), proxyCfg);
+        assertFalse(untrustedRes.header("Set-Cookie").contains("Secure"));
+
+        HttpServletRequest trustedReq = ServletTestHarness.stubRequest(
+                "", "POST", "/api/v1/auth/login", null, false, "10.0.0.10", "iams.dbu.edu.et",
+                Map.of("X-Forwarded-Proto", "https"), null);
+        var trustedRes = ServletTestHarness.stubResponse();
+        SessionCookieWriter.writeSessionCookie(trustedReq, trustedRes.response(), t1.rawToken(), proxyCfg);
+        assertTrue(trustedRes.header("Set-Cookie").contains("Secure"));
     }
 
     private static final class MutableClock extends Clock {

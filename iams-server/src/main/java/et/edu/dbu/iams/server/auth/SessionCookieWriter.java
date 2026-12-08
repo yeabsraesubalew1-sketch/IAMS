@@ -1,6 +1,7 @@
 package et.edu.dbu.iams.server.auth;
 
 import et.edu.dbu.iams.server.config.ServerConfig;
+import et.edu.dbu.iams.server.filter.TransportSecurityFilter;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -89,13 +90,11 @@ public final class SessionCookieWriter {
     }
 
     private static boolean isSecureRequest(HttpServletRequest request, ServerConfig config) {
-        if (request.isSecure()) {
-            return true;
-        }
-        if (config != null && config.trustProxy() && request.getRemoteAddr() != null) {
-            String proto = request.getHeader("X-Forwarded-Proto");
-            return proto != null && "https".equalsIgnoreCase(proto.trim());
-        }
-        return false;
+        return request.isSecure()
+                || TransportSecurityFilter.isTrustedProxyHttps(
+                request.getRemoteAddr(),
+                request.getHeader("X-Forwarded-Proto"),
+                config
+        );
     }
 }
