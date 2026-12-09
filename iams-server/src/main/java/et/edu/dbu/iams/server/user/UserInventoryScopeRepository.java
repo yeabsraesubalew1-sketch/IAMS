@@ -20,8 +20,8 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * JDBC repository for {@code asset_manager_scope} and {@code asset_manager_scope_department}.
- * Category subset association is deferred to V5 after Asset Catalogue V4 exists.
+ * JDBC repository for {@code asset_manager_scope}, {@code asset_manager_scope_department},
+ * and V5 {@code asset_manager_scope_category}.
  */
 public class UserInventoryScopeRepository {
 
@@ -88,10 +88,40 @@ public class UserInventoryScopeRepository {
             throw new DatabaseException("Failed to load asset manager department scopes.", ex);
         }
 
+        Map<Long, Set<Long>> userCategories = new LinkedHashMap<>();
+        if (hasCategoryScopeTable(connection)) {
+            String catSql = """
+                    SELECT scope_id, category_id
+                    FROM asset_manager_scope_category
+                    WHERE scope_id IN (%s)
+                    ORDER BY category_id ASC
+                    """.formatted(scopePlaceholders);
+            try (PreparedStatement stmt = connection.prepareStatement(catSql)) {
+                int idx = 1;
+                for (Long scopeId : scopeIdToUser.keySet()) {
+                    stmt.setLong(idx++, scopeId);
+                }
+                try (ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        long scopeId = rs.getLong("scope_id");
+                        long categoryId = rs.getLong("category_id");
+                        long userId = scopeIdToUser.get(scopeId);
+                        userCategories.computeIfAbsent(userId, k -> new LinkedHashSet<>()).add(categoryId);
+                    }
+                }
+            } catch (SQLException ex) {
+                throw new DatabaseException("Failed to load asset manager category scopes.", ex);
+            }
+        }
+
         Map<Long, InventoryScopeDto> result = new LinkedHashMap<>();
         userModes.forEach((uid, mode) -> result.put(
                 uid,
-                new InventoryScopeDto(mode, userDepartments.getOrDefault(uid, Set.of()), Set.of())
+                new InventoryScopeDto(
+                        mode,
+                        userDepartments.getOrDefault(uid, Set.of()),
+                        userCategories.getOrDefault(uid, Set.of())
+                )
         ));
         return result;
     }
@@ -158,6 +188,29 @@ public class UserInventoryScopeRepository {
                 throw new DatabaseException("Failed to store asset manager scope departments.", ex);
             }
         }
+
+        boolean categoryScopeAvailable = hasCategoryScopeTable(connection);
+        if (categoryScopeAvailable) {
+            clearCategoryRows(connection, scopeId);
+            if (scope.mode() == InventoryScopeMode.RESTRICTED && !scope.categoryIds().isEmpty()) {
+                String insCatSql = """
+                        INSERT INTO asset_manager_scope_category (scope_id, category_id)
+                        VALUES (?, ?)
+                        """;
+                try (PreparedStatement stmt = connection.prepareStatement(insCatSql)) {
+                    for (Long categoryId : scope.categoryIds()) {
+                        stmt.setLong(1, scopeId);
+                        stmt.setLong(2, categoryId);
+                        stmt.addBatch();
+                    }
+                    stmt.executeBatch();
+                } catch (SQLException ex) {
+                    throw new DatabaseException("Failed to store asset manager scope categories.", ex);
+                }
+            }
+        } else if (scope.mode() == InventoryScopeMode.RESTRICTED && !scope.categoryIds().isEmpty()) {
+            throw new DatabaseException("Asset manager category scope table (V5) is not available.", null);
+        }
     }
 
     public void deleteScope(Connection connection, long userId) {
@@ -166,6 +219,9 @@ public class UserInventoryScopeRepository {
             return;
         }
         clearDepartmentRows(connection, scopeId);
+        if (hasCategoryScopeTable(connection)) {
+            clearCategoryRows(connection, scopeId);
+        }
         try (PreparedStatement stmt = connection.prepareStatement(
                 "DELETE FROM asset_manager_scope WHERE scope_id = ?")) {
             stmt.setLong(1, scopeId);
@@ -194,6 +250,32 @@ public class UserInventoryScopeRepository {
             stmt.executeUpdate();
         } catch (SQLException ex) {
             throw new DatabaseException("Failed to clear asset manager department scope rows.", ex);
+        }
+    }
+
+    private void clearCategoryRows(Connection connection, long scopeId) {
+        try (PreparedStatement stmt = connection.prepareStatement(
+                "DELETE FROM asset_manager_scope_category WHERE scope_id = ?")) {
+            stmt.setLong(1, scopeId);
+            stmt.executeUpdate();
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to clear asset manager category scope rows.", ex);
+        }
+    }
+
+    private boolean hasCategoryScopeTable(Connection connection) {
+        String sql = """
+                SELECT 1
+                FROM information_schema.TABLES
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'asset_manager_scope_category'
+                LIMIT 1
+                """;
+        try (PreparedStatement stmt = connection.prepareStatement(sql);
+             ResultSet rs = stmt.executeQuery()) {
+            return rs.next();
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to inspect category scope table availability.", ex);
         }
     }
 

@@ -60,6 +60,8 @@ public class MainShellController {
     public static final String NAV_USERS_ID = "user-governance";
     public static final String NAV_DEPARTMENTS_ID = "org-departments";
     public static final String NAV_LOCATIONS_ID = "org-locations";
+    public static final String NAV_CATALOGUE_ID = "asset-catalogue";
+    public static final String NAV_ACQUISITIONS_ID = "acquisitions";
 
     private static final Logger log = LoggerFactory.getLogger(MainShellController.class);
     private static final DateTimeFormatter TIME_FMT =
@@ -141,6 +143,10 @@ public class MainShellController {
     private DepartmentsViewPane departmentsViewPane;
     private LocationsViewPane locationsViewPane;
 
+    // M03 Asset Catalogue & Acquisitions views
+    private CatalogueViewPane catalogueViewPane;
+    private AcquisitionsViewPane acquisitionsViewPane;
+
     public void initializeContext(DesktopConfig config, IamsHttpClient httpClient) {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.httpClient = Objects.requireNonNull(httpClient, "httpClient must not be null");
@@ -162,6 +168,12 @@ public class MainShellController {
         if (locationsViewPane != null) {
             locationsViewPane.setHttpClient(httpClient);
         }
+        if (catalogueViewPane != null) {
+            catalogueViewPane.setHttpClient(httpClient);
+        }
+        if (acquisitionsViewPane != null) {
+            acquisitionsViewPane.setHttpClient(httpClient);
+        }
     }
 
     @FXML
@@ -175,9 +187,13 @@ public class MainShellController {
         buildUsersGovernanceView();
         departmentsViewPane = new DepartmentsViewPane(this::beginLoading, this::endLoading);
         locationsViewPane = new LocationsViewPane(this::beginLoading, this::endLoading);
+        catalogueViewPane = new CatalogueViewPane(this::beginLoading, this::endLoading);
+        acquisitionsViewPane = new AcquisitionsViewPane(this::beginLoading, this::endLoading);
         if (httpClient != null) {
             departmentsViewPane.setHttpClient(httpClient);
             locationsViewPane.setHttpClient(httpClient);
+            catalogueViewPane.setHttpClient(httpClient);
+            acquisitionsViewPane.setHttpClient(httpClient);
         }
         configureNavigation();
 
@@ -450,6 +466,14 @@ public class MainShellController {
         return locationsViewPane;
     }
 
+    public CatalogueViewPane getCatalogueViewPane() {
+        return catalogueViewPane;
+    }
+
+    public AcquisitionsViewPane getAcquisitionsViewPane() {
+        return acquisitionsViewPane;
+    }
+
     private void applyAuthenticatedSession(SessionInfoResponse session) {
         this.currentSession = session;
         if (sessionUserLabel != null) {
@@ -476,6 +500,14 @@ public class MainShellController {
         if (locationsViewPane != null) {
             locationsViewPane.setManageEnabled(session.capabilities().contains(CapabilityCode.ORG_POLICY_MANAGE));
         }
+        if (catalogueViewPane != null) {
+            catalogueViewPane.setManageEnabled(session.capabilities().contains(CapabilityCode.ASSET_CATALOGUE_MANAGE));
+        }
+        if (acquisitionsViewPane != null) {
+            acquisitionsViewPane.setManageEnabled(session.capabilities().contains(CapabilityCode.ASSET_CATALOGUE_MANAGE));
+            acquisitionsViewPane.setApproveCostCorrectionsEnabled(
+                    session.capabilities().contains(CapabilityCode.ACQUISITION_COST_CORRECTION_APPROVE));
+        }
         rebuildNavigationForSession(session);
         selectNavigationItem(NAV_SESSION_ID);
     }
@@ -501,6 +533,13 @@ public class MainShellController {
         }
         if (locationsViewPane != null) {
             locationsViewPane.setManageEnabled(false);
+        }
+        if (catalogueViewPane != null) {
+            catalogueViewPane.setManageEnabled(false);
+        }
+        if (acquisitionsViewPane != null) {
+            acquisitionsViewPane.setManageEnabled(false);
+            acquisitionsViewPane.setApproveCostCorrectionsEnabled(false);
         }
         rebuildNavigationForSession(null);
         selectNavigationItem(NAV_ACCESS_ID);
@@ -545,6 +584,27 @@ public class MainShellController {
                     () -> locationsViewPane.getView()
             ));
         }
+        if (caps.contains(CapabilityCode.ASSET_CATALOGUE_READ)
+                || caps.contains(CapabilityCode.ASSET_CATALOGUE_MANAGE)
+                || caps.contains(CapabilityCode.ACQUISITION_COST_CORRECTION_APPROVE)) {
+            boolean canManageCat = caps.contains(CapabilityCode.ASSET_CATALOGUE_MANAGE);
+            navigationItems.add(new NavigationItem(
+                    NAV_CATALOGUE_ID,
+                    "Asset Catalogue",
+                    canManageCat ? "Manage Categories & Types" : "Browse Asset Catalogue",
+                    () -> catalogueViewPane.getView()
+            ));
+            navigationItems.add(new NavigationItem(
+                    NAV_ACQUISITIONS_ID,
+                    "Acquisitions",
+                    canManageCat
+                            ? "Acquisitions, Deliveries & Notes"
+                            : (caps.contains(CapabilityCode.ACQUISITION_COST_CORRECTION_APPROVE)
+                                    ? "Approve Cost Corrections"
+                                    : "Acquisition Provenance"),
+                    () -> acquisitionsViewPane.getView()
+            ));
+        }
         if (caps.contains(CapabilityCode.USER_ACCOUNT_READ) || caps.contains(CapabilityCode.USER_ACCOUNT_MANAGE)) {
             navigationItems.add(new NavigationItem(
                     NAV_USERS_ID,
@@ -584,6 +644,10 @@ public class MainShellController {
                     departmentsViewPane.refreshDepartmentsAsync();
                 } else if (NAV_LOCATIONS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
                     locationsViewPane.refreshLocationsAsync();
+                } else if (NAV_CATALOGUE_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
+                    catalogueViewPane.refreshAllAsync();
+                } else if (NAV_ACQUISITIONS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
+                    acquisitionsViewPane.refreshAllAsync();
                 }
             }
         });

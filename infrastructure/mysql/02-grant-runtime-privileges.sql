@@ -26,6 +26,15 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON iams.asset_manager_scope_department TO '
 GRANT SELECT, INSERT, UPDATE ON iams.department TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT, UPDATE ON iams.location TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, UPDATE ON iams.location_hierarchy_lock TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+-- M03 Asset Catalogue, Acquisitions & V5 category-scope runtime access
+GRANT SELECT, INSERT, UPDATE ON iams.asset_category TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams.asset_type TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams.acquisition_code_sequence TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams.acquisition TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams.acquisition_line TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT ON iams.acquisition_delivery TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams.acquisition_correction_note TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, DELETE ON iams.asset_manager_scope_category TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 
 -- Integration test schema (iams_test): audit_log remains strictly SELECT + INSERT (no UPDATE, DELETE, or DDL)
 GRANT SELECT ON iams_test.flyway_schema_history TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
@@ -45,6 +54,14 @@ GRANT SELECT, UPDATE ON iams_test.system_policy TO 'iams_runtime'@'localhost', '
 GRANT SELECT, INSERT, UPDATE, DELETE ON iams_test.user_department_membership TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON iams_test.asset_manager_scope TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON iams_test.asset_manager_scope_department TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams_test.asset_category TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams_test.asset_type TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams_test.acquisition_code_sequence TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams_test.acquisition TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams_test.acquisition_line TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT ON iams_test.acquisition_delivery TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams_test.acquisition_correction_note TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, DELETE ON iams_test.asset_manager_scope_category TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 
 -- M00 MySqlFoundationIT temporary transaction probe table (iams_test only; least-privilege SELECT, INSERT)
 CREATE TABLE IF NOT EXISTS iams_test.it_tx_probe (

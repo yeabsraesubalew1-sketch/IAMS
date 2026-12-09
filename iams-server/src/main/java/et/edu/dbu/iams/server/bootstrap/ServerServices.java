@@ -1,5 +1,10 @@
 package et.edu.dbu.iams.server.bootstrap;
 
+import et.edu.dbu.iams.server.acquisition.AcquisitionRepository;
+import et.edu.dbu.iams.server.acquisition.AcquisitionService;
+import et.edu.dbu.iams.server.acquisition.CorrectionAdjustmentService;
+import et.edu.dbu.iams.server.acquisition.CorrectionNoteRepository;
+import et.edu.dbu.iams.server.acquisition.JdbcAcquisitionRegistrationGateway;
 import et.edu.dbu.iams.server.audit.AuditWriter;
 import et.edu.dbu.iams.server.audit.JdbcAuditWriter;
 import et.edu.dbu.iams.server.auth.AuthenticationService;
@@ -13,19 +18,28 @@ import et.edu.dbu.iams.server.auth.SessionService;
 import et.edu.dbu.iams.server.auth.SessionTokenGenerator;
 import et.edu.dbu.iams.server.authorization.AuthorizationDenialRecorder;
 import et.edu.dbu.iams.server.authorization.AuthorizationService;
+import et.edu.dbu.iams.server.catalogue.AssetCategoryRepository;
+import et.edu.dbu.iams.server.catalogue.AssetCategoryService;
+import et.edu.dbu.iams.server.catalogue.AssetTypeRepository;
+import et.edu.dbu.iams.server.catalogue.AssetTypeService;
 import et.edu.dbu.iams.server.config.ServerConfig;
 import et.edu.dbu.iams.server.db.DatabaseManager;
 import et.edu.dbu.iams.server.db.TransactionManager;
+import et.edu.dbu.iams.server.integration.AcquisitionRegistrationGateway;
 import et.edu.dbu.iams.server.integration.ActiveCustodyQuery;
 import et.edu.dbu.iams.server.integration.AssetCategoryDirectory;
+import et.edu.dbu.iams.server.integration.AssetTypeInventoryReferenceQuery;
+import et.edu.dbu.iams.server.integration.DefaultAssetTypeInventoryReferenceQuery;
 import et.edu.dbu.iams.server.integration.DepartmentDirectory;
 import et.edu.dbu.iams.server.integration.EscalationQueueGateway;
 import et.edu.dbu.iams.server.integration.FailClosedActiveCustodyQuery;
-import et.edu.dbu.iams.server.integration.FailClosedAssetCategoryDirectory;
 import et.edu.dbu.iams.server.integration.FailClosedEscalationQueueGateway;
 import et.edu.dbu.iams.server.integration.FailClosedOpenWorkflowAssignmentGateway;
+import et.edu.dbu.iams.server.integration.FailClosedProvisionRequestLineDirectory;
+import et.edu.dbu.iams.server.integration.JdbcAssetCategoryDirectory;
 import et.edu.dbu.iams.server.integration.JdbcDepartmentDirectory;
 import et.edu.dbu.iams.server.integration.OpenWorkflowAssignmentGateway;
+import et.edu.dbu.iams.server.integration.ProvisionRequestLineDirectory;
 import et.edu.dbu.iams.server.organization.DepartmentRepository;
 import et.edu.dbu.iams.server.organization.DepartmentService;
 import et.edu.dbu.iams.server.organization.LocationRepository;
@@ -57,7 +71,12 @@ public record ServerServices(
         UserAccountService userAccountService,
         AccountLifecycleService accountLifecycleService,
         DepartmentService departmentService,
-        LocationService locationService
+        LocationService locationService,
+        AssetCategoryService assetCategoryService,
+        AssetTypeService assetTypeService,
+        AcquisitionService acquisitionService,
+        AcquisitionRegistrationGateway acquisitionRegistrationGateway,
+        CorrectionAdjustmentService correctionAdjustmentService
 ) {
     public ServerServices(
             TransactionManager transactionManager,
@@ -86,12 +105,59 @@ public record ServerServices(
                 new LocationService(transactionManager, new LocationRepository(), authorizationService, auditWriter, Clock.systemUTC())
         );
     }
+
+    public ServerServices(
+            TransactionManager transactionManager,
+            AuditWriter auditWriter,
+            AuthorizationDenialRecorder denialRecorder,
+            AuthorizationService authorizationService,
+            SessionService sessionService,
+            AuthenticationService authenticationService,
+            BootstrapService bootstrapService,
+            SystemPolicyRepository policyRepository,
+            UserAccountService userAccountService,
+            AccountLifecycleService accountLifecycleService,
+            DepartmentService departmentService,
+            LocationService locationService
+    ) {
+        this(
+                transactionManager,
+                auditWriter,
+                denialRecorder,
+                authorizationService,
+                sessionService,
+                authenticationService,
+                bootstrapService,
+                policyRepository,
+                userAccountService,
+                accountLifecycleService,
+                departmentService,
+                locationService,
+                new AssetCategoryService(
+                        transactionManager, new AssetCategoryRepository(), authorizationService, auditWriter, Clock.systemUTC()),
+                new AssetTypeService(
+                        transactionManager, new AssetCategoryRepository(), new AssetTypeRepository(),
+                        new DefaultAssetTypeInventoryReferenceQuery(), authorizationService, auditWriter, Clock.systemUTC()),
+                new AcquisitionService(
+                        transactionManager, new AssetTypeRepository(), new AcquisitionRepository(),
+                        new CorrectionNoteRepository(), new FailClosedProvisionRequestLineDirectory(),
+                        authorizationService, auditWriter, Clock.systemUTC(),
+                        java.time.ZoneId.of(ServerConfig.DEFAULT_TIMEZONE)),
+                new JdbcAcquisitionRegistrationGateway(
+                        new AssetTypeRepository(), new AcquisitionRepository(), auditWriter, Clock.systemUTC()),
+                new CorrectionAdjustmentService(
+                        transactionManager, new AssetTypeRepository(), new AcquisitionRepository(),
+                        new CorrectionNoteRepository(), authorizationService, auditWriter, Clock.systemUTC(),
+                        java.time.ZoneId.of(ServerConfig.DEFAULT_TIMEZONE))
+        );
+    }
+
     public static ServerServices createDefault(ServerConfig config, DatabaseManager dbManager) {
         return create(
                 config,
                 dbManager,
                 new JdbcDepartmentDirectory(),
-                new FailClosedAssetCategoryDirectory(),
+                new JdbcAssetCategoryDirectory(),
                 new FailClosedActiveCustodyQuery(),
                 new FailClosedOpenWorkflowAssignmentGateway(),
                 new FailClosedEscalationQueueGateway(),
@@ -107,6 +173,32 @@ public record ServerServices(
             ActiveCustodyQuery activeCustodyQuery,
             OpenWorkflowAssignmentGateway openWorkflowAssignmentGateway,
             EscalationQueueGateway escalationQueueGateway,
+            Clock clock
+    ) {
+        return create(
+                config,
+                dbManager,
+                departmentDirectory,
+                categoryDirectory,
+                activeCustodyQuery,
+                openWorkflowAssignmentGateway,
+                escalationQueueGateway,
+                new DefaultAssetTypeInventoryReferenceQuery(),
+                new FailClosedProvisionRequestLineDirectory(),
+                clock
+        );
+    }
+
+    public static ServerServices create(
+            ServerConfig config,
+            DatabaseManager dbManager,
+            DepartmentDirectory departmentDirectory,
+            AssetCategoryDirectory categoryDirectory,
+            ActiveCustodyQuery activeCustodyQuery,
+            OpenWorkflowAssignmentGateway openWorkflowAssignmentGateway,
+            EscalationQueueGateway escalationQueueGateway,
+            AssetTypeInventoryReferenceQuery assetTypeInventoryReferenceQuery,
+            ProvisionRequestLineDirectory provisionRequestLineDirectory,
             Clock clock
     ) {
         TransactionManager txManager = new TransactionManager(dbManager.getDataSource());
@@ -231,6 +323,54 @@ public record ServerServices(
                 clock
         );
 
+        AssetCategoryRepository assetCategoryRepository = new AssetCategoryRepository();
+        AssetTypeRepository assetTypeRepository = new AssetTypeRepository();
+        AssetCategoryService assetCategoryService = new AssetCategoryService(
+                txManager,
+                assetCategoryRepository,
+                authorizationService,
+                auditWriter,
+                clock
+        );
+        AssetTypeService assetTypeService = new AssetTypeService(
+                txManager,
+                assetCategoryRepository,
+                assetTypeRepository,
+                assetTypeInventoryReferenceQuery,
+                authorizationService,
+                auditWriter,
+                clock
+        );
+        AcquisitionRepository acquisitionRepository = new AcquisitionRepository();
+        CorrectionNoteRepository correctionNoteRepository = new CorrectionNoteRepository();
+        AcquisitionService acquisitionService = new AcquisitionService(
+                txManager,
+                assetTypeRepository,
+                acquisitionRepository,
+                correctionNoteRepository,
+                provisionRequestLineDirectory,
+                authorizationService,
+                auditWriter,
+                clock,
+                config.institutionalTimezone()
+        );
+        AcquisitionRegistrationGateway acquisitionRegistrationGateway = new JdbcAcquisitionRegistrationGateway(
+                assetTypeRepository,
+                acquisitionRepository,
+                auditWriter,
+                clock
+        );
+        CorrectionAdjustmentService correctionAdjustmentService = new CorrectionAdjustmentService(
+                txManager,
+                assetTypeRepository,
+                acquisitionRepository,
+                correctionNoteRepository,
+                authorizationService,
+                auditWriter,
+                clock,
+                config.institutionalTimezone()
+        );
+
         return new ServerServices(
                 txManager,
                 auditWriter,
@@ -243,7 +383,12 @@ public record ServerServices(
                 userAccountService,
                 accountLifecycleService,
                 departmentService,
-                locationService
+                locationService,
+                assetCategoryService,
+                assetTypeService,
+                acquisitionService,
+                acquisitionRegistrationGateway,
+                correctionAdjustmentService
         );
     }
 }

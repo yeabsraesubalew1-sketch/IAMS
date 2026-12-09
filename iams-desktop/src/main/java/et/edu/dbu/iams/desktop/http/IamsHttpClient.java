@@ -6,20 +6,39 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import et.edu.dbu.iams.contracts.AccountLifecycleRequest;
+import et.edu.dbu.iams.contracts.AcquisitionDetailDto;
+import et.edu.dbu.iams.contracts.AcquisitionLineDto;
+import et.edu.dbu.iams.contracts.AcquisitionSummaryListResponse;
+import et.edu.dbu.iams.contracts.AcquisitionType;
 import et.edu.dbu.iams.contracts.ApiError;
 import et.edu.dbu.iams.contracts.ApiErrorResponse;
+import et.edu.dbu.iams.contracts.ApproveCorrectionRequest;
 import et.edu.dbu.iams.contracts.ArchiveOrganizationRequest;
+import et.edu.dbu.iams.contracts.AssetCategoryDto;
+import et.edu.dbu.iams.contracts.AssetCategoryListResponse;
+import et.edu.dbu.iams.contracts.AssetTypeDto;
+import et.edu.dbu.iams.contracts.AssetTypeListResponse;
 import et.edu.dbu.iams.contracts.AuthPolicyResponse;
 import et.edu.dbu.iams.contracts.AuthPolicyUpdateRequest;
 import et.edu.dbu.iams.contracts.BootstrapAdminRequest;
 import et.edu.dbu.iams.contracts.BootstrapStatusResponse;
+import et.edu.dbu.iams.contracts.CorrectionNoteDto;
+import et.edu.dbu.iams.contracts.CorrectionNoteListResponse;
+import et.edu.dbu.iams.contracts.CorrectionStatus;
+import et.edu.dbu.iams.contracts.CorrectionType;
+import et.edu.dbu.iams.contracts.CreateAssetCategoryRequest;
+import et.edu.dbu.iams.contracts.CreateAssetTypeRequest;
+import et.edu.dbu.iams.contracts.CreateAcquisitionRequest;
+import et.edu.dbu.iams.contracts.CreateDateCorrectionRequest;
 import et.edu.dbu.iams.contracts.CreateDepartmentRequest;
+import et.edu.dbu.iams.contracts.CreateLineCorrectionRequest;
 import et.edu.dbu.iams.contracts.CreateLocationRequest;
 import et.edu.dbu.iams.contracts.CreateUserRequest;
 import et.edu.dbu.iams.contracts.CredentialResetRequest;
 import et.edu.dbu.iams.contracts.DeactivateUserResponse;
 import et.edu.dbu.iams.contracts.DepartmentDto;
 import et.edu.dbu.iams.contracts.DepartmentListResponse;
+import et.edu.dbu.iams.contracts.InventoryMode;
 import et.edu.dbu.iams.contracts.LiveHealthResponse;
 import et.edu.dbu.iams.contracts.LocationDto;
 import et.edu.dbu.iams.contracts.LocationListResponse;
@@ -27,9 +46,15 @@ import et.edu.dbu.iams.contracts.LocationType;
 import et.edu.dbu.iams.contracts.LoginRequest;
 import et.edu.dbu.iams.contracts.OrganizationStatus;
 import et.edu.dbu.iams.contracts.PasswordChangeRequest;
+import et.edu.dbu.iams.contracts.PatchAcquisitionLineRequest;
+import et.edu.dbu.iams.contracts.PatchAcquisitionRequest;
 import et.edu.dbu.iams.contracts.ReadyHealthResponse;
+import et.edu.dbu.iams.contracts.RecordDeliveryRequest;
+import et.edu.dbu.iams.contracts.RejectCorrectionRequest;
 import et.edu.dbu.iams.contracts.SessionInfoResponse;
 import et.edu.dbu.iams.contracts.TransportHeaders;
+import et.edu.dbu.iams.contracts.UpdateAssetCategoryRequest;
+import et.edu.dbu.iams.contracts.UpdateAssetTypeRequest;
 import et.edu.dbu.iams.contracts.UpdateDepartmentRequest;
 import et.edu.dbu.iams.contracts.UpdateLocationRequest;
 import et.edu.dbu.iams.contracts.UserListResponse;
@@ -46,6 +71,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -245,6 +271,218 @@ public final class IamsHttpClient {
     public CompletableFuture<LocationDto> archiveLocation(long locationId, String reason) {
         return sendAsync("POST", "/api/v1/locations/" + locationId + "/archive",
                 new ArchiveOrganizationRequest(reason), LocationDto.class);
+    }
+
+    public CompletableFuture<AssetCategoryListResponse> listCategories(
+            String searchQuery,
+            OrganizationStatus statusFilter
+    ) {
+        StringBuilder path = new StringBuilder("/api/v1/catalogue/categories");
+        String sep = "?";
+        if (searchQuery != null && !searchQuery.isBlank()) {
+            path.append(sep).append("q=").append(URLEncoder.encode(searchQuery.trim(), StandardCharsets.UTF_8));
+            sep = "&";
+        }
+        if (statusFilter != null) {
+            path.append(sep).append("status=").append(statusFilter.name());
+        }
+        return sendAsync("GET", path.toString(), null, AssetCategoryListResponse.class);
+    }
+
+    public CompletableFuture<AssetCategoryDto> getCategory(long categoryId) {
+        return sendAsync("GET", "/api/v1/catalogue/categories/" + categoryId, null, AssetCategoryDto.class);
+    }
+
+    public CompletableFuture<AssetCategoryDto> createCategory(CreateAssetCategoryRequest request) {
+        return sendAsync("POST", "/api/v1/catalogue/categories", request, AssetCategoryDto.class);
+    }
+
+    public CompletableFuture<AssetCategoryDto> updateCategory(long categoryId, UpdateAssetCategoryRequest request) {
+        return sendAsync("PATCH", "/api/v1/catalogue/categories/" + categoryId, request, AssetCategoryDto.class);
+    }
+
+    public CompletableFuture<AssetCategoryDto> archiveCategory(long categoryId, String reason) {
+        return sendAsync("POST", "/api/v1/catalogue/categories/" + categoryId + "/archive",
+                new ArchiveOrganizationRequest(reason), AssetCategoryDto.class);
+    }
+
+    public CompletableFuture<AssetTypeListResponse> listAssetTypes(
+            String searchQuery,
+            Long categoryId,
+            InventoryMode inventoryMode,
+            Boolean borrowEligible,
+            OrganizationStatus statusFilter
+    ) {
+        StringBuilder path = new StringBuilder("/api/v1/catalogue/types");
+        String sep = "?";
+        if (searchQuery != null && !searchQuery.isBlank()) {
+            path.append(sep).append("q=").append(URLEncoder.encode(searchQuery.trim(), StandardCharsets.UTF_8));
+            sep = "&";
+        }
+        if (categoryId != null) {
+            path.append(sep).append("categoryId=").append(categoryId);
+            sep = "&";
+        }
+        if (inventoryMode != null) {
+            path.append(sep).append("inventoryMode=").append(inventoryMode.name());
+            sep = "&";
+        }
+        if (borrowEligible != null) {
+            path.append(sep).append("borrowEligible=").append(borrowEligible);
+            sep = "&";
+        }
+        if (statusFilter != null) {
+            path.append(sep).append("status=").append(statusFilter.name());
+        }
+        return sendAsync("GET", path.toString(), null, AssetTypeListResponse.class);
+    }
+
+    public CompletableFuture<AssetTypeDto> getAssetType(long assetTypeId) {
+        return sendAsync("GET", "/api/v1/catalogue/types/" + assetTypeId, null, AssetTypeDto.class);
+    }
+
+    public CompletableFuture<AssetTypeDto> createAssetType(CreateAssetTypeRequest request) {
+        return sendAsync("POST", "/api/v1/catalogue/types", request, AssetTypeDto.class);
+    }
+
+    public CompletableFuture<AssetTypeDto> updateAssetType(long assetTypeId, UpdateAssetTypeRequest request) {
+        return sendAsync("PATCH", "/api/v1/catalogue/types/" + assetTypeId, request, AssetTypeDto.class);
+    }
+
+    public CompletableFuture<AssetTypeDto> archiveAssetType(long assetTypeId, String reason) {
+        return sendAsync("POST", "/api/v1/catalogue/types/" + assetTypeId + "/archive",
+                new ArchiveOrganizationRequest(reason), AssetTypeDto.class);
+    }
+
+    public CompletableFuture<AcquisitionSummaryListResponse> listAcquisitions(
+            String searchQuery,
+            AcquisitionType typeFilter,
+            Long categoryId,
+            Long assetTypeId,
+            LocalDate fromDate,
+            LocalDate toDate,
+            boolean pendingRegistrationOnly
+    ) {
+        StringBuilder path = new StringBuilder("/api/v1/acquisitions");
+        String sep = "?";
+        if (searchQuery != null && !searchQuery.isBlank()) {
+            path.append(sep).append("q=").append(URLEncoder.encode(searchQuery.trim(), StandardCharsets.UTF_8));
+            sep = "&";
+        }
+        if (typeFilter != null) {
+            path.append(sep).append("type=").append(typeFilter.name());
+            sep = "&";
+        }
+        if (categoryId != null) {
+            path.append(sep).append("categoryId=").append(categoryId);
+            sep = "&";
+        }
+        if (assetTypeId != null) {
+            path.append(sep).append("assetTypeId=").append(assetTypeId);
+            sep = "&";
+        }
+        if (fromDate != null) {
+            path.append(sep).append("fromDate=").append(fromDate);
+            sep = "&";
+        }
+        if (toDate != null) {
+            path.append(sep).append("toDate=").append(toDate);
+            sep = "&";
+        }
+        if (pendingRegistrationOnly) {
+            path.append(sep).append("pendingRegistrationOnly=true");
+        }
+        return sendAsync("GET", path.toString(), null, AcquisitionSummaryListResponse.class);
+    }
+
+    public CompletableFuture<AcquisitionDetailDto> getAcquisition(long acquisitionId) {
+        return sendAsync("GET", "/api/v1/acquisitions/" + acquisitionId, null, AcquisitionDetailDto.class);
+    }
+
+    public CompletableFuture<AcquisitionDetailDto> createAcquisition(CreateAcquisitionRequest request) {
+        return sendAsync("POST", "/api/v1/acquisitions", request, AcquisitionDetailDto.class);
+    }
+
+    public CompletableFuture<AcquisitionDetailDto> patchAcquisition(
+            long acquisitionId,
+            PatchAcquisitionRequest request
+    ) {
+        return sendAsync("PATCH", "/api/v1/acquisitions/" + acquisitionId, request, AcquisitionDetailDto.class);
+    }
+
+    public CompletableFuture<AcquisitionLineDto> patchAcquisitionLine(
+            long acquisitionId,
+            long lineId,
+            PatchAcquisitionLineRequest request
+    ) {
+        return sendAsync("PATCH", "/api/v1/acquisitions/" + acquisitionId + "/lines/" + lineId,
+                request, AcquisitionLineDto.class);
+    }
+
+    public CompletableFuture<AcquisitionLineDto> recordDelivery(
+            long acquisitionId,
+            long lineId,
+            RecordDeliveryRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/acquisitions/" + acquisitionId + "/lines/" + lineId + "/deliveries",
+                request, AcquisitionLineDto.class);
+    }
+
+    public CompletableFuture<CorrectionNoteListResponse> listCorrections(
+            CorrectionStatus statusFilter,
+            CorrectionType typeFilter,
+            Long acquisitionId
+    ) {
+        StringBuilder path = new StringBuilder("/api/v1/acquisition-corrections");
+        String sep = "?";
+        if (statusFilter != null) {
+            path.append(sep).append("status=").append(statusFilter.name());
+            sep = "&";
+        }
+        if (typeFilter != null) {
+            path.append(sep).append("type=").append(typeFilter.name());
+            sep = "&";
+        }
+        if (acquisitionId != null) {
+            path.append(sep).append("acquisitionId=").append(acquisitionId);
+        }
+        return sendAsync("GET", path.toString(), null, CorrectionNoteListResponse.class);
+    }
+
+    public CompletableFuture<CorrectionNoteDto> getCorrection(long noteId) {
+        return sendAsync("GET", "/api/v1/acquisition-corrections/" + noteId, null, CorrectionNoteDto.class);
+    }
+
+    public CompletableFuture<CorrectionNoteDto> applyDateCorrection(
+            long acquisitionId,
+            CreateDateCorrectionRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/acquisitions/" + acquisitionId + "/corrections",
+                request, CorrectionNoteDto.class);
+    }
+
+    public CompletableFuture<CorrectionNoteDto> submitLineCorrection(
+            long acquisitionId,
+            long lineId,
+            CreateLineCorrectionRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/acquisitions/" + acquisitionId + "/lines/" + lineId + "/corrections",
+                request, CorrectionNoteDto.class);
+    }
+
+    public CompletableFuture<CorrectionNoteDto> approveCostCorrection(long noteId, ApproveCorrectionRequest request) {
+        return sendAsync("POST", "/api/v1/acquisition-corrections/" + noteId + "/approve",
+                request != null ? request : new ApproveCorrectionRequest(null), CorrectionNoteDto.class);
+    }
+
+    public CompletableFuture<CorrectionNoteDto> rejectCostCorrection(long noteId, RejectCorrectionRequest request) {
+        return sendAsync("POST", "/api/v1/acquisition-corrections/" + noteId + "/reject",
+                request, CorrectionNoteDto.class);
+    }
+
+    public CompletableFuture<CorrectionNoteDto> cancelCostCorrection(long noteId, String reason) {
+        return sendAsync("POST", "/api/v1/acquisition-corrections/" + noteId + "/cancel",
+                new ArchiveOrganizationRequest(reason), CorrectionNoteDto.class);
     }
 
     public <T> CompletableFuture<T> sendAsync(

@@ -1087,6 +1087,14 @@ class M01SecurityAndGovernanceIT {
     }
 
     private static void dropAllTestTables(Statement stmt) throws SQLException {
+        stmt.execute("DROP TABLE IF EXISTS asset_manager_scope_category");
+        stmt.execute("DROP TABLE IF EXISTS acquisition_correction_note");
+        stmt.execute("DROP TABLE IF EXISTS acquisition_delivery");
+        stmt.execute("DROP TABLE IF EXISTS acquisition_line");
+        stmt.execute("DROP TABLE IF EXISTS acquisition");
+        stmt.execute("DROP TABLE IF EXISTS acquisition_code_sequence");
+        stmt.execute("DROP TABLE IF EXISTS asset_type");
+        stmt.execute("DROP TABLE IF EXISTS asset_category");
         stmt.execute("DROP TABLE IF EXISTS asset_manager_scope_department");
         stmt.execute("DROP TABLE IF EXISTS asset_manager_scope");
         stmt.execute("DROP TABLE IF EXISTS user_department_membership");
@@ -1099,6 +1107,8 @@ class M01SecurityAndGovernanceIT {
         stmt.execute("DROP TABLE IF EXISTS user_affiliation");
         stmt.execute("DROP TABLE IF EXISTS user_credential");
         stmt.execute("DROP TABLE IF EXISTS user_account");
+        stmt.execute("DROP TABLE IF EXISTS location_hierarchy_lock");
+        stmt.execute("DROP TABLE IF EXISTS location");
         stmt.execute("DROP TABLE IF EXISTS department");
         stmt.execute("DROP TABLE IF EXISTS it_tx_probe");
         stmt.execute("DROP TABLE IF EXISTS audit_log");

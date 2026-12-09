@@ -142,9 +142,10 @@ class M02OrganizationAndLocationsIT {
             dropAllTestTables(stmt);
         }
 
-        // Execute the actual production V1 -> V2 -> V3 migration chain via MigrationRunner
+        // Execute the actual production migration chain via MigrationRunner
         MigrateResult migrateResult = MigrationRunner.migrate(dbUrl, migrationUser, migrationPassword);
-        assertEquals(3, migrateResult.migrationsExecuted, "Expected V1, V2, and V3 production migrations to execute");
+        assertTrue(migrateResult.migrationsExecuted >= 3,
+                "Expected at least V1, V2, and V3 production migrations to execute");
 
         runtimeConfig = ServerConfig.fromSources(
                 Map.of(
@@ -917,6 +918,14 @@ class M02OrganizationAndLocationsIT {
     }
 
     private static void dropAllTestTables(Statement stmt) throws SQLException {
+        stmt.execute("DROP TABLE IF EXISTS asset_manager_scope_category");
+        stmt.execute("DROP TABLE IF EXISTS acquisition_correction_note");
+        stmt.execute("DROP TABLE IF EXISTS acquisition_delivery");
+        stmt.execute("DROP TABLE IF EXISTS acquisition_line");
+        stmt.execute("DROP TABLE IF EXISTS acquisition");
+        stmt.execute("DROP TABLE IF EXISTS acquisition_code_sequence");
+        stmt.execute("DROP TABLE IF EXISTS asset_type");
+        stmt.execute("DROP TABLE IF EXISTS asset_category");
         stmt.execute("DROP TABLE IF EXISTS asset_manager_scope_department");
         stmt.execute("DROP TABLE IF EXISTS asset_manager_scope");
         stmt.execute("DROP TABLE IF EXISTS user_department_membership");

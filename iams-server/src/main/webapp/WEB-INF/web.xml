@@ -116,6 +116,59 @@
         <url-pattern>/api/v1/locations/*</url-pattern>
     </servlet-mapping>
 
+    <!-- M03 Asset Catalogue & Acquisition Management Servlets -->
+    <servlet>
+        <servlet-name>CategoriesServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.catalogue.CategoriesServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>CategoriesServlet</servlet-name>
+        <url-pattern>/api/v1/catalogue/categories</url-pattern>
+    </servlet-mapping>
+    <servlet-mapping>
+        <servlet-name>CategoriesServlet</servlet-name>
+        <url-pattern>/api/v1/catalogue/categories/*</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
+        <servlet-name>AssetTypesServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.catalogue.AssetTypesServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>AssetTypesServlet</servlet-name>
+        <url-pattern>/api/v1/catalogue/types</url-pattern>
+    </servlet-mapping>
+    <servlet-mapping>
+        <servlet-name>AssetTypesServlet</servlet-name>
+        <url-pattern>/api/v1/catalogue/types/*</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
+        <servlet-name>AcquisitionsServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.acquisition.AcquisitionsServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>AcquisitionsServlet</servlet-name>
+        <url-pattern>/api/v1/acquisitions</url-pattern>
+    </servlet-mapping>
+    <servlet-mapping>
+        <servlet-name>AcquisitionsServlet</servlet-name>
+        <url-pattern>/api/v1/acquisitions/*</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
+        <servlet-name>AcquisitionCorrectionsServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.acquisition.AcquisitionCorrectionsServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>AcquisitionCorrectionsServlet</servlet-name>
+        <url-pattern>/api/v1/acquisition-corrections</url-pattern>
+    </servlet-mapping>
+    <servlet-mapping>
+        <servlet-name>AcquisitionCorrectionsServlet</servlet-name>
+        <url-pattern>/api/v1/acquisition-corrections/*</url-pattern>
+    </servlet-mapping>
+
     <servlet>
         <servlet-name>ApiNotFoundServlet</servlet-name>
         <servlet-class>et.edu.dbu.iams.server.servlet.ApiNotFoundServlet</servlet-class>
