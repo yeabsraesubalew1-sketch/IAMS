@@ -11,7 +11,10 @@ import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class M02ContractsSerializationTest {
 
@@ -87,5 +90,40 @@ class M02ContractsSerializationTest {
         UpdateLocationRequest updateReq = new UpdateLocationRequest(
                 null, LocationType.BUILDING, "Engineering Block", "ENG-B1", "Updated");
         assertEquals(updateReq, mapper.readValue(mapper.writeValueAsString(updateReq), UpdateLocationRequest.class));
+    }
+
+    @Test
+    void patchRequestsDistinguishOmittedFieldsFromExplicitNull() throws Exception {
+        UpdateLocationRequest nameOnlyParsed = mapper.readValue("{\"name\":\"Renamed Block\"}", UpdateLocationRequest.class);
+        assertFalse(nameOnlyParsed.isParentLocationIdPresent());
+        assertFalse(nameOnlyParsed.isLocationTypePresent());
+        assertTrue(nameOnlyParsed.isNamePresent());
+        assertEquals("Renamed Block", nameOnlyParsed.name());
+        assertFalse(nameOnlyParsed.isCodePresent());
+        assertFalse(nameOnlyParsed.isDescriptionPresent());
+
+        UpdateLocationRequest explicitDetachParsed = mapper.readValue(
+                "{\"parentLocationId\":null,\"code\":null}", UpdateLocationRequest.class);
+        assertTrue(explicitDetachParsed.isParentLocationIdPresent());
+        assertNull(explicitDetachParsed.parentLocationId());
+        assertTrue(explicitDetachParsed.isCodePresent());
+        assertNull(explicitDetachParsed.code());
+        assertFalse(explicitDetachParsed.isNamePresent());
+
+        UpdateLocationRequest builtDetach = UpdateLocationRequest.builder()
+                .parentLocationId(null)
+                .name("Detached Building")
+                .build();
+        String builtJson = mapper.writeValueAsString(builtDetach);
+        assertTrue(builtJson.contains("\"parentLocationId\":null"));
+        assertTrue(builtJson.contains("\"name\":\"Detached Building\""));
+        assertFalse(builtJson.contains("\"locationType\""));
+        assertFalse(builtJson.contains("\"code\""));
+        assertEquals(builtDetach, mapper.readValue(builtJson, UpdateLocationRequest.class));
+
+        UpdateDepartmentRequest deptNameOnly = mapper.readValue("{\"name\":\"Updated Dept\"}", UpdateDepartmentRequest.class);
+        assertFalse(deptNameOnly.isCodePresent());
+        assertTrue(deptNameOnly.isNamePresent());
+        assertEquals("Updated Dept", deptNameOnly.name());
     }
 }

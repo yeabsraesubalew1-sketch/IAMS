@@ -161,6 +161,14 @@ class OrganizationWebContractTest {
                 "{\"locationType\":\"OUTDOOR_AREA\",\"name\":\"Quad\"}", 400, ApiErrorCodes.MALFORMED_JSON);
         assertStatus(deptServlet, ctx, admin, "POST", "/iams-server/api/v1/departments",
                 "{\"code\":\"SUB\",\"name\":\"Sub\",\"parentDepartmentId\":1}", 400, ApiErrorCodes.MALFORMED_JSON);
+        assertStatus(locServlet, ctx, admin, "PATCH", "/iams-server/api/v1/locations/1",
+                "{\"name\":\"Valid\",\"unknownField\":123}", 400, ApiErrorCodes.MALFORMED_JSON);
+        assertStatus(locServlet, ctx, admin, "PATCH", "/iams-server/api/v1/locations/1",
+                "{\"locationType\":null}", 400, ApiErrorCodes.VALIDATION_ERROR);
+        assertStatus(locServlet, ctx, admin, "PATCH", "/iams-server/api/v1/locations/1",
+                "{\"name\":null}", 400, ApiErrorCodes.VALIDATION_ERROR);
+        assertStatus(deptServlet, ctx, admin, "PATCH", "/iams-server/api/v1/departments/1",
+                "{\"code\":null}", 400, ApiErrorCodes.VALIDATION_ERROR);
     }
 
     private static void assertForbidden(

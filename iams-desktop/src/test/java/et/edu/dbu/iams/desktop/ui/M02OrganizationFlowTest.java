@@ -33,23 +33,31 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -303,6 +311,243 @@ class M02OrganizationFlowTest {
         }));
         assertTrue(runOnFxAndWait(() -> controller.getNavigationItems().stream()
                 .anyMatch(i -> MainShellController.NAV_DEPARTMENTS_ID.equals(i.id()))));
+    }
+
+    @Test
+    void filteredLocationEditingPreservesParentAndDistinguishesExplicitRootAndDirectoryFailure() throws Exception {
+        Map<Long, LocationDto> locations = new LinkedHashMap<>();
+        Instant now = Instant.parse("2026-12-09T12:00:00Z");
+
+        LocationDto mainCampus = new LocationDto(
+                1L, null, null, LocationType.SITE, "Main Campus", "MAIN", null,
+                OrganizationStatus.ACTIVE, "Main Campus", 0, 1, 1, now, now);
+        LocationDto southCampus = new LocationDto(
+                2L, null, null, LocationType.SITE, "South Campus", "SOUTH", null,
+                OrganizationStatus.ACTIVE, "South Campus", 0, 0, 0, now, now);
+        LocationDto scienceBld = new LocationDto(
+                3L, 1L, "Main Campus", LocationType.BUILDING, "Science Block", "SCI-B1", "Original desc",
+                OrganizationStatus.ACTIVE, "Main Campus / Science Block", 1, 1, 1, now, now);
+        LocationDto floor1 = new LocationDto(
+                4L, 3L, "Science Block", LocationType.FLOOR, "Floor 1", "F1", null,
+                OrganizationStatus.ACTIVE, "Main Campus / Science Block / Floor 1", 2, 1, 1, now, now);
+        LocationDto room101 = new LocationDto(
+                5L, 4L, "Floor 1", LocationType.ROOM, "Room 101", "R101", null,
+                OrganizationStatus.ACTIVE, "Main Campus / Science Block / Floor 1 / Room 101", 3, 0, 0, now, now);
+
+        locations.put(1L, mainCampus);
+        locations.put(2L, southCampus);
+        locations.put(3L, scienceBld);
+        locations.put(4L, floor1);
+        locations.put(5L, room101);
+
+        List<String> capturedPatchBodies = new CopyOnWriteArrayList<>();
+        AtomicBoolean failUnfilteredDirectory = new AtomicBoolean(false);
+
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        int port = server.getAddress().getPort();
+
+        server.createContext("/api/v1/auth/login", ex -> {
+            ex.getResponseHeaders().add("Set-Cookie", "IAMS_SESSION=org-sess-2; Path=/api/v1; HttpOnly");
+            ex.getResponseHeaders().add("Content-Type", TransportHeaders.CONTENT_TYPE_JSON);
+            ex.getResponseHeaders().add(TransportHeaders.REQUEST_ID, "req-login-2");
+            SessionInfoResponse info = new SessionInfoResponse(
+                    1L, "DBU-ADM-1", "admin", "System Admin",
+                    Set.of(OperationalRoleCode.INSTITUTIONAL_ADMINISTRATOR),
+                    Set.of(AffiliationCode.EMPLOYEE),
+                    Set.of(), null,
+                    Set.of(CapabilityCode.ORG_POLICY_READ, CapabilityCode.ORG_POLICY_MANAGE),
+                    30
+            );
+            writeJson(ex, 200, MAPPER.writeValueAsString(info));
+        });
+
+        server.createContext("/api/v1/locations", ex -> {
+            ex.getResponseHeaders().add("Content-Type", TransportHeaders.CONTENT_TYPE_JSON);
+            ex.getResponseHeaders().add(TransportHeaders.REQUEST_ID, "req-loc-2");
+            String path = ex.getRequestURI().getPath();
+            String method = ex.getRequestMethod();
+
+            if ("GET".equals(method) && "/api/v1/locations".equals(path)) {
+                Map<String, String> params = parseQueryParams(ex.getRequestURI().getRawQuery());
+                boolean unfiltered = params.isEmpty();
+                if (unfiltered && failUnfilteredDirectory.get()) {
+                    writeJson(ex, 500, "{\"error\":{\"code\":\"INTERNAL_SERVER_ERROR\",\"message\":\"Directory unavailable\",\"requestId\":\"req-dir-fail\",\"details\":{}}}");
+                    return;
+                }
+                String q = params.get("q");
+                String typeParam = params.get("locationType");
+                String statusParam = params.get("status");
+                boolean rootOnly = "true".equalsIgnoreCase(params.get("rootOnly"));
+
+                List<LocationDto> filtered = locations.values().stream()
+                        .filter(l -> !rootOnly || l.parentLocationId() == null)
+                        .filter(l -> typeParam == null || l.locationType().name().equals(typeParam))
+                        .filter(l -> statusParam == null || l.status().name().equals(statusParam))
+                        .filter(l -> q == null || l.name().toLowerCase(Locale.ROOT).contains(q.toLowerCase(Locale.ROOT)))
+                        .sorted(Comparator.comparingInt(LocationDto::depth).thenComparingLong(LocationDto::locationId))
+                        .toList();
+                writeJson(ex, 200, MAPPER.writeValueAsString(new LocationListResponse(filtered)));
+                return;
+            }
+
+            if ("PATCH".equals(method) && path.startsWith("/api/v1/locations/")) {
+                long id = Long.parseLong(path.substring("/api/v1/locations/".length()));
+                String rawBody = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                capturedPatchBodies.add(rawBody);
+
+                UpdateLocationRequest req = MAPPER.readValue(rawBody, UpdateLocationRequest.class);
+                LocationDto existing = locations.get(id);
+                Long nextParentId = req.isParentLocationIdPresent() ? req.parentLocationId() : existing.parentLocationId();
+                LocationType nextType = req.isLocationTypePresent() ? req.locationType() : existing.locationType();
+                String nextName = req.isNamePresent() ? req.name() : existing.name();
+                String nextCode = req.isCodePresent() ? req.code() : existing.code();
+                String nextDesc = req.isDescriptionPresent() ? req.description() : existing.description();
+
+                LocationDto parent = nextParentId != null ? locations.get(nextParentId) : null;
+                String hPath = parent != null ? parent.hierarchyPath() + " / " + nextName : nextName;
+                int depth = parent != null ? parent.depth() + 1 : 0;
+                LocationDto updated = new LocationDto(
+                        id, nextParentId, parent != null ? parent.name() : null,
+                        nextType, nextName, nextCode, nextDesc,
+                        existing.status(), hPath, depth, existing.childCount(), existing.activeChildCount(), now, now
+                );
+                locations.put(id, updated);
+                writeJson(ex, 200, MAPPER.writeValueAsString(updated));
+                return;
+            }
+
+            writeJson(ex, 404, "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found\",\"requestId\":\"req-loc-2\",\"details\":{}}}");
+        });
+
+        server.start();
+
+        DesktopConfig config = new DesktopConfig(
+                URI.create("http://127.0.0.1:" + port), Duration.ofSeconds(2), Duration.ofSeconds(5));
+        IamsHttpClient client = new IamsHttpClient(config);
+
+        var loaded = runOnFxAndWait(() -> IamsDesktopApp.loadShell(config, client));
+        MainShellController controller = loaded.controller();
+        runOnFxAndWait(() -> controller.loginAsync("admin", "StrongPassw0rd123")).get(5, TimeUnit.SECONDS);
+
+        LocationsViewPane locPane = controller.getLocationsViewPane();
+
+        // 1 & 4. Search filter hides Main Campus, yet editing Science Block resolves Main Campus and name-only save omits parentLocationId
+        runOnFxAndWait(() -> {
+            locPane.setFilters("Science Block", null, null, false);
+            return null;
+        });
+        runOnFxAndWait(locPane::refreshLocationsAsync).get(5, TimeUnit.SECONDS);
+        Thread.sleep(80);
+        assertEquals(1, runOnFxAndWait(() -> locPane.getLocationTreeView().getRoot().getChildren().size()));
+        assertTrue(runOnFxAndWait(() -> locPane.selectLocationInTree(3L)));
+        assertFalse(runOnFxAndWait(locPane::isParentResolutionBlocked));
+        assertEquals(1L, runOnFxAndWait(() -> locPane.getParentInputBox().getValue().locationId()));
+
+        runOnFxAndWait(() -> {
+            locPane.getNameField().setText("Science Block Renamed");
+            return null;
+        });
+        LocationDto afterNameEdit = runOnFxAndWait(locPane::saveEditorChangesAsync).get(5, TimeUnit.SECONDS);
+        assertEquals(1L, afterNameEdit.parentLocationId());
+        assertEquals(1L, locations.get(3L).parentLocationId());
+        assertFalse(capturedPatchBodies.get(0).contains("parentLocationId"));
+
+        // 2. LocationType filter (BUILDING) hides SITE parents, yet parent dropdown preserves Main Campus
+        runOnFxAndWait(() -> {
+            locPane.setFilters(null, LocationType.BUILDING, null, false);
+            return null;
+        });
+        runOnFxAndWait(locPane::refreshLocationsAsync).get(5, TimeUnit.SECONDS);
+        Thread.sleep(80);
+        assertTrue(runOnFxAndWait(() -> locPane.selectLocationInTree(3L)));
+        assertEquals(1L, runOnFxAndWait(() -> locPane.getParentInputBox().getValue().locationId()));
+
+        // 3. LocationType filter (ROOM) hides Floor 1, yet editing Room 101 resolves Floor 1
+        runOnFxAndWait(() -> {
+            locPane.setFilters(null, LocationType.ROOM, null, false);
+            return null;
+        });
+        runOnFxAndWait(locPane::refreshLocationsAsync).get(5, TimeUnit.SECONDS);
+        Thread.sleep(80);
+        assertTrue(runOnFxAndWait(() -> locPane.selectLocationInTree(5L)));
+        assertEquals(4L, runOnFxAndWait(() -> locPane.getParentInputBox().getValue().locationId()));
+        runOnFxAndWait(() -> {
+            locPane.getNameField().setText("Room 101-A");
+            return null;
+        });
+        LocationDto roomUpdated = runOnFxAndWait(locPane::saveEditorChangesAsync).get(5, TimeUnit.SECONDS);
+        assertEquals(4L, roomUpdated.parentLocationId());
+        assertEquals(4L, locations.get(5L).parentLocationId());
+
+        // 5. Explicitly changing Science Block's parent to South Campus (2L)
+        runOnFxAndWait(() -> {
+            locPane.setFilters(null, LocationType.BUILDING, null, false);
+            return null;
+        });
+        runOnFxAndWait(locPane::refreshLocationsAsync).get(5, TimeUnit.SECONDS);
+        Thread.sleep(80);
+        assertTrue(runOnFxAndWait(() -> locPane.selectLocationInTree(3L)));
+        runOnFxAndWait(() -> {
+            for (LocationsViewPane.ParentOption opt : locPane.getParentInputBox().getItems()) {
+                if (Objects.equals(opt.locationId(), 2L)) {
+                    locPane.getParentInputBox().setValue(opt);
+                    break;
+                }
+            }
+            return null;
+        });
+        LocationDto reparented = runOnFxAndWait(locPane::saveEditorChangesAsync).get(5, TimeUnit.SECONDS);
+        assertEquals(2L, reparented.parentLocationId());
+        assertEquals(2L, locations.get(3L).parentLocationId());
+        assertTrue(capturedPatchBodies.get(2).contains("\"parentLocationId\":2"));
+
+        // 6. Explicitly detaching Building to Root sends explicit "parentLocationId":null
+        Thread.sleep(80);
+        runOnFxAndWait(() -> {
+            locPane.getParentInputBox().setValue(LocationsViewPane.ParentOption.root());
+            return null;
+        });
+        LocationDto detached = runOnFxAndWait(locPane::saveEditorChangesAsync).get(5, TimeUnit.SECONDS);
+        assertNull(detached.parentLocationId());
+        assertNull(locations.get(3L).parentLocationId());
+        assertTrue(capturedPatchBodies.get(3).contains("\"parentLocationId\":null"));
+
+        // 7. Failure to load unfiltered directory blocks saving and does NOT fall back to root for Room 101 (parent 4L)
+        failUnfilteredDirectory.set(true);
+        runOnFxAndWait(() -> {
+            locPane.setFilters(null, LocationType.ROOM, null, false);
+            return null;
+        });
+        runOnFxAndWait(locPane::refreshLocationsAsync).get(5, TimeUnit.SECONDS);
+        Thread.sleep(80);
+        assertTrue(runOnFxAndWait(() -> locPane.selectLocationInTree(5L)));
+        assertTrue(runOnFxAndWait(locPane::isParentResolutionBlocked));
+        assertTrue(runOnFxAndWait(() -> locPane.getSaveButton().isDisabled()));
+        assertNull(runOnFxAndWait(() -> locPane.getParentInputBox().getValue()));
+        assertTrue(runOnFxAndWait(locPane::getFeedbackText).contains("prevent silently detaching"));
+
+        int patchCountBeforeBlocked = capturedPatchBodies.size();
+        assertThrows(CompletionException.class,
+                () -> runOnFxAndWait(locPane::saveEditorChangesAsync).join());
+        assertEquals(patchCountBeforeBlocked, capturedPatchBodies.size());
+        assertEquals(4L, locations.get(5L).parentLocationId());
+    }
+
+    private static Map<String, String> parseQueryParams(String rawQuery) {
+        Map<String, String> map = new HashMap<>();
+        if (rawQuery == null || rawQuery.isBlank()) {
+            return map;
+        }
+        for (String pair : rawQuery.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) {
+                map.put(
+                        URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8),
+                        URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8)
+                );
+            }
+        }
+        return map;
     }
 
     private static void writeJson(HttpExchange exchange, int status, String json) throws IOException {

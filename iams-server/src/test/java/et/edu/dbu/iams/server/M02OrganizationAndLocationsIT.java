@@ -664,6 +664,163 @@ class M02OrganizationAndLocationsIT {
         }
     }
 
+    @Test
+    @Order(7)
+    void patchSemanticsAndNoOpUpdatesPreserveStateAndAuditAccurately() throws Exception {
+        LocationDto siteA = createLocationExpect(201, null, LocationType.SITE, "North Campus", "NC", "North site");
+        LocationDto siteB = createLocationExpect(201, null, LocationType.SITE, "South Campus", "SC", "South site");
+        LocationDto building = createLocationExpect(201, siteA.locationId(), LocationType.BUILDING, "Library Block", "LIB-1", "Main library");
+        LocationDto room = createLocationExpect(201, building.locationId(), LocationType.ROOM, "Reading Hall", "RH-1", "First floor hall");
+
+        // 1. JSON PATCH with only name preserves parentLocationId, locationType, code, description; emits LOCATION_UPDATED only
+        int updBefore = countAuditByAction("LOCATION_UPDATED");
+        int parBefore = countAuditByAction("LOCATION_PARENT_CHANGED");
+        testClock.advanceSeconds(15);
+        var nameOnlyRes = dispatch("PATCH", "/api/v1/locations/" + building.locationId(),
+                "{\"name\":\"Central Library\"}", true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(200, nameOnlyRes.status());
+        LocationDto afterNameOnly = JsonCodec.mapper().readValue(nameOnlyRes.body(), LocationDto.class);
+        assertEquals("Central Library", afterNameOnly.name());
+        assertEquals(siteA.locationId(), afterNameOnly.parentLocationId());
+        assertEquals("LIB-1", afterNameOnly.code());
+        assertEquals("Main library", afterNameOnly.description());
+        assertEquals(updBefore + 1, countAuditByAction("LOCATION_UPDATED"));
+        assertEquals(parBefore, countAuditByAction("LOCATION_PARENT_CHANGED"));
+
+        // 2. JSON PATCH with parentLocationId omitted (description only) preserves parentLocationId
+        testClock.advanceSeconds(15);
+        var descOnlyRes = dispatch("PATCH", "/api/v1/locations/" + building.locationId(),
+                "{\"description\":\"Central academic library\"}", true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(200, descOnlyRes.status());
+        LocationDto afterDescOnly = JsonCodec.mapper().readValue(descOnlyRes.body(), LocationDto.class);
+        assertEquals(siteA.locationId(), afterDescOnly.parentLocationId());
+        assertEquals("Central academic library", afterDescOnly.description());
+        assertEquals(updBefore + 2, countAuditByAction("LOCATION_UPDATED"));
+        assertEquals(parBefore, countAuditByAction("LOCATION_PARENT_CHANGED"));
+
+        // 3. No-op JSON PATCH (empty object {} and identical values) does NOT update updated_at_utc or emit audit events
+        Instant tsBeforeNoOp = afterDescOnly.updatedAtUtc();
+        testClock.advanceSeconds(60);
+        var emptyPatchRes = dispatch("PATCH", "/api/v1/locations/" + building.locationId(),
+                "{}", true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(200, emptyPatchRes.status());
+        LocationDto afterEmptyPatch = JsonCodec.mapper().readValue(emptyPatchRes.body(), LocationDto.class);
+        assertEquals(tsBeforeNoOp, afterEmptyPatch.updatedAtUtc());
+        assertEquals(updBefore + 2, countAuditByAction("LOCATION_UPDATED"));
+        assertEquals(parBefore, countAuditByAction("LOCATION_PARENT_CHANGED"));
+
+        var identicalPatchRes = dispatch("PATCH", "/api/v1/locations/" + building.locationId(),
+                JsonCodec.toJson(new UpdateLocationRequest(
+                        siteA.locationId(), LocationType.BUILDING, "Central Library", "LIB-1", "Central academic library")),
+                true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(200, identicalPatchRes.status());
+        LocationDto afterIdenticalPatch = JsonCodec.mapper().readValue(identicalPatchRes.body(), LocationDto.class);
+        assertEquals(tsBeforeNoOp, afterIdenticalPatch.updatedAtUtc());
+        assertEquals(updBefore + 2, countAuditByAction("LOCATION_UPDATED"));
+        assertEquals(parBefore, countAuditByAction("LOCATION_PARENT_CHANGED"));
+
+        // 4. JSON PATCH with parentLocationId set to a valid ID emits LOCATION_PARENT_CHANGED only
+        testClock.advanceSeconds(15);
+        var parentOnlyRes = dispatch("PATCH", "/api/v1/locations/" + building.locationId(),
+                "{\"parentLocationId\":" + siteB.locationId() + "}",
+                true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(200, parentOnlyRes.status());
+        LocationDto afterParentOnly = JsonCodec.mapper().readValue(parentOnlyRes.body(), LocationDto.class);
+        assertEquals(siteB.locationId(), afterParentOnly.parentLocationId());
+        assertEquals("South Campus / Central Library", afterParentOnly.hierarchyPath());
+        assertEquals(updBefore + 2, countAuditByAction("LOCATION_UPDATED"));
+        assertEquals(parBefore + 1, countAuditByAction("LOCATION_PARENT_CHANGED"));
+
+        // 5. JSON PATCH changing both details and parent emits both LOCATION_UPDATED and LOCATION_PARENT_CHANGED
+        testClock.advanceSeconds(15);
+        var bothChangedRes = dispatch("PATCH", "/api/v1/locations/" + building.locationId(),
+                "{\"parentLocationId\":" + siteA.locationId() + ",\"name\":\"Central Library Annex\"}",
+                true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(200, bothChangedRes.status());
+        LocationDto afterBoth = JsonCodec.mapper().readValue(bothChangedRes.body(), LocationDto.class);
+        assertEquals(siteA.locationId(), afterBoth.parentLocationId());
+        assertEquals("Central Library Annex", afterBoth.name());
+        assertEquals(updBefore + 3, countAuditByAction("LOCATION_UPDATED"));
+        assertEquals(parBefore + 2, countAuditByAction("LOCATION_PARENT_CHANGED"));
+
+        // 6. JSON PATCH with explicit parentLocationId: null detaches BUILDING to root when policy permits
+        testClock.advanceSeconds(15);
+        var detachBuildingRes = dispatch("PATCH", "/api/v1/locations/" + building.locationId(),
+                "{\"parentLocationId\":null}", true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(200, detachBuildingRes.status());
+        LocationDto detached = JsonCodec.mapper().readValue(detachBuildingRes.body(), LocationDto.class);
+        assertNull(detached.parentLocationId());
+        assertEquals("Central Library Annex", detached.hierarchyPath());
+        assertEquals(updBefore + 3, countAuditByAction("LOCATION_UPDATED"));
+        assertEquals(parBefore + 3, countAuditByAction("LOCATION_PARENT_CHANGED"));
+
+        // 7. JSON PATCH with explicit parentLocationId: null on ROOM is rejected (400) and preserves parent
+        var detachRoomRes = dispatch("PATCH", "/api/v1/locations/" + room.locationId(),
+                "{\"parentLocationId\":null}", true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(400, detachRoomRes.status());
+
+        // 8. JSON PATCH with invalid parent IDs and matrix-violating parent
+        assertEquals(400, dispatch("PATCH", "/api/v1/locations/" + room.locationId(),
+                "{\"parentLocationId\":-5}", true, "127.0.0.1", Map.of("Cookie", adminCookie)).status());
+        assertEquals(404, dispatch("PATCH", "/api/v1/locations/" + room.locationId(),
+                "{\"parentLocationId\":999999}", true, "127.0.0.1", Map.of("Cookie", adminCookie)).status());
+        assertEquals(400, dispatch("PATCH", "/api/v1/locations/" + room.locationId(),
+                "{\"parentLocationId\":" + siteA.locationId() + "}", true, "127.0.0.1", Map.of("Cookie", adminCookie)).status());
+
+        LocationDto roomStillUnderBuilding = JsonCodec.mapper().readValue(
+                dispatch("GET", "/api/v1/locations/" + room.locationId(), null, true, "127.0.0.1", Map.of("Cookie", adminCookie)).body(),
+                LocationDto.class);
+        assertEquals(building.locationId(), roomStillUnderBuilding.parentLocationId());
+
+        // 9. Failed update rollback: broken AuditWriter rolls back DB update atomically
+        AuditWriter failingAudit = (conn, event) -> {
+            throw new AuditWriteException("Simulated update audit failure", null);
+        };
+        LocationService brokenLocService = new LocationService(
+                services.transactionManager(), new LocationRepository(), services.authorizationService(), failingAudit, testClock);
+        AuthenticatedPrincipal adminPrincipal = new AuthenticatedPrincipal(
+                1L, adminUserId, "DBU-ADM-M02", "dbu-adm-m02", "orgadmin", "Organization Admin", 1L,
+                Set.of(OperationalRoleCode.INSTITUTIONAL_ADMINISTRATOR), Set.of(AffiliationCode.EMPLOYEE),
+                Set.of(), InventoryScopeDto.institutionWide(),
+                Set.of(et.edu.dbu.iams.contracts.CapabilityCode.ORG_POLICY_MANAGE,
+                        et.edu.dbu.iams.contracts.CapabilityCode.ORG_POLICY_READ),
+                30);
+        var updateRbEx = assertThrows(et.edu.dbu.iams.server.db.DatabaseException.class, () ->
+                brokenLocService.updateLocation(adminPrincipal, building.locationId(),
+                        UpdateLocationRequest.builder().name("Should Roll Back").build(), "req-rb-upd"));
+        assertTrue(updateRbEx.getCause() instanceof AuditWriteException);
+        LocationDto afterRollback = JsonCodec.mapper().readValue(
+                dispatch("GET", "/api/v1/locations/" + building.locationId(), null, true, "127.0.0.1", Map.of("Cookie", adminCookie)).body(),
+                LocationDto.class);
+        assertEquals("Central Library Annex", afterRollback.name());
+
+        // 10. Department partial PATCH & no-op check
+        var createDeptRes = dispatch("POST", "/api/v1/departments",
+                JsonCodec.toJson(new CreateDepartmentRequest("MATH", "Mathematics")),
+                true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(201, createDeptRes.status());
+        DepartmentDto mathDept = JsonCodec.mapper().readValue(createDeptRes.body(), DepartmentDto.class);
+
+        int deptUpdBefore = countAuditByAction("DEPARTMENT_UPDATED");
+        testClock.advanceSeconds(20);
+        var deptNameOnly = dispatch("PATCH", "/api/v1/departments/" + mathDept.departmentId(),
+                "{\"name\":\"Applied Mathematics\"}", true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(200, deptNameOnly.status());
+        DepartmentDto updatedMath = JsonCodec.mapper().readValue(deptNameOnly.body(), DepartmentDto.class);
+        assertEquals("MATH", updatedMath.code());
+        assertEquals("Applied Mathematics", updatedMath.name());
+        assertEquals(deptUpdBefore + 1, countAuditByAction("DEPARTMENT_UPDATED"));
+
+        Instant deptTsBeforeNoOp = updatedMath.updatedAtUtc();
+        testClock.advanceSeconds(30);
+        var deptNoOp = dispatch("PATCH", "/api/v1/departments/" + mathDept.departmentId(),
+                "{\"name\":\"Applied Mathematics\"}", true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(200, deptNoOp.status());
+        DepartmentDto afterDeptNoOp = JsonCodec.mapper().readValue(deptNoOp.body(), DepartmentDto.class);
+        assertEquals(deptTsBeforeNoOp, afterDeptNoOp.updatedAtUtc());
+        assertEquals(deptUpdBefore + 1, countAuditByAction("DEPARTMENT_UPDATED"));
+    }
+
     private static LocationDto createLocationExpect(
             int expectedStatus,
             Long parentId,

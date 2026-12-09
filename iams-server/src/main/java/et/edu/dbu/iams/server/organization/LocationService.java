@@ -227,16 +227,22 @@ public class LocationService {
         if (request == null) {
             throw ApiException.malformedJson("Location update payload is required.");
         }
-        if (request.locationType() == null) {
-            throw ApiException.validation("locationType is required.", Map.of("field", "locationType"));
+        if (request.isLocationTypePresent() && request.locationType() == null) {
+            throw ApiException.validation("locationType must not be null.", Map.of("field", "locationType"));
         }
-        if (request.parentLocationId() != null && request.parentLocationId() <= 0) {
+        if (request.isParentLocationIdPresent() && request.parentLocationId() != null && request.parentLocationId() <= 0) {
             throw ApiException.validation("parentLocationId must be positive.", Map.of("field", "parentLocationId"));
         }
 
-        String name = OrganizationNormalizer.normalizeRequiredName(request.name(), "name");
-        String code = OrganizationNormalizer.normalizeOptionalCode(request.code(), "code");
-        String description = OrganizationNormalizer.normalizeOptionalDescription(request.description(), "description");
+        String validatedName = request.isNamePresent()
+                ? OrganizationNormalizer.normalizeRequiredName(request.name(), "name")
+                : null;
+        String validatedCode = request.isCodePresent()
+                ? OrganizationNormalizer.normalizeOptionalCode(request.code(), "code")
+                : null;
+        String validatedDescription = request.isDescriptionPresent()
+                ? OrganizationNormalizer.normalizeOptionalDescription(request.description(), "description")
+                : null;
         Instant now = clock.instant();
 
         return transactionManager.executeInTransaction(connection -> {
@@ -248,7 +254,16 @@ public class LocationService {
                 throw ApiException.conflict("Archived locations cannot be updated.");
             }
 
-            Long proposedParentId = request.parentLocationId();
+            Long proposedParentId = request.isParentLocationIdPresent()
+                    ? request.parentLocationId()
+                    : existing.parentLocationId();
+            LocationType targetType = request.isLocationTypePresent()
+                    ? request.locationType()
+                    : existing.locationType();
+            String targetName = request.isNamePresent() ? validatedName : existing.name();
+            String targetCode = request.isCodePresent() ? validatedCode : existing.code();
+            String targetDescription = request.isDescriptionPresent() ? validatedDescription : existing.description();
+
             if (proposedParentId != null && proposedParentId == locationId) {
                 throw ApiException.conflict("A location cannot be its own parent.");
             }
@@ -264,14 +279,14 @@ public class LocationService {
                 parentType = parent.locationType();
             }
 
-            LocationHierarchyPolicy.validateParentChildTypes(request.locationType(), parentType);
+            LocationHierarchyPolicy.validateParentChildTypes(targetType, parentType);
 
-            if (request.locationType() != existing.locationType()) {
+            if (targetType != existing.locationType()) {
                 List<LocationRecord> children = locationRepository.findChildren(connection, locationId);
                 for (LocationRecord child : children) {
-                    if (!LocationHierarchyPolicy.isParentTypePermitted(child.locationType(), request.locationType())) {
+                    if (!LocationHierarchyPolicy.isParentTypePermitted(child.locationType(), targetType)) {
                         throw ApiException.conflict(
-                                "Cannot change location type to " + request.locationType().name()
+                                "Cannot change location type to " + targetType.name()
                                         + " while child '" + child.name() + "' (" + child.locationType().name()
                                         + ") depends on it."
                         );
@@ -279,24 +294,28 @@ public class LocationService {
                 }
             }
 
+            boolean parentChanged = !Objects.equals(existing.parentLocationId(), proposedParentId);
+            boolean detailsChanged = existing.locationType() != targetType
+                    || !Objects.equals(existing.name(), targetName)
+                    || !Objects.equals(existing.code(), targetCode)
+                    || !Objects.equals(existing.description(), targetDescription);
+
+            if (!parentChanged && !detailsChanged) {
+                return findDtoInTransaction(connection, locationId);
+            }
+
             LocationRecord updated = locationRepository.update(
                     connection,
                     locationId,
                     proposedParentId,
-                    request.locationType(),
-                    name,
-                    code,
-                    description,
+                    targetType,
+                    targetName,
+                    targetCode,
+                    targetDescription,
                     now
             );
 
-            boolean parentChanged = !Objects.equals(existing.parentLocationId(), updated.parentLocationId());
-            boolean detailsChanged = existing.locationType() != updated.locationType()
-                    || !Objects.equals(existing.name(), updated.name())
-                    || !Objects.equals(existing.code(), updated.code())
-                    || !Objects.equals(existing.description(), updated.description());
-
-            if (detailsChanged || !parentChanged) {
+            if (detailsChanged) {
                 auditWriter.append(connection, AuditEvent.builder()
                         .occurredAt(now)
                         .actorType("USER")

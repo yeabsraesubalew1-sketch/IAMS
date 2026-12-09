@@ -46,4 +46,11 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON iams_test.user_department_membership TO 
 GRANT SELECT, INSERT, UPDATE, DELETE ON iams_test.asset_manager_scope TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON iams_test.asset_manager_scope_department TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 
+-- M00 MySqlFoundationIT temporary transaction probe table (iams_test only; least-privilege SELECT, INSERT)
+CREATE TABLE IF NOT EXISTS iams_test.it_tx_probe (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    marker VARCHAR(100) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+GRANT SELECT, INSERT ON iams_test.it_tx_probe TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+
 FLUSH PRIVILEGES;

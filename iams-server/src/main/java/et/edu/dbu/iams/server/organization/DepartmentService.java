@@ -158,8 +158,12 @@ public class DepartmentService {
             throw ApiException.malformedJson("Department update payload is required.");
         }
 
-        String code = OrganizationNormalizer.normalizeRequiredCode(request.code(), "code");
-        String name = OrganizationNormalizer.normalizeRequiredName(request.name(), "name");
+        String validatedCode = request.isCodePresent()
+                ? OrganizationNormalizer.normalizeRequiredCode(request.code(), "code")
+                : null;
+        String validatedName = request.isNamePresent()
+                ? OrganizationNormalizer.normalizeRequiredName(request.name(), "name")
+                : null;
         Instant now = clock.instant();
 
         return transactionManager.executeInTransaction(connection -> {
@@ -169,7 +173,13 @@ public class DepartmentService {
                 throw ApiException.conflict("Archived departments cannot be updated.");
             }
 
-            DepartmentRecord updated = departmentRepository.update(connection, departmentId, code, name, now);
+            String targetCode = request.isCodePresent() ? validatedCode : existing.code();
+            String targetName = request.isNamePresent() ? validatedName : existing.name();
+            if (Objects.equals(existing.code(), targetCode) && Objects.equals(existing.name(), targetName)) {
+                return existing.toDto();
+            }
+
+            DepartmentRecord updated = departmentRepository.update(connection, departmentId, targetCode, targetName, now);
             auditWriter.append(connection, AuditEvent.builder()
                     .occurredAt(now)
                     .actorType("USER")

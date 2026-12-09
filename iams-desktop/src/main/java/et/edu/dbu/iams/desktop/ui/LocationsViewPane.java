@@ -37,6 +37,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /**
@@ -55,7 +56,12 @@ public final class LocationsViewPane {
     private IamsHttpClient httpClient;
     private boolean canManage;
     private Long editingLocationId;
-    private final List<LocationDto> loadedLocations = new ArrayList<>();
+    private LocationDto editingOriginalLocation;
+    private boolean parentResolutionBlocked;
+    private boolean parentDirectoryAvailable = true;
+    private final AtomicLong refreshGeneration = new AtomicLong(0);
+    private final List<LocationDto> displayedLocations = new ArrayList<>();
+    private final List<LocationDto> directoryLocations = new ArrayList<>();
 
     private final ScrollPane rootScroll;
     private final TextField searchField;
@@ -234,7 +240,7 @@ public final class LocationsViewPane {
 
     public void setManageEnabled(boolean canManage) {
         this.canManage = canManage;
-        saveButton.setDisable(!canManage);
+        updateSaveButtonDisabled();
         newLocationButton.setDisable(!canManage);
         archiveButton.setDisable(!canManage);
         nameField.setEditable(canManage);
@@ -247,8 +253,56 @@ public final class LocationsViewPane {
         return canManage && !saveButton.isDisabled();
     }
 
+    public boolean isParentResolutionBlocked() {
+        return parentResolutionBlocked;
+    }
+
     public TreeView<LocationDto> getLocationTreeView() {
         return locationTreeView;
+    }
+
+    public ComboBox<ParentOption> getParentInputBox() {
+        return parentInputBox;
+    }
+
+    public TextField getNameField() {
+        return nameField;
+    }
+
+    public TextField getCodeField() {
+        return codeField;
+    }
+
+    public TextArea getDescriptionArea() {
+        return descriptionArea;
+    }
+
+    public ComboBox<LocationType> getTypeInputBox() {
+        return typeInputBox;
+    }
+
+    public Button getSaveButton() {
+        return saveButton;
+    }
+
+    public void setFilters(String searchQuery, LocationType typeFilter, OrganizationStatus statusFilter, boolean rootOnly) {
+        searchField.setText(searchQuery != null ? searchQuery : "");
+        typeFilterBox.setValue(typeFilter != null ? typeFilter.name() : ALL_OPTION);
+        statusFilterBox.setValue(statusFilter != null ? statusFilter.name() : ALL_OPTION);
+        rootOnlyCheck.setSelected(rootOnly);
+    }
+
+    public boolean selectLocationInTree(long locationId) {
+        TreeItem<LocationDto> root = locationTreeView.getRoot();
+        if (root == null) {
+            return false;
+        }
+        TreeItem<LocationDto> match = findTreeItem(root, locationId);
+        if (match != null) {
+            locationTreeView.getSelectionModel().select(match);
+            return true;
+        }
+        return false;
     }
 
     public String getDetailsText() {
@@ -267,27 +321,84 @@ public final class LocationsViewPane {
         LocationType typeFilter = parseSelectedType();
         OrganizationStatus statusFilter = parseSelectedStatus();
         boolean rootOnly = rootOnlyCheck.isSelected();
+        boolean hasFilter = (query != null && !query.isBlank())
+                || typeFilter != null
+                || statusFilter != null
+                || rootOnly;
 
         runOnFx(() -> beginLoading.accept("Loading physical locations..."));
-        return httpClient.listLocations(query, null, rootOnly, typeFilter, statusFilter)
-                .handle((response, err) -> {
+        long generation = refreshGeneration.incrementAndGet();
+
+        CompletableFuture<LocationListResponse> filteredFuture =
+                httpClient.listLocations(query, null, rootOnly, typeFilter, statusFilter);
+        CompletableFuture<LocationListResponse> directoryFuture = hasFilter
+                ? httpClient.listLocations(null, null, false, null, null)
+                : filteredFuture;
+
+        return CompletableFuture.allOf(filteredFuture, directoryFuture)
+                .handle((ignored, combinedErr) -> {
+                    LocationListResponse filtered = !filteredFuture.isCompletedExceptionally()
+                            ? filteredFuture.join()
+                            : null;
+                    LocationListResponse directory = !directoryFuture.isCompletedExceptionally()
+                            ? directoryFuture.join()
+                            : null;
+                    Throwable filteredErr = filteredFuture.isCompletedExceptionally()
+                            ? unwrapFuture(filteredFuture)
+                            : null;
+                    Throwable directoryErr = directoryFuture.isCompletedExceptionally()
+                            ? unwrapFuture(directoryFuture)
+                            : null;
+
+                    CompletableFuture<Void> fxApplied = new CompletableFuture<>();
                     runOnFx(() -> {
-                        if (err != null) {
-                            feedbackLabel.setText(formatError(unwrap(err)));
-                        } else {
-                            loadedLocations.clear();
-                            loadedLocations.addAll(response.locations());
-                            rebuildTree(response.locations());
-                            rebuildParentOptions(response.locations());
-                            feedbackLabel.setText("Loaded " + response.locations().size() + " physical location(s).");
+                        try {
+                            if (generation != refreshGeneration.get()) {
+                                return;
+                            }
+                            if (filteredErr != null) {
+                                if (directoryErr != null) {
+                                    parentDirectoryAvailable = false;
+                                }
+                                feedbackLabel.setText(formatError(filteredErr));
+                            } else {
+                                displayedLocations.clear();
+                                displayedLocations.addAll(filtered.locations());
+                                rebuildTree(filtered.locations());
+
+                                if (directoryErr == null && directory != null) {
+                                    parentDirectoryAvailable = true;
+                                    directoryLocations.clear();
+                                    directoryLocations.addAll(directory.locations());
+                                    rebuildParentOptions(directory.locations());
+                                    feedbackLabel.setText("Loaded " + filtered.locations().size() + " physical location(s).");
+                                } else {
+                                    parentDirectoryAvailable = false;
+                                    directoryLocations.clear();
+                                    parentInputBox.setItems(FXCollections.observableArrayList(ParentOption.root()));
+                                    if (editingOriginalLocation != null && editingOriginalLocation.parentLocationId() != null) {
+                                        markUnresolvedParent(editingOriginalLocation.parentLocationId(),
+                                                editingOriginalLocation.parentLocationName(), directoryErr);
+                                    } else {
+                                        feedbackLabel.setText("Loaded " + filtered.locations().size()
+                                                + " physical location(s), but the parent directory failed to load: "
+                                                + formatError(directoryErr));
+                                    }
+                                }
+                            }
+                        } finally {
+                            endLoading.accept("Locations lookup complete.");
+                            fxApplied.complete(null);
                         }
-                        endLoading.accept("Locations lookup complete.");
+                    }, () -> fxApplied.complete(null));
+                    return fxApplied.thenApply(v -> {
+                        if (filteredErr != null) {
+                            rethrowUnwrapped(filteredErr);
+                        }
+                        return filtered;
                     });
-                    if (err != null) {
-                        rethrowUnwrapped(err);
-                    }
-                    return response;
-                });
+                })
+                .thenCompose(f -> f);
     }
 
     public CompletableFuture<LocationDto> createLocationAsync(
@@ -331,11 +442,18 @@ public final class LocationsViewPane {
             String code,
             String description
     ) {
+        return updateLocationAsync(
+                locationId,
+                new UpdateLocationRequest(parentLocationId, locationType, name, code, description)
+        );
+    }
+
+    public CompletableFuture<LocationDto> updateLocationAsync(long locationId, UpdateLocationRequest request) {
         if (httpClient == null) {
             return CompletableFuture.failedFuture(new IllegalStateException("HTTP client not initialized"));
         }
         runOnFx(() -> beginLoading.accept("Updating physical location..."));
-        return httpClient.updateLocation(locationId, new UpdateLocationRequest(parentLocationId, locationType, name, code, description))
+        return httpClient.updateLocation(locationId, request)
                 .handle((updated, err) -> {
                     runOnFx(() -> {
                         if (err != null) {
@@ -355,6 +473,61 @@ public final class LocationsViewPane {
                     }
                     return updated;
                 });
+    }
+
+    public CompletableFuture<LocationDto> saveEditorChangesAsync() {
+        if (!canManage) {
+            feedbackLabel.setText("You have read-only access to physical locations.");
+            return CompletableFuture.failedFuture(new IllegalStateException("Read-only access"));
+        }
+        if (editingLocationId == null) {
+            ParentOption selectedParent = parentInputBox.getValue();
+            if (selectedParent == null) {
+                feedbackLabel.setText("Select a valid parent location or '(Root — No Parent)'.");
+                return CompletableFuture.failedFuture(new IllegalStateException("Parent option is not resolved"));
+            }
+            return createLocationAsync(
+                    selectedParent.locationId(),
+                    typeInputBox.getValue(),
+                    nameField.getText(),
+                    codeField.getText(),
+                    descriptionArea.getText()
+            );
+        }
+        if (parentResolutionBlocked || editingOriginalLocation == null) {
+            String msg = "Cannot save changes because the existing parent location could not be loaded.";
+            feedbackLabel.setText(msg);
+            return CompletableFuture.failedFuture(new IllegalStateException(msg));
+        }
+        ParentOption selectedParent = parentInputBox.getValue();
+        if (selectedParent == null) {
+            String msg = "Cannot save changes while parent selection is unresolved.";
+            feedbackLabel.setText(msg);
+            return CompletableFuture.failedFuture(new IllegalStateException(msg));
+        }
+
+        UpdateLocationRequest.Builder builder = UpdateLocationRequest.builder();
+        Long selectedParentId = selectedParent.locationId();
+        if (!Objects.equals(selectedParentId, editingOriginalLocation.parentLocationId())) {
+            builder.parentLocationId(selectedParentId);
+        }
+        LocationType selectedType = typeInputBox.getValue();
+        if (selectedType != editingOriginalLocation.locationType()) {
+            builder.locationType(selectedType);
+        }
+        String enteredName = nameField.getText() != null ? nameField.getText().trim() : "";
+        if (!Objects.equals(enteredName, editingOriginalLocation.name())) {
+            builder.name(nameField.getText());
+        }
+        String enteredCode = normalizeBlankToNull(codeField.getText());
+        if (!Objects.equals(enteredCode, editingOriginalLocation.code())) {
+            builder.code(enteredCode);
+        }
+        String enteredDesc = normalizeBlankToNull(descriptionArea.getText());
+        if (!Objects.equals(enteredDesc, editingOriginalLocation.description())) {
+            builder.description(enteredDesc);
+        }
+        return updateLocationAsync(editingLocationId, builder.build());
     }
 
     public CompletableFuture<LocationDto> archiveLocationAsync(long locationId, String reason) {
@@ -386,18 +559,7 @@ public final class LocationsViewPane {
     }
 
     private void saveFromForm() {
-        if (!canManage) {
-            feedbackLabel.setText("You have read-only access to physical locations.");
-            return;
-        }
-        ParentOption selectedParent = parentInputBox.getValue();
-        Long parentId = selectedParent != null ? selectedParent.locationId() : null;
-        LocationType type = typeInputBox.getValue();
-        if (editingLocationId == null) {
-            createLocationAsync(parentId, type, nameField.getText(), codeField.getText(), descriptionArea.getText());
-        } else {
-            updateLocationAsync(editingLocationId, parentId, type, nameField.getText(), codeField.getText(), descriptionArea.getText());
-        }
+        saveEditorChangesAsync();
     }
 
     private void confirmAndArchiveSelected() {
@@ -427,6 +589,9 @@ public final class LocationsViewPane {
     private void prepareNewLocation() {
         TreeItem<LocationDto> currentSelection = locationTreeView.getSelectionModel().getSelectedItem();
         editingLocationId = null;
+        editingOriginalLocation = null;
+        parentResolutionBlocked = false;
+        updateSaveButtonDisabled();
         editorHeadingLabel.setText("Create Physical Location");
         saveButton.setText("Create Location");
         nameField.clear();
@@ -435,7 +600,9 @@ public final class LocationsViewPane {
         archiveReasonField.clear();
         if (currentSelection != null && currentSelection.getValue() != null) {
             LocationDto parent = currentSelection.getValue();
-            selectParentOption(parent.locationId());
+            if (!selectExistingOption(parent.locationId())) {
+                parentInputBox.setValue(ParentOption.root());
+            }
         } else {
             parentInputBox.setValue(ParentOption.root());
         }
@@ -443,9 +610,10 @@ public final class LocationsViewPane {
 
     private void populateEditor(LocationDto dto) {
         editingLocationId = dto.locationId();
+        editingOriginalLocation = dto;
         editorHeadingLabel.setText("Edit Location #" + dto.locationId() + " [" + dto.status().name() + "]");
         typeInputBox.setValue(dto.locationType());
-        selectParentOption(dto.parentLocationId());
+        resolveAndSelectParentForExisting(dto);
         nameField.setText(dto.name());
         codeField.setText(dto.code() != null ? dto.code() : "");
         descriptionArea.setText(dto.description() != null ? dto.description() : "");
@@ -494,13 +662,13 @@ public final class LocationsViewPane {
         locationTreeView.setRoot(root);
     }
 
-    private void rebuildParentOptions(List<LocationDto> locations) {
+    private void rebuildParentOptions(List<LocationDto> directory) {
         ParentOption previous = parentInputBox.getValue();
         Long previousId = previous != null ? previous.locationId() : null;
 
         List<ParentOption> options = new ArrayList<>();
         options.add(ParentOption.root());
-        for (LocationDto dto : locations) {
+        for (LocationDto dto : directory) {
             options.add(new ParentOption(
                     dto.locationId(),
                     "[" + dto.locationType().name() + "] " + dto.hierarchyPath()
@@ -508,17 +676,94 @@ public final class LocationsViewPane {
             ));
         }
         parentInputBox.setItems(FXCollections.observableArrayList(options));
-        selectParentOption(previousId);
+
+        if (editingLocationId != null && editingOriginalLocation != null) {
+            if (previous != null && selectExistingOption(previousId)) {
+                parentResolutionBlocked = false;
+                updateSaveButtonDisabled();
+            } else {
+                resolveAndSelectParentForExisting(editingOriginalLocation);
+            }
+            return;
+        }
+
+        if (previousId != null && selectExistingOption(previousId)) {
+            parentResolutionBlocked = false;
+        } else {
+            parentInputBox.setValue(ParentOption.root());
+            parentResolutionBlocked = false;
+        }
+        updateSaveButtonDisabled();
     }
 
-    private void selectParentOption(Long parentLocationId) {
+    private void resolveAndSelectParentForExisting(LocationDto dto) {
+        Long requiredParentId = dto.parentLocationId();
+        if (requiredParentId == null) {
+            parentInputBox.setValue(ParentOption.root());
+            parentResolutionBlocked = false;
+            updateSaveButtonDisabled();
+            return;
+        }
+        if (!parentDirectoryAvailable || !selectExistingOption(requiredParentId)) {
+            markUnresolvedParent(requiredParentId, dto.parentLocationName(), null);
+            return;
+        }
+        parentResolutionBlocked = false;
+        updateSaveButtonDisabled();
+    }
+
+    private boolean selectExistingOption(Long parentLocationId) {
         for (ParentOption opt : parentInputBox.getItems()) {
             if (Objects.equals(opt.locationId(), parentLocationId)) {
                 parentInputBox.setValue(opt);
-                return;
+                return true;
             }
         }
-        parentInputBox.setValue(ParentOption.root());
+        return false;
+    }
+
+    private void markUnresolvedParent(Long parentId, String parentName, Throwable cause) {
+        parentResolutionBlocked = true;
+        parentInputBox.setValue(null);
+        updateSaveButtonDisabled();
+        String label = parentName != null && !parentName.isBlank() ? parentName : ("#" + parentId);
+        String detail = cause != null ? " (" + formatError(cause) + ")" : "";
+        feedbackLabel.setText("Existing parent location '" + label + "' (ID " + parentId
+                + ") could not be resolved in the parent directory" + detail
+                + ". Saving is disabled to prevent silently detaching this location.");
+    }
+
+    private void updateSaveButtonDisabled() {
+        saveButton.setDisable(!canManage || parentResolutionBlocked);
+    }
+
+    private static TreeItem<LocationDto> findTreeItem(TreeItem<LocationDto> node, long locationId) {
+        if (node.getValue() != null && node.getValue().locationId() == locationId) {
+            return node;
+        }
+        for (TreeItem<LocationDto> child : node.getChildren()) {
+            TreeItem<LocationDto> found = findTreeItem(child, locationId);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    private static String normalizeBlankToNull(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return value.trim();
+    }
+
+    private static Throwable unwrapFuture(CompletableFuture<?> future) {
+        try {
+            future.join();
+            return null;
+        } catch (Exception ex) {
+            return unwrap(ex);
+        }
     }
 
     private LocationType parseSelectedType() {
@@ -558,12 +803,18 @@ public final class LocationsViewPane {
     }
 
     private static void runOnFx(Runnable action) {
+        runOnFx(action, () -> {
+        });
+    }
+
+    private static void runOnFx(Runnable action, Runnable onToolkitUnavailable) {
         if (Platform.isFxApplicationThread()) {
             action.run();
         } else {
             try {
                 Platform.runLater(action);
             } catch (IllegalStateException ignored) {
+                onToolkitUnavailable.run();
             }
         }
     }

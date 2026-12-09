@@ -38,7 +38,9 @@ import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.TimeZone;
@@ -87,15 +89,8 @@ class MySqlFoundationIT {
         }
 
         // Clean test database tables so Flyway migration runs repeatably from a clean state
-        try (Connection conn = DriverManager.getConnection(dbUrl, migrationUser, migrationPassword);
-             Statement stmt = conn.createStatement()) {
-            String catalog = conn.getCatalog();
-            if (catalog == null || !catalog.endsWith("_test")) {
-                throw new IllegalStateException("Refusing to reset non-test catalog: " + catalog);
-            }
-            stmt.execute("DROP TABLE IF EXISTS it_tx_probe");
-            stmt.execute("DROP TABLE IF EXISTS audit_log");
-            stmt.execute("DROP TABLE IF EXISTS flyway_schema_history");
+        try (Connection conn = DriverManager.getConnection(dbUrl, migrationUser, migrationPassword)) {
+            dropAllTablesInTestCatalog(conn);
         }
 
         MigrateResult migrateResult = MigrationRunner.migrate(dbUrl, migrationUser, migrationPassword);
@@ -472,13 +467,43 @@ class MySqlFoundationIT {
         }
 
         // Restore isolated test schema cleanly via MigrationRunner
-        try (Connection migConn = DriverManager.getConnection(dbUrl, migrationUser, migrationPassword);
-             Statement stmt = migConn.createStatement()) {
-            stmt.execute("DROP TABLE IF EXISTS it_tx_probe");
-            stmt.execute("DROP TABLE IF EXISTS audit_log");
+        try (Connection migConn = DriverManager.getConnection(dbUrl, migrationUser, migrationPassword)) {
+            dropAllTablesInTestCatalog(migConn);
         }
         MigrationRunner.migrate(dbUrl, migrationUser, migrationPassword);
         assertTrue(runtimeDbManager.checkReadiness().ready());
+    }
+
+    private static void dropAllTablesInTestCatalog(Connection conn) throws SQLException {
+        String catalog = conn.getCatalog();
+        if (catalog == null || !catalog.endsWith("_test")) {
+            throw new IllegalStateException("Refusing to reset non-test catalog: " + catalog);
+        }
+        List<String> tables = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT TABLE_NAME
+                FROM information_schema.TABLES
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'
+                ORDER BY TABLE_NAME
+                """);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                tables.add(rs.getString(1));
+            }
+        }
+        if (tables.isEmpty()) {
+            return;
+        }
+        try (Statement stmt = conn.createStatement()) {
+            stmt.execute("SET FOREIGN_KEY_CHECKS = 0");
+            try {
+                for (String table : tables) {
+                    stmt.execute("DROP TABLE IF EXISTS `" + table.replace("`", "``") + "`");
+                }
+            } finally {
+                stmt.execute("SET FOREIGN_KEY_CHECKS = 1");
+            }
+        }
     }
 
     private static int countProbeRows(String marker) throws SQLException {

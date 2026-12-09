@@ -28,7 +28,7 @@ Departments are strictly flat (`code`, `name`, `status` in `{ACTIVE, ARCHIVED}`)
 - **Create** (`POST /api/v1/departments`): Validates required non-blank `code` (max 64 chars, no whitespace) and `name` (max 150 chars); persists with status `ACTIVE`; enforces case-insensitive uniqueness on both `department_code` and `department_name`; emits `DEPARTMENT_CREATED`.
 - **Retrieve by ID** (`GET /api/v1/departments/{departmentId}`): Returns `DepartmentDto` (`200 OK`) or `404 NOT_FOUND`.
 - **List & Filter** (`GET /api/v1/departments`): Supports optional `?q=` substring search (escaped `LIKE` across code and name) and `?status=ACTIVE|ARCHIVED`.
-- **Update** (`PATCH /api/v1/departments/{departmentId}`): Locks row `FOR UPDATE`; rejects updates on `ARCHIVED` departments (`409 CONFLICT`); updates `code` and `name`; emits `DEPARTMENT_UPDATED` with `beforeSummary` and `afterSummary`.
+- **Update** (`PATCH /api/v1/departments/{departmentId}`): Uses presence-aware PATCH semantics (`UpdateDepartmentRequest`) so omitted fields preserve existing values while explicit `null` or blank values fail validation (`400 VALIDATION_ERROR`). Locks row `FOR UPDATE`; rejects updates on `ARCHIVED` departments (`409 CONFLICT`); if neither `code` nor `name` changes (no-op), skips the SQL `UPDATE` (`updated_at_utc` unchanged) and emits no audit event; otherwise updates `code`/`name` and emits `DEPARTMENT_UPDATED` with `beforeSummary` and `afterSummary`.
 - **Archive** (`POST /api/v1/departments/{departmentId}/archive`): Accepts optional `ArchiveOrganizationRequest(reason)`; locks row `FOR UPDATE`; rejects already archived departments (`409 CONFLICT`); sets `active_status = 'ARCHIVED'` without deleting the row; retains unique reservation of `code` and `name`; emits `DEPARTMENT_ARCHIVED`.
 - **No Deletion:** Hard deletion is prohibited (`DELETE` returns `405 METHOD_NOT_ALLOWED`).
 - **Central Institutional Pool:** Represented by a `NULL` department association in downstream modules.
@@ -58,14 +58,19 @@ Departments are strictly flat (`code`, `name`, `status` in `{ACTIVE, ARCHIVED}`)
 | `STORAGE_AREA` | `SITE`, `BUILDING`, `FLOOR` | Yes |
 | `OTHER` | `SITE`, `BUILDING`, `FLOOR`, `ROOM` | Yes |
 
-### 3.3 Hierarchy Integrity & Concurrency Locking
+### 3.3 Hierarchy Integrity, Presence-Aware PATCH Semantics & Concurrency Locking
 All location mutations (`createLocation`, `updateLocation`, `archiveLocation`) execute inside `TransactionManager.executeInTransaction(...)` in this order:
 1. Acquire `SELECT lock_version FROM location_hierarchy_lock WHERE singleton_id = 1 FOR UPDATE`.
 2. Acquire `FOR UPDATE` row locks on the target location (if updating/archiving) and proposed parent location (if non-null).
-3. Validate existence (`404`), non-archived parent/target state (`409`), self-parenting (`409`), descendant/cycle check by walking ancestors (`409`), parent-child type compatibility (`400`), child compatibility if `locationType` changed (`409`), and active descendant check on archive (`409`, via recursive CTE without cascading).
-4. Execute parameterized SQL `INSERT` / `UPDATE`.
-5. Append `AuditEvent` (`LOCATION_CREATED`, `LOCATION_UPDATED`, `LOCATION_PARENT_CHANGED`, `LOCATION_ARCHIVED`) on the same `Connection`.
-6. Commit atomically (or roll back everything on any exception).
+3. For `PATCH /api/v1/locations/{id}`, resolve presence-aware `UpdateLocationRequest` fields:
+   - Omitted fields (`is*Present() == false`) preserve existing values (`parentLocationId`, `locationType`, `name`, `code`, `description`).
+   - Explicit `parentLocationId: null` detaches to root if permitted by `LocationHierarchyPolicy` (otherwise `400 VALIDATION_ERROR`).
+   - Explicit `locationType: null` or `name: null` fails validation (`400 VALIDATION_ERROR`).
+   - Explicit `code: null` or `description: null` clears optional fields to `NULL`.
+4. Validate existence (`404`), non-archived parent/target state (`409`), self-parenting (`409`), descendant/cycle check by walking ancestors (`409`), parent-child type compatibility (`400`), child compatibility if `locationType` changed (`409`), and active descendant check on archive (`409`, via recursive CTE without cascading).
+5. On `PATCH`, if neither `parentLocationId` nor any detail field (`locationType`, `name`, `code`, `description`) changed (no-op), skip the SQL `UPDATE` (`updated_at_utc` unchanged) and emit zero audit events.
+6. Otherwise execute parameterized SQL `INSERT` / `UPDATE`, and append the exact applicable `AuditEvent`(s) (`LOCATION_CREATED`, `LOCATION_UPDATED` if details changed, `LOCATION_PARENT_CHANGED` if `parentLocationId` changed, `LOCATION_ARCHIVED`) on the same `Connection`.
+7. Commit atomically (or roll back everything on any exception).
 
 ---
 
@@ -106,7 +111,7 @@ Unsupported methods (`PUT`, `DELETE`, etc.) on known paths return `405 METHOD_NO
 
 `iams-desktop` extends `MainShellController` with two Organization navigation items (shown when `ORG_POLICY_READ` or `ORG_POLICY_MANAGE` capability is present; management controls enabled only as a UI hint when `ORG_POLICY_MANAGE` is present):
 - **`DepartmentsViewPane` (`org-departments`):** Search, status filter (`ALL`/`ACTIVE`/`ARCHIVED`), table view, create/edit form, confirmation-gated archive action, and error/request-ID feedback display.
-- **`LocationsViewPane` (`org-locations`):** Filters (search, `LocationType`, `OrganizationStatus`, `Root Only`), hierarchical `TreeView<LocationDto>`, selected node details panel (`hierarchyPath`, parent, active/total child counts, timestamps), create/edit/reparent form with parent selector, confirmation-gated archive action, and error/request-ID feedback display.
+- **`LocationsViewPane` (`org-locations`):** Filters (search, `LocationType`, `OrganizationStatus`, `Root Only`), hierarchical `TreeView<LocationDto>`, selected node details panel (`hierarchyPath`, parent, active/total child counts, timestamps), create/edit/reparent form with parent selector populated from a separate unfiltered location directory (with generation-guarded refreshes so filtered views never hide or silently detach existing parents, blocking save with a clear error if the parent directory fails to load), presence-aware PATCH requests (omitting unchanged `parentLocationId` vs explicitly sending `null` on detach), confirmation-gated archive action, and error/request-ID feedback display.
 - All communication uses `IamsHttpClient` asynchronous HTTP/JSON calls (`java.net.http.HttpClient`). `iams-desktop` has zero JDBC, MySQL, HikariCP, Flyway, or Servlet dependencies.
 
 ---
