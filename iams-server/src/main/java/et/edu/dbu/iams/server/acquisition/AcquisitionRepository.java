@@ -276,11 +276,44 @@ public class AcquisitionRepository {
     }
 
     public Optional<AcquisitionRecord> lockAcquisitionForUpdate(Connection connection, long acquisitionId) {
-        String sql = SELECT_HEADER + " WHERE a.acquisition_id = ? FOR UPDATE";
+        String sql = """
+                SELECT acquisition_id,
+                       acquisition_code,
+                       acquisition_code_canonical,
+                       acquisition_type,
+                       original_acquisition_date,
+                       effective_acquisition_date,
+                       source_details,
+                       notes,
+                       created_by_user_id,
+                       created_at_utc,
+                       updated_at_utc
+                FROM acquisition
+                WHERE acquisition_id = ?
+                FOR UPDATE
+                """;
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
             stmt.setLong(1, acquisitionId);
             try (ResultSet rs = stmt.executeQuery()) {
-                return rs.next() ? Optional.of(mapHeader(rs)) : Optional.empty();
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                long createdByUserId = rs.getLong("created_by_user_id");
+                String displayName = loadUserDisplayName(connection, createdByUserId);
+                return Optional.of(new AcquisitionRecord(
+                        rs.getLong("acquisition_id"),
+                        rs.getString("acquisition_code"),
+                        rs.getString("acquisition_code_canonical"),
+                        AcquisitionType.valueOf(rs.getString("acquisition_type")),
+                        getLocalDate(rs, "original_acquisition_date"),
+                        getLocalDate(rs, "effective_acquisition_date"),
+                        rs.getString("source_details"),
+                        rs.getString("notes"),
+                        createdByUserId,
+                        displayName,
+                        JdbcSupport.getUtcInstant(rs, "created_at_utc"),
+                        JdbcSupport.getUtcInstant(rs, "updated_at_utc")
+                ));
             }
         } catch (SQLException ex) {
             throw new DatabaseException("Failed to lock acquisition row.", ex);
@@ -300,11 +333,33 @@ public class AcquisitionRepository {
     }
 
     public Optional<AcquisitionLineRecord> lockLineForUpdate(Connection connection, long lineId) {
-        String sql = SELECT_LINE + " WHERE l.acquisition_line_id = ? FOR UPDATE";
+        String sql = """
+                SELECT acquisition_line_id,
+                       acquisition_id,
+                       line_number,
+                       asset_type_id,
+                       original_unit_cost,
+                       original_currency,
+                       effective_unit_cost,
+                       effective_currency,
+                       expected_quantity,
+                       cumulative_received_quantity,
+                       cumulative_registered_quantity,
+                       originating_provision_request_line_id,
+                       line_notes,
+                       created_at_utc,
+                       updated_at_utc
+                FROM acquisition_line
+                WHERE acquisition_line_id = ?
+                FOR UPDATE
+                """;
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
             stmt.setLong(1, lineId);
             try (ResultSet rs = stmt.executeQuery()) {
-                return rs.next() ? Optional.of(mapLine(rs)) : Optional.empty();
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                return Optional.of(mapBaseLineWithLookup(connection, rs));
             }
         } catch (SQLException ex) {
             throw new DatabaseException("Failed to lock acquisition line row.", ex);
@@ -328,13 +383,33 @@ public class AcquisitionRepository {
     }
 
     public List<AcquisitionLineRecord> lockLinesByAcquisitionForUpdate(Connection connection, long acquisitionId) {
-        String sql = SELECT_LINE + " WHERE l.acquisition_id = ? ORDER BY l.acquisition_line_id ASC FOR UPDATE";
+        String sql = """
+                SELECT acquisition_line_id,
+                       acquisition_id,
+                       line_number,
+                       asset_type_id,
+                       original_unit_cost,
+                       original_currency,
+                       effective_unit_cost,
+                       effective_currency,
+                       expected_quantity,
+                       cumulative_received_quantity,
+                       cumulative_registered_quantity,
+                       originating_provision_request_line_id,
+                       line_notes,
+                       created_at_utc,
+                       updated_at_utc
+                FROM acquisition_line
+                WHERE acquisition_id = ?
+                ORDER BY acquisition_line_id ASC
+                FOR UPDATE
+                """;
         List<AcquisitionLineRecord> lines = new ArrayList<>();
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
             stmt.setLong(1, acquisitionId);
             try (ResultSet rs = stmt.executeQuery()) {
                 while (rs.next()) {
-                    lines.add(mapLine(rs));
+                    lines.add(mapBaseLineWithLookup(connection, rs));
                 }
             }
             return lines;
@@ -684,6 +759,72 @@ public class AcquisitionRepository {
 
     private static String formatSequenceCode(int year, long seq) {
         return "ACQ-%04d-%04d".formatted(year, seq);
+    }
+
+    private String loadUserDisplayName(Connection connection, long userId) throws SQLException {
+        try (PreparedStatement stmt = connection.prepareStatement(
+                "SELECT display_name FROM user_account WHERE user_id = ?")) {
+            stmt.setLong(1, userId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                return rs.next() ? rs.getString("display_name") : "";
+            }
+        }
+    }
+
+    private AcquisitionLineRecord mapBaseLineWithLookup(Connection connection, ResultSet rs) throws SQLException {
+        long assetTypeId = rs.getLong("asset_type_id");
+        String typeMetaSql = """
+                SELECT t.type_name, t.category_id, c.category_name,
+                       t.inventory_mode, t.borrow_eligible, t.mandatory_custodian
+                FROM asset_type t
+                JOIN asset_category c ON c.category_id = t.category_id
+                WHERE t.asset_type_id = ?
+                """;
+        String typeName;
+        long categoryId;
+        String categoryName;
+        InventoryMode mode;
+        boolean borrowEligible;
+        boolean mandatoryCustodian;
+        try (PreparedStatement metaStmt = connection.prepareStatement(typeMetaSql)) {
+            metaStmt.setLong(1, assetTypeId);
+            try (ResultSet metaRs = metaStmt.executeQuery()) {
+                if (!metaRs.next()) {
+                    throw new DatabaseException("Referenced asset_type not found for line: " + assetTypeId, null);
+                }
+                typeName = metaRs.getString("type_name");
+                categoryId = metaRs.getLong("category_id");
+                categoryName = metaRs.getString("category_name");
+                mode = InventoryMode.valueOf(metaRs.getString("inventory_mode"));
+                borrowEligible = metaRs.getInt("borrow_eligible") == 1;
+                mandatoryCustodian = metaRs.getInt("mandatory_custodian") == 1;
+            }
+        }
+        Number expected = (Number) rs.getObject("expected_quantity");
+        Number provLineId = (Number) rs.getObject("originating_provision_request_line_id");
+        return new AcquisitionLineRecord(
+                rs.getLong("acquisition_line_id"),
+                rs.getLong("acquisition_id"),
+                rs.getInt("line_number"),
+                assetTypeId,
+                typeName,
+                categoryId,
+                categoryName,
+                mode,
+                borrowEligible,
+                mandatoryCustodian,
+                rs.getBigDecimal("original_unit_cost"),
+                rs.getString("original_currency"),
+                rs.getBigDecimal("effective_unit_cost"),
+                rs.getString("effective_currency"),
+                expected != null ? expected.intValue() : null,
+                rs.getInt("cumulative_received_quantity"),
+                rs.getInt("cumulative_registered_quantity"),
+                provLineId != null ? provLineId.longValue() : null,
+                rs.getString("line_notes"),
+                JdbcSupport.getUtcInstant(rs, "created_at_utc"),
+                JdbcSupport.getUtcInstant(rs, "updated_at_utc")
+        );
     }
 
     private static AcquisitionRecord mapHeader(ResultSet rs) throws SQLException {

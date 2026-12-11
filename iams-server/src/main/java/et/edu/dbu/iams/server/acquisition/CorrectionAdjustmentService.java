@@ -17,6 +17,7 @@ import et.edu.dbu.iams.server.authorization.AuthorizationService;
 import et.edu.dbu.iams.server.authorization.Permission;
 import et.edu.dbu.iams.server.authorization.ResourceScope;
 import et.edu.dbu.iams.server.authorization.SeparationOfDutiesContext;
+import et.edu.dbu.iams.server.catalogue.AssetTypeRecord;
 import et.edu.dbu.iams.server.catalogue.AssetTypeRepository;
 import et.edu.dbu.iams.server.db.TransactionManager;
 import et.edu.dbu.iams.server.error.ApiException;
@@ -32,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Transactional domain service implementing audited acquisition correction workflows (OD-M03-07):
@@ -162,9 +164,17 @@ public class CorrectionAdjustmentService {
         });
         authorizeLineCategories(principal, preLines, acquisitionId, requestId);
 
+        Set<Long> sortedDistinctTypeIds = new TreeSet<>();
+        for (AcquisitionLineRecord line : preLines) {
+            sortedDistinctTypeIds.add(line.assetTypeId());
+        }
+
         Instant now = clock.instant();
         return transactionManager.executeInTransaction(connection -> {
-            // Global lock hierarchy: 1. acquisition -> 2. all acquisition_line (ID ASC)
+            // Global lock hierarchy: 1. asset_type (ASC) -> 2. acquisition -> 3. all acquisition_line (ID ASC)
+            for (Long typeId : sortedDistinctTypeIds) {
+                assetTypeRepository.lockByIdForUpdate(connection, typeId);
+            }
             AcquisitionRecord header = acquisitionRepository.lockAcquisitionForUpdate(connection, acquisitionId)
                     .orElseThrow(() -> ApiException.notFound("Acquisition not found."));
             List<AcquisitionLineRecord> lockedLines = acquisitionRepository.lockLinesByAcquisitionForUpdate(
@@ -538,13 +548,16 @@ public class CorrectionAdjustmentService {
 
         Instant now = clock.instant();
         return transactionManager.executeInTransaction(connection -> {
-            // Global lock hierarchy: 1. acquisition -> 2. acquisition_line -> 3. acquisition_correction_note
+            // Global lock hierarchy: 1. asset_type -> 2. acquisition -> 3. acquisition_line -> 4. acquisition_correction_note
+            AssetTypeRecord lockedType = assetTypeRepository.lockByIdForUpdate(connection, preLine.assetTypeId())
+                    .orElseThrow(() -> ApiException.notFound("Referenced asset type not found."));
             acquisitionRepository.lockAcquisitionForUpdate(connection, preNote.acquisitionId())
                     .orElseThrow(() -> ApiException.notFound("Parent acquisition not found."));
             AcquisitionLineRecord lockedLine = acquisitionRepository.lockLineForUpdate(
                             connection, preNote.acquisitionLineId())
                     .orElseThrow(() -> ApiException.notFound("Target acquisition line not found."));
-            if (lockedLine.categoryId() != preLine.categoryId()) {
+            if (lockedLine.assetTypeId() != preLine.assetTypeId()
+                    || lockedType.categoryId() != preLine.categoryId()) {
                 throw ApiException.conflict("Target line category changed concurrently; please retry.");
             }
             CorrectionNoteRecord lockedNote = correctionNoteRepository.lockByIdForUpdate(connection, noteId)
@@ -608,13 +621,15 @@ public class CorrectionAdjustmentService {
         Instant now = clock.instant();
         return transactionManager.executeInTransaction(connection -> {
             // Global lock hierarchy: 1. asset_type -> 2. acquisition -> 3. acquisition_line -> 4. pending note check
-            assetTypeRepository.lockByIdForUpdate(connection, preLine.assetTypeId())
+            AssetTypeRecord lockedType = assetTypeRepository.lockByIdForUpdate(connection, preLine.assetTypeId())
                     .orElseThrow(() -> ApiException.notFound("Referenced asset type not found."));
             acquisitionRepository.lockAcquisitionForUpdate(connection, acquisitionId)
                     .orElseThrow(() -> ApiException.notFound("Acquisition not found."));
             AcquisitionLineRecord lockedLine = acquisitionRepository.lockLineForUpdate(connection, lineId)
                     .orElseThrow(() -> ApiException.notFound("Acquisition line not found."));
-            if (lockedLine.acquisitionId() != acquisitionId || lockedLine.categoryId() != preLine.categoryId()) {
+            if (lockedLine.acquisitionId() != acquisitionId
+                    || lockedLine.assetTypeId() != preLine.assetTypeId()
+                    || lockedType.categoryId() != preLine.categoryId()) {
                 throw ApiException.conflict("Acquisition line state changed concurrently; please retry.");
             }
 
@@ -710,12 +725,16 @@ public class CorrectionAdjustmentService {
 
         Instant now = clock.instant();
         return transactionManager.executeInTransaction(connection -> {
-            // Global lock hierarchy: 1. acquisition -> 2. acquisition_line
+            // Global lock hierarchy: 1. asset_type -> 2. acquisition -> 3. acquisition_line
+            AssetTypeRecord lockedType = assetTypeRepository.lockByIdForUpdate(connection, preLine.assetTypeId())
+                    .orElseThrow(() -> ApiException.notFound("Referenced asset type not found."));
             acquisitionRepository.lockAcquisitionForUpdate(connection, acquisitionId)
                     .orElseThrow(() -> ApiException.notFound("Acquisition not found."));
             AcquisitionLineRecord lockedLine = acquisitionRepository.lockLineForUpdate(connection, lineId)
                     .orElseThrow(() -> ApiException.notFound("Acquisition line not found."));
-            if (lockedLine.acquisitionId() != acquisitionId || lockedLine.categoryId() != preLine.categoryId()) {
+            if (lockedLine.acquisitionId() != acquisitionId
+                    || lockedLine.assetTypeId() != preLine.assetTypeId()
+                    || lockedType.categoryId() != preLine.categoryId()) {
                 throw ApiException.conflict("Acquisition line state changed concurrently; please retry.");
             }
             if (newQty == lockedLine.cumulativeReceivedQuantity()) {

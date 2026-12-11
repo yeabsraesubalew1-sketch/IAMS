@@ -830,6 +830,396 @@ class M03CatalogueAndAcquisitionsIT {
         assertTrue(summaryList.acquisitions().stream().anyMatch(s -> s.acquisitionId() == acqId));
     }
 
+    @Test
+    @Order(8)
+    void barrierSynchronizedConcurrencyAcrossGatewayDeliveryLineNotesAssetTypeAndCorrections() throws Exception {
+        // Create fresh AssetType & Acquisition so we can exercise all lock paths under CountDownLatch barriers
+        var typeRes = dispatch("POST", "/api/v1/catalogue/types",
+                JsonCodec.toJson(new CreateAssetTypeRequest(
+                        compCatId, "CONC-8", "Concurrent Switch", "Cisco", "C9200",
+                        "Initial desc", InventoryMode.INDIVIDUALLY_TRACKED, true, true)),
+                wideMgrCookie);
+        assertEquals(201, typeRes.status());
+        long typeId = JsonCodec.mapper().readValue(typeRes.body(), AssetTypeDto.class).assetTypeId();
+
+        var acqRes = dispatch("POST", "/api/v1/acquisitions", JsonCodec.toJson(new CreateAcquisitionRequest(
+                "ACQ-CONC-REG-08",
+                AcquisitionType.PURCHASE,
+                LocalDate.of(2026, 12, 5),
+                "Network Supplier",
+                "Initial header note",
+                List.of(new CreateAcquisitionLineRequest(
+                        typeId, new BigDecimal("25000.00"), "ETB", 20, 10,
+                        LocalDate.of(2026, 12, 4), "GRN-C1", null, null, "Initial line note"))
+        )), wideMgrCookie);
+        assertEquals(201, acqRes.status());
+        AcquisitionDetailDto acq = JsonCodec.mapper().readValue(acqRes.body(), AcquisitionDetailDto.class);
+        long acqId = acq.acquisitionId();
+        long lineId = acq.lines().get(0).acquisitionLineId();
+
+        // Round 1: 4-way barrier exercising Gateway vs Delivery vs Line-Note PATCH vs AssetType PATCH
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        CountDownLatch r1 = new CountDownLatch(4);
+        CountDownLatch g1 = new CountDownLatch(1);
+
+        Future<Integer> gwFut = pool.submit(() -> {
+            r1.countDown();
+            g1.await(5, TimeUnit.SECONDS);
+            services.transactionManager().executeInTransaction(conn ->
+                    services.acquisitionRegistrationGateway().lockAndConsumeRegistrableQuantity(
+                            conn, lineId, InventoryMode.INDIVIDUALLY_TRACKED, 4,
+                            wideMgrPrincipal, UUID.randomUUID().toString()));
+            return 200;
+        });
+        Future<Integer> delivFut = pool.submit(() -> {
+            r1.countDown();
+            g1.await(5, TimeUnit.SECONDS);
+            return dispatch("POST", "/api/v1/acquisitions/" + acqId + "/lines/" + lineId + "/deliveries",
+                    JsonCodec.toJson(new RecordDeliveryRequest(LocalDate.of(2026, 12, 6), 5, "GRN-C2", "Batch 2")),
+                    wideMgrCookie).status();
+        });
+        Future<Integer> lineNoteFut = pool.submit(() -> {
+            r1.countDown();
+            g1.await(5, TimeUnit.SECONDS);
+            return dispatch("PATCH", "/api/v1/acquisitions/" + acqId + "/lines/" + lineId,
+                    JsonCodec.toJson(new PatchAcquisitionLineRequest("Concurrent line note")),
+                    wideMgrCookie).status();
+        });
+        Future<Integer> typeUpdateFut = pool.submit(() -> {
+            r1.countDown();
+            g1.await(5, TimeUnit.SECONDS);
+            return dispatch("PATCH", "/api/v1/catalogue/types/" + typeId,
+                    JsonCodec.toJson(UpdateAssetTypeRequest.builder().description("Updated switch desc").build()),
+                    wideMgrCookie).status();
+        });
+
+        assertTrue(r1.await(5, TimeUnit.SECONDS));
+        g1.countDown();
+        assertEquals(200, gwFut.get(10, TimeUnit.SECONDS));
+        assertEquals(201, delivFut.get(10, TimeUnit.SECONDS));
+        assertEquals(200, lineNoteFut.get(10, TimeUnit.SECONDS));
+        assertEquals(200, typeUpdateFut.get(10, TimeUnit.SECONDS));
+
+        AcquisitionDetailDto afterR1 = JsonCodec.mapper().readValue(
+                dispatch("GET", "/api/v1/acquisitions/" + acqId, null, wideMgrCookie).body(),
+                AcquisitionDetailDto.class);
+        assertEquals(15, afterR1.lines().get(0).cumulativeReceivedQuantity());
+        assertEquals(4, afterR1.lines().get(0).cumulativeRegisteredQuantity());
+        assertEquals("Concurrent line note", afterR1.lines().get(0).lineNotes());
+        AssetTypeDto afterR1Type = JsonCodec.mapper().readValue(
+                dispatch("GET", "/api/v1/catalogue/types/" + typeId, null, wideMgrCookie).body(),
+                AssetTypeDto.class);
+        assertTrue(afterR1Type.inventoryModeLocked());
+        assertEquals("Updated switch desc", afterR1Type.description());
+
+        // Round 2: Concurrent Date Correction vs Header Notes PATCH vs Cost Correction Approve
+        var submitCostRes = dispatch("POST",
+                "/api/v1/acquisitions/" + acqId + "/lines/" + lineId + "/corrections",
+                JsonCodec.toJson(new CreateLineCorrectionRequest(
+                        CorrectionType.COST_CORRECTION, new BigDecimal("26500.00"), "ETB", null, "FX update")),
+                wideMgrCookie);
+        assertEquals(201, submitCostRes.status());
+        long costNoteId = JsonCodec.mapper().readValue(submitCostRes.body(), CorrectionNoteDto.class)
+                .correctionNoteId();
+
+        CountDownLatch r2 = new CountDownLatch(3);
+        CountDownLatch g2 = new CountDownLatch(1);
+        Future<Integer> dateCorrFut = pool.submit(() -> {
+            r2.countDown();
+            g2.await(5, TimeUnit.SECONDS);
+            return dispatch("POST", "/api/v1/acquisitions/" + acqId + "/corrections",
+                    JsonCodec.toJson(new CreateDateCorrectionRequest(LocalDate.of(2026, 12, 3), "Invoice date fix")),
+                    wideMgrCookie).status();
+        });
+        Future<Integer> headerNoteFut = pool.submit(() -> {
+            r2.countDown();
+            g2.await(5, TimeUnit.SECONDS);
+            return dispatch("PATCH", "/api/v1/acquisitions/" + acqId,
+                    JsonCodec.toJson(new PatchAcquisitionRequest("Concurrent header note")),
+                    wideMgrCookie).status();
+        });
+        Future<Integer> approveFut = pool.submit(() -> {
+            r2.countDown();
+            g2.await(5, TimeUnit.SECONDS);
+            return dispatch("POST", "/api/v1/acquisition-corrections/" + costNoteId + "/approve",
+                    JsonCodec.toJson(new ApproveCorrectionRequest("Approved")), admin1Cookie).status();
+        });
+
+        assertTrue(r2.await(5, TimeUnit.SECONDS));
+        g2.countDown();
+        assertEquals(201, dateCorrFut.get(10, TimeUnit.SECONDS));
+        assertEquals(200, headerNoteFut.get(10, TimeUnit.SECONDS));
+        assertEquals(200, approveFut.get(10, TimeUnit.SECONDS));
+
+        AcquisitionDetailDto afterR2 = JsonCodec.mapper().readValue(
+                dispatch("GET", "/api/v1/acquisitions/" + acqId, null, wideMgrCookie).body(),
+                AcquisitionDetailDto.class);
+        assertEquals(LocalDate.of(2026, 12, 3), afterR2.effectiveAcquisitionDate());
+        assertEquals("Concurrent header note", afterR2.notes());
+        assertEquals(0, new BigDecimal("26500.00").compareTo(afterR2.lines().get(0).effectiveUnitCost()));
+
+        // Round 3: Concurrent Approve vs Cancel on same pending COST_CORRECTION -> exactly 1 wins (200) and 1 gets 409
+        var submitNote2 = dispatch("POST",
+                "/api/v1/acquisitions/" + acqId + "/lines/" + lineId + "/corrections",
+                JsonCodec.toJson(new CreateLineCorrectionRequest(
+                        CorrectionType.COST_CORRECTION, new BigDecimal("27000.00"), "ETB", null, "Race test")),
+                wideMgrCookie);
+        assertEquals(201, submitNote2.status());
+        long costNote2Id = JsonCodec.mapper().readValue(submitNote2.body(), CorrectionNoteDto.class)
+                .correctionNoteId();
+
+        CountDownLatch r3 = new CountDownLatch(2);
+        CountDownLatch g3 = new CountDownLatch(1);
+        Future<Integer> appRace = pool.submit(() -> {
+            r3.countDown();
+            g3.await(5, TimeUnit.SECONDS);
+            return dispatch("POST", "/api/v1/acquisition-corrections/" + costNote2Id + "/approve",
+                    JsonCodec.toJson(new ApproveCorrectionRequest("Approve race")), admin1Cookie).status();
+        });
+        Future<Integer> canRace = pool.submit(() -> {
+            r3.countDown();
+            g3.await(5, TimeUnit.SECONDS);
+            return dispatch("POST", "/api/v1/acquisition-corrections/" + costNote2Id + "/cancel",
+                    "{}", wideMgrCookie).status();
+        });
+        assertTrue(r3.await(5, TimeUnit.SECONDS));
+        g3.countDown();
+        List<Integer> raceStatuses = List.of(
+                appRace.get(10, TimeUnit.SECONDS),
+                canRace.get(10, TimeUnit.SECONDS));
+        assertTrue(raceStatuses.containsAll(List.of(200, 409)),
+                "Expected 200 and 409 for approve vs cancel race, got: " + raceStatuses);
+
+        CorrectionNoteDto finalNote2 = JsonCodec.mapper().readValue(
+                dispatch("GET", "/api/v1/acquisition-corrections/" + costNote2Id, null, wideMgrCookie).body(),
+                CorrectionNoteDto.class);
+        AcquisitionDetailDto afterR3 = JsonCodec.mapper().readValue(
+                dispatch("GET", "/api/v1/acquisitions/" + acqId, null, wideMgrCookie).body(),
+                AcquisitionDetailDto.class);
+        if (finalNote2.correctionStatus() == CorrectionStatus.APPLIED) {
+            assertEquals(0, new BigDecimal("27000.00").compareTo(afterR3.lines().get(0).effectiveUnitCost()));
+        } else {
+            assertEquals(CorrectionStatus.CANCELLED, finalNote2.correctionStatus());
+            assertEquals(0, new BigDecimal("26500.00").compareTo(afterR3.lines().get(0).effectiveUnitCost()));
+        }
+
+        pool.shutdownNow();
+    }
+
+    @Test
+    @Order(9)
+    void controlledLockStageInterleavingPreventsDeadlockAndCategoryScopeBypass() throws Exception {
+        // Create fresh AssetType & Acquisition for controlled InnoDB lock-stage interleaving
+        var typeRes = dispatch("POST", "/api/v1/catalogue/types",
+                JsonCodec.toJson(new CreateAssetTypeRequest(
+                        compCatId, "LOCK-9", "Interleaved Switch", "Cisco", "C9300",
+                        "Initial desc", InventoryMode.INDIVIDUALLY_TRACKED, false, false)),
+                wideMgrCookie);
+        assertEquals(201, typeRes.status());
+        long typeId = JsonCodec.mapper().readValue(typeRes.body(), AssetTypeDto.class).assetTypeId();
+
+        var acqRes = dispatch("POST", "/api/v1/acquisitions", JsonCodec.toJson(new CreateAcquisitionRequest(
+                "ACQ-LOCK-STAGE-09",
+                AcquisitionType.PURCHASE,
+                LocalDate.of(2026, 12, 5),
+                "Network Supplier",
+                null,
+                List.of(new CreateAcquisitionLineRequest(
+                        typeId, new BigDecimal("25000.00"), "ETB", 20, 10,
+                        LocalDate.of(2026, 12, 4), "GRN-L9", null, null, null))
+        )), wideMgrCookie);
+        assertEquals(201, acqRes.status());
+        AcquisitionDetailDto acq = JsonCodec.mapper().readValue(acqRes.body(), AcquisitionDetailDto.class);
+        long acqId = acq.acquisitionId();
+        long lineId = acq.lines().get(0).acquisitionLineId();
+
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            // Stage 1: Hold X-lock on acquisition row in H1, then launch Gateway (locks asset_type -> blocks on acquisition).
+            // Verify via FOR UPDATE NOWAIT that Gateway holds asset_type while H1 holds acquisition, then launch
+            // AssetType mode-flip PATCH and recordDelivery behind it before releasing H1.
+            try (Connection h1 = runtimeDbManager.getConnection()) {
+                h1.setAutoCommit(false);
+                try (PreparedStatement ps = h1.prepareStatement(
+                        "SELECT acquisition_id FROM acquisition WHERE acquisition_id = ? FOR UPDATE")) {
+                    ps.setLong(1, acqId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        assertTrue(rs.next());
+                    }
+                }
+
+                Future<Integer> gwFut = pool.submit(() -> {
+                    services.transactionManager().executeInTransaction(conn ->
+                            services.acquisitionRegistrationGateway().lockAndConsumeRegistrableQuantity(
+                                    conn, lineId, InventoryMode.INDIVIDUALLY_TRACKED, 4,
+                                    wideMgrPrincipal, UUID.randomUUID().toString()));
+                    return 200;
+                });
+
+                awaitRowLockedNowait("SELECT asset_type_id FROM asset_type WHERE asset_type_id = ? FOR UPDATE NOWAIT", typeId);
+                assertFalse(gwFut.isDone(), "Gateway must remain blocked on acquisition while holding asset_type");
+
+                CountDownLatch rQueued = new CountDownLatch(2);
+                Future<Integer> typeFlipFut = pool.submit(() -> {
+                    rQueued.countDown();
+                    return dispatch("PATCH", "/api/v1/catalogue/types/" + typeId,
+                            JsonCodec.toJson(UpdateAssetTypeRequest.builder()
+                                    .inventoryMode(InventoryMode.QUANTITY_TRACKED)
+                                    .build()),
+                            wideMgrCookie).status();
+                });
+                Future<Integer> delivFut = pool.submit(() -> {
+                    rQueued.countDown();
+                    return dispatch("POST", "/api/v1/acquisitions/" + acqId + "/lines/" + lineId + "/deliveries",
+                            JsonCodec.toJson(new RecordDeliveryRequest(LocalDate.of(2026, 12, 6), 5, "GRN-L9-2", "Queued")),
+                            wideMgrCookie).status();
+                });
+                assertTrue(rQueued.await(5, TimeUnit.SECONDS));
+                Thread.sleep(150);
+                assertFalse(typeFlipFut.isDone(), "AssetType PATCH must wait behind Gateway's asset_type lock");
+                assertFalse(delivFut.isDone(), "Delivery POST must wait behind Gateway's asset_type lock");
+
+                h1.commit();
+
+                assertEquals(200, gwFut.get(10, TimeUnit.SECONDS));
+                assertEquals(409, typeFlipFut.get(10, TimeUnit.SECONDS));
+                assertEquals(201, delivFut.get(10, TimeUnit.SECONDS));
+            }
+
+            AcquisitionDetailDto afterS1 = JsonCodec.mapper().readValue(
+                    dispatch("GET", "/api/v1/acquisitions/" + acqId, null, wideMgrCookie).body(),
+                    AcquisitionDetailDto.class);
+            assertEquals(15, afterS1.lines().get(0).cumulativeReceivedQuantity());
+            assertEquals(4, afterS1.lines().get(0).cumulativeRegisteredQuantity());
+            AssetTypeDto afterS1Type = JsonCodec.mapper().readValue(
+                    dispatch("GET", "/api/v1/catalogue/types/" + typeId, null, wideMgrCookie).body(),
+                    AssetTypeDto.class);
+            assertTrue(afterS1Type.inventoryModeLocked());
+            assertEquals(InventoryMode.INDIVIDUALLY_TRACKED, afterS1Type.inventoryMode());
+
+            // Stage 2: Controlled category-move interleaving vs restrictedMgr delivery (verifies 409 CONFLICT, no bypass).
+            var catTypeRes = dispatch("POST", "/api/v1/catalogue/types",
+                    JsonCodec.toJson(new CreateAssetTypeRequest(
+                            compCatId, "LOCK-CAT-9", "Cat Move Target", null, null, null,
+                            InventoryMode.INDIVIDUALLY_TRACKED, true, true)),
+                    wideMgrCookie);
+            assertEquals(201, catTypeRes.status());
+            long catTypeId = JsonCodec.mapper().readValue(catTypeRes.body(), AssetTypeDto.class).assetTypeId();
+            var catAcqRes = dispatch("POST", "/api/v1/acquisitions", JsonCodec.toJson(new CreateAcquisitionRequest(
+                    "ACQ-LOCK-CAT-09", AcquisitionType.PURCHASE, LocalDate.of(2026, 12, 5), "Supplier", null,
+                    List.of(new CreateAcquisitionLineRequest(
+                            catTypeId, new BigDecimal("1000.00"), "ETB", 10, 5,
+                            LocalDate.of(2026, 12, 4), "GRN-C9", null, null, null))
+            )), wideMgrCookie);
+            assertEquals(201, catAcqRes.status());
+            AcquisitionDetailDto catAcq = JsonCodec.mapper().readValue(catAcqRes.body(), AcquisitionDetailDto.class);
+            long catAcqId = catAcq.acquisitionId();
+            long catLineId = catAcq.lines().get(0).acquisitionLineId();
+
+            try (Connection h2 = runtimeDbManager.getConnection()) {
+                h2.setAutoCommit(false);
+                try (PreparedStatement ps = h2.prepareStatement(
+                        "SELECT asset_type_id FROM asset_type WHERE asset_type_id = ? FOR UPDATE")) {
+                    ps.setLong(1, catTypeId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        assertTrue(rs.next());
+                    }
+                }
+                CountDownLatch delivStarted = new CountDownLatch(1);
+                Future<Integer> restrictedDeliv = pool.submit(() -> {
+                    delivStarted.countDown();
+                    return dispatch("POST", "/api/v1/acquisitions/" + catAcqId + "/lines/" + catLineId + "/deliveries",
+                            JsonCodec.toJson(new RecordDeliveryRequest(LocalDate.of(2026, 12, 6), 2, "GRN-C9-2", null)),
+                            restrictedMgrCookie).status();
+                });
+                assertTrue(delivStarted.await(5, TimeUnit.SECONDS));
+                Thread.sleep(150);
+                assertFalse(restrictedDeliv.isDone(), "Restricted manager delivery must wait on asset_type lock");
+
+                try (PreparedStatement upd = h2.prepareStatement(
+                        "UPDATE asset_type SET category_id = ? WHERE asset_type_id = ?")) {
+                    upd.setLong(1, labCatId);
+                    upd.setLong(2, catTypeId);
+                    assertEquals(1, upd.executeUpdate());
+                }
+                h2.commit();
+
+                assertEquals(409, restrictedDeliv.get(10, TimeUnit.SECONDS));
+            }
+            AcquisitionDetailDto afterS2 = JsonCodec.mapper().readValue(
+                    dispatch("GET", "/api/v1/acquisitions/" + catAcqId, null, wideMgrCookie).body(),
+                    AcquisitionDetailDto.class);
+            assertEquals(5, afterS2.lines().get(0).cumulativeReceivedQuantity());
+
+            // Stage 3: Controlled lock-stage interleaving for Cancel vs Approve COST_CORRECTION.
+            var noteRes = dispatch("POST",
+                    "/api/v1/acquisitions/" + acqId + "/lines/" + lineId + "/corrections",
+                    JsonCodec.toJson(new CreateLineCorrectionRequest(
+                            CorrectionType.COST_CORRECTION, new BigDecimal("28000.00"), "ETB", null, "Stage 3")),
+                    wideMgrCookie);
+            assertEquals(201, noteRes.status());
+            long noteId = JsonCodec.mapper().readValue(noteRes.body(), CorrectionNoteDto.class).correctionNoteId();
+
+            try (Connection h3 = runtimeDbManager.getConnection()) {
+                h3.setAutoCommit(false);
+                try (PreparedStatement ps = h3.prepareStatement(
+                        "SELECT acquisition_id FROM acquisition WHERE acquisition_id = ? FOR UPDATE")) {
+                    ps.setLong(1, acqId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        assertTrue(rs.next());
+                    }
+                }
+                Future<Integer> cancelFut = pool.submit(() -> dispatch(
+                        "POST", "/api/v1/acquisition-corrections/" + noteId + "/cancel", "{}", wideMgrCookie).status());
+
+                awaitRowLockedNowait("SELECT asset_type_id FROM asset_type WHERE asset_type_id = ? FOR UPDATE NOWAIT", typeId);
+                assertFalse(cancelFut.isDone(), "Cancel must hold asset_type while waiting on acquisition");
+
+                CountDownLatch appQueued = new CountDownLatch(1);
+                Future<Integer> approveFut = pool.submit(() -> {
+                    appQueued.countDown();
+                    return dispatch("POST", "/api/v1/acquisition-corrections/" + noteId + "/approve",
+                            JsonCodec.toJson(new ApproveCorrectionRequest("Approve stage 3")), admin1Cookie).status();
+                });
+                assertTrue(appQueued.await(5, TimeUnit.SECONDS));
+                Thread.sleep(150);
+                assertFalse(approveFut.isDone(), "Approve must wait on acquisition lock");
+
+                h3.commit();
+
+                List<Integer> outcomes = List.of(
+                        cancelFut.get(10, TimeUnit.SECONDS),
+                        approveFut.get(10, TimeUnit.SECONDS));
+                assertTrue(outcomes.containsAll(List.of(200, 409)),
+                        "Expected [200, 409] for controlled cancel vs approve interleaving, got: " + outcomes);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static void awaitRowLockedNowait(String nowaitSql, long id) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            try (Connection probe = runtimeDbManager.getConnection()) {
+                probe.setAutoCommit(false);
+                try (PreparedStatement ps = probe.prepareStatement(nowaitSql)) {
+                    ps.setLong(1, id);
+                    ps.executeQuery();
+                    probe.rollback();
+                } catch (SQLException ex) {
+                    probe.rollback();
+                    if (ex.getErrorCode() == 3572) {
+                        return;
+                    }
+                    throw ex;
+                }
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError("Timed out waiting for row lock id=" + id);
+    }
+
     private static void bootstrapAndProvisionActors() throws Exception {
         String challenge = services.bootstrapService().issueChallenge().rawChallenge();
         var bs = dispatchNoCookie("POST", "/api/v1/bootstrap",

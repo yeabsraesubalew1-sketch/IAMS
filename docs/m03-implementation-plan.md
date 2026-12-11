@@ -4,7 +4,7 @@
 **Project:** Institutional Asset Management System (IAMS)  
 **Module:** `M03 — Asset Catalogue & Acquisition Management`  
 **Prerequisite Baseline:** Accepted M00 & M01 + Corrected M02 Baseline (`V1`–`V3` unmodified)  
-**Execution Status:** Final Implementation Plan (Awaiting Project-Owner Approval — Do Not Execute Yet)
+**Execution Status:** Approved & Implemented (Slices 1–7 Executed; Implementation Lock Correction + Final Verification Correction Complete)
 
 ---
 
@@ -110,7 +110,7 @@ All scenarios below run against real MySQL 8.0+ InnoDB using `TransactionManager
 2. **Concurrent Acquisition Code Generation (`OD-M03-05`):** 8 concurrent threads call `createAcquisition` with blank `acquisitionCode` simultaneously; verify all 8 commit distinct `ACQ-YYYY-NNNN` codes with zero gaps/deadlocks/failures.
 3. **Concurrent Manual Code Collision (`OD-M03-05`):** 2 concurrent threads submit identical manual `acquisitionCode`; verify exactly 1 commits (`201`) and 1 fails atomically (`409 CONFLICT`) via unique-index conflict mapping.
 4. **Concurrent Final-Unit Registration Ceiling (`FR-ACQ-03`):** Line has `cumulative_received_quantity = 20, cumulative_registered_quantity = 19`. Two concurrent threads invoke `AcquisitionRegistrationGateway` for `delta = 1` (plus an overlapping 3rd thread for `delta = 2`); verify **at most 1** commits (`registered = 20`, `inventory_mode_locked = 1`), competing threads get `409 CONFLICT`, and zero deadlocks occur.
-5. **Concurrent Cost Correction Submission vs. Approval vs. Delivery (`Correction 1 & 2`):** Barrier-synchronized threads simultaneously execute `approveCostCorrection` on Note A, `recordDelivery`, and `AcquisitionRegistrationGateway` on the same `acquisition_line` to verify the global lock hierarchy prevents InnoDB deadlocks (`SQLState 40001` = 0 occurrences).
+5. **Concurrent Cost Correction Submission vs. Approval vs. Delivery (`Correction 1 & 2`):** Barrier-synchronized threads simultaneously execute `approveCostCorrection` on Note A, `recordDelivery`, and `AcquisitionRegistrationGateway` on the same `acquisition_line` to verify the global lock hierarchy prevents InnoDB deadlocks (`SQLState 40001` = 0 occurrences). Additionally, `@Order(8)` exercises 4-way/3-way/2-way barrier concurrency across gateway, delivery, line/header notes, asset-type PATCH, date correction, and approve-vs-cancel, while `@Order(9)` uses controlled InnoDB row-lock holding and `FOR UPDATE NOWAIT` probes to verify deterministic lock-stage interleaving (gateway vs. asset-type mode flip vs. delivery, category move vs. restricted delivery `409`, and cancel vs. approve).
 6. **Concurrent `inventoryMode` Flip vs. First Registration (`OD-M03-04`):** Barrier-synchronized `AssetTypeService.updateAssetType(mode)` and `AcquisitionRegistrationGateway` against the same unlocked `AssetType`: verify serializability — if registration wins first, mode update gets `409 CONFLICT`; if mode update wins first, registration sees the updated mode cleanly.
 7. **Concurrent Correction Stale-Baseline & Duplicate-Pending Guard:** Submitting a second `PENDING_APPROVAL` cost correction on the same line returns `409 CONFLICT`; simulating a stale `before_*` baseline fails approval with `409 CONFLICT` leaving `effective_*` unchanged.
 8. **Transaction & Audit Rollback Atomicity:** Induce a simulated M04 duplicate-tag failure after `AcquisitionRegistrationGateway` inside `TransactionManager`; verify `cumulative_registered_quantity`, `asset_type.inventory_mode_locked`, and `audit_log` remain completely unchanged.

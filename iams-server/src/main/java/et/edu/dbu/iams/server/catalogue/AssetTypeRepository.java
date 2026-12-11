@@ -132,14 +132,77 @@ public class AssetTypeRepository {
     }
 
     public Optional<AssetTypeRecord> lockByIdForUpdate(Connection connection, long assetTypeId) {
-        String sql = SELECT_JOINED + " WHERE t.asset_type_id = ? FOR UPDATE";
+        String sql = """
+                SELECT asset_type_id,
+                       category_id,
+                       type_code,
+                       type_code_canonical,
+                       type_name,
+                       type_name_canonical,
+                       manufacturer,
+                       manufacturer_canonical,
+                       model,
+                       model_canonical,
+                       description,
+                       inventory_mode,
+                       inventory_mode_locked,
+                       inventory_mode_locked_at_utc,
+                       borrow_eligible,
+                       mandatory_custodian,
+                       active_status,
+                       created_by_user_id,
+                       updated_by_user_id,
+                       created_at_utc,
+                       updated_at_utc
+                FROM asset_type
+                WHERE asset_type_id = ?
+                FOR UPDATE
+                """;
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
             stmt.setLong(1, assetTypeId);
             try (ResultSet rs = stmt.executeQuery()) {
-                return rs.next() ? Optional.of(mapRow(rs)) : Optional.empty();
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                long categoryId = rs.getLong("category_id");
+                String categoryName = loadCategoryName(connection, categoryId);
+                return Optional.of(new AssetTypeRecord(
+                        rs.getLong("asset_type_id"),
+                        categoryId,
+                        categoryName,
+                        rs.getString("type_code"),
+                        rs.getString("type_code_canonical"),
+                        rs.getString("type_name"),
+                        rs.getString("type_name_canonical"),
+                        rs.getString("manufacturer"),
+                        rs.getString("manufacturer_canonical"),
+                        rs.getString("model"),
+                        rs.getString("model_canonical"),
+                        rs.getString("description"),
+                        InventoryMode.valueOf(rs.getString("inventory_mode")),
+                        rs.getInt("inventory_mode_locked") == 1,
+                        JdbcSupport.getUtcInstant(rs, "inventory_mode_locked_at_utc"),
+                        rs.getInt("borrow_eligible") == 1,
+                        rs.getInt("mandatory_custodian") == 1,
+                        OrganizationStatus.valueOf(rs.getString("active_status")),
+                        rs.getLong("created_by_user_id"),
+                        rs.getLong("updated_by_user_id"),
+                        JdbcSupport.getUtcInstant(rs, "created_at_utc"),
+                        JdbcSupport.getUtcInstant(rs, "updated_at_utc")
+                ));
             }
         } catch (SQLException ex) {
             throw new DatabaseException("Failed to lock asset type row.", ex);
+        }
+    }
+
+    private String loadCategoryName(Connection connection, long categoryId) throws SQLException {
+        try (PreparedStatement stmt = connection.prepareStatement(
+                "SELECT category_name FROM asset_category WHERE category_id = ?")) {
+            stmt.setLong(1, categoryId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                return rs.next() ? rs.getString("category_name") : "";
+            }
         }
     }
 

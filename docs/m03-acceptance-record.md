@@ -41,20 +41,28 @@ M03 delivers all 7 ordered vertical slices against the accepted M00–M02 baseli
 
 ## 2. Verification Executed & Observed Results
 
-### 2.1 Full Clean Verify + Real MySQL 8.0.44 Integration Suite (`M00`–`M03`)
+### 2.0 Correction Passes History
+- **Implementation Lock Correction (Pass 1):** Audited all `SELECT ... FOR UPDATE` queries in M03 repositories (`AssetTypeRepository`, `AcquisitionRepository`, `CorrectionNoteRepository`), eliminated unintended joined-row locks by separating base-table `FOR UPDATE` locks from non-locking projection lookups, reconciled `AcquisitionService` and `CorrectionAdjustmentService` with the canonical lock hierarchy, and added `@Order(8)` barrier-synchronized concurrency tests. Verified in **Previous Verification Run** (`90/90` tests passed).
+- **Final Verification Correction (Pass 2):** Aligned `docs/m03-design-specification.md` Sections 3.3 and 4.2 per-operation lock sequences with the implementation, renamed `@Order(8)` explicitly as a barrier-synchronized concurrency test, and added `@Order(9) controlledLockStageInterleavingPreventsDeadlockAndCategoryScopeBypass` using explicit InnoDB row locks and `FOR UPDATE NOWAIT` probes.
+
+### 2.1 Previous Verification Run (Post Implementation Lock Correction — `90/90`)
+- **Command:** `.\mvnw.cmd clean verify -Pintegration-tests` against MySQL `8.0.44` (`127.0.0.1:3307`)
+- **Previous Result:** **Exit code `0` (`BUILD SUCCESS`) — 90 total tests run (60 unit/contract/desktop + 30 MySQL ITs), 90 passed, 0 failed, 0 errors, 0 skipped** (`M03CatalogueAndAcquisitionsIT` had 8/8 tests).
+
+### 2.2 Current Verification Run (Post Final Verification Correction — `91/91`)
 - **Environment:** Ephemeral local MySQL Community Server `8.0.44` (`127.0.0.1:3307`, `--character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --default-storage-engine=InnoDB --default-time-zone=+00:00 --log-bin-trust-function-creators=1`), initialized via `01-init-schemas-and-migrator.sql`, migrated with `MigrationRunner` (`V1 -> V2 -> V3 -> V4 -> V5`, `migrationsExecuted=5`, `targetSchemaVersion=5` on both `iams` and `iams_test`), and granted via `02-grant-runtime-privileges.sql`.
 - **Command:** `.\mvnw.cmd clean verify -Pintegration-tests`
-- **Result:** **Exit code `0` (`BUILD SUCCESS`) — 89 total tests run (60 unit/contract/desktop + 29 MySQL ITs), 89 passed, 0 failed, 0 errors, 0 skipped**:
+- **Result:** **Exit code `0` (`BUILD SUCCESS`) — 91 total tests run (60 unit/contract/desktop + 31 MySQL ITs), 91 passed, 0 failed, 0 errors, 0 skipped**:
   - `iams-api-contracts` (**10/10 passed**): `ApiContractsSerializationTest` (3/3), `M02ContractsSerializationTest` (4/4), `M03ContractsSerializationTest` (3/3).
   - `iams-server` unit tests (**37/37 passed**): `AuditEventTest` (5/5), `IdentityAndPasswordTest` (5/5), `AuthorizationServiceTest` (4/4), `M03ValidationTest` (3/3), `ServerConfigTest` (4/4), `LocationHierarchyPolicyTest` (2/2), `BackendWebInfrastructureTest` (5/5), `M01WebContractTest` (3/3), `M03WebContractTest` (3/3), `OrganizationWebContractTest` (3/3).
-  - `iams-server` MySQL 8.0.44 integration tests (**29/29 passed**):
+  - `iams-server` MySQL 8.0.44 integration tests (**31/31 passed**):
     - `M01SecurityAndGovernanceIT` (**8/8 passed**)
     - `M02OrganizationAndLocationsIT` (**7/7 passed**)
-    - `M03CatalogueAndAcquisitionsIT` (**7/7 passed** — migration `V1..V5` & `V6` absence, least-privilege `DELETE`/`UPDATE` blocks, `OD-M03-02`/`03`/`05`/`06`/`07`, M01 `V5` category-scope regression, 8-thread concurrent `ACQ-2026-NNNN` generation, manual collision `409`, multi-line rollback, `OPENING_INVENTORY` & delivery-date rules, `503` fail-closed + stub M06 provision link, `AcquisitionRegistrationGateway` ceiling concurrency & M04 rollback atomicity, concurrent mode-flip vs. registration race, concurrent cost-approval + delivery + registration deadlock freedom, `PATCH` `409`, Admin SoD `403`, duplicate pending & stale baseline `409`)
+    - `M03CatalogueAndAcquisitionsIT` (**9/9 passed** — migration `V1..V5` & `V6` absence, least-privilege `DELETE`/`UPDATE` blocks, `OD-M03-02`/`03`/`05`/`06`/`07`, M01 `V5` category-scope regression, 8-thread concurrent `ACQ-2026-NNNN` generation, manual collision `409`, multi-line rollback, `OPENING_INVENTORY` & delivery-date rules, `503` fail-closed + stub M06 provision link, `AcquisitionRegistrationGateway` ceiling concurrency & M04 rollback atomicity, concurrent mode-flip vs. registration race, concurrent cost-approval + delivery + registration deadlock freedom, `PATCH` `409`, Admin SoD `403`, duplicate pending & stale baseline `409`, `@Order(8)` barrier-synchronized 4-way/3-way/2-way concurrency, and `@Order(9)` controlled InnoDB lock-stage interleaving with `FOR UPDATE NOWAIT` verification across gateway vs. asset-type mode flip vs. delivery, category move vs. restricted delivery `409`, and cancel vs. approve)
     - `MySqlFoundationIT` (**7/7 passed**)
   - `iams-desktop` (**13/13 passed**): `DesktopConfigTest` (3/3), `IamsHttpClientTest` (3/3), `AuthAndSessionFlowTest` (2/2), `DesktopShellSmokeTest` (2/2), `M02OrganizationFlowTest` (2/2), `M03CatalogueAndAcquisitionsFlowTest` (1/1).
 
-### 2.2 Desktop Dependency Isolation Verification
+### 2.3 Desktop Dependency Isolation Verification
 - **Command:** `./mvnw.cmd -pl iams-desktop dependency:tree "-Dincludes=com.mysql,com.zaxxer,org.flywaydb,jakarta.servlet"`
 - **Result:** **Exit code `0` (`BUILD SUCCESS`)** — zero MySQL, HikariCP, Flyway, or Jakarta Servlet dependencies in `iams-desktop`.
 

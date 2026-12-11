@@ -215,10 +215,23 @@ public class AcquisitionService {
         }
 
         String normalizedNotes = AcquisitionNormalizer.normalizeOptionalHeaderNotes(request.notes());
+        Set<Long> sortedDistinctTypeIds = new TreeSet<>();
+        for (AcquisitionLineRecord line : preLines) {
+            sortedDistinctTypeIds.add(line.assetTypeId());
+        }
         Instant now = clock.instant();
         return transactionManager.executeInTransaction(connection -> {
+            // Canonical lock hierarchy: 1. asset_type (ASC) -> 2. acquisition -> 3. acquisition_line (ASC)
+            for (Long typeId : sortedDistinctTypeIds) {
+                assetTypeRepository.lockByIdForUpdate(connection, typeId);
+            }
             AcquisitionRecord existing = acquisitionRepository.lockAcquisitionForUpdate(connection, acquisitionId)
                     .orElseThrow(() -> ApiException.notFound("Acquisition not found."));
+            List<AcquisitionLineRecord> lockedLines = acquisitionRepository.lockLinesByAcquisitionForUpdate(
+                    connection, acquisitionId);
+            if (!sameCategories(preLines, lockedLines)) {
+                throw ApiException.conflict("Acquisition line categories changed concurrently; please retry.");
+            }
             List<CorrectionNoteDto> notesList = correctionNoteRepository.findByAcquisitionId(connection, acquisitionId)
                     .stream()
                     .map(CorrectionNoteRecord::toDto)
@@ -308,12 +321,19 @@ public class AcquisitionService {
         Instant now = clock.instant();
 
         return transactionManager.executeInTransaction(connection -> {
+            // Canonical lock hierarchy: 1. asset_type -> 2. acquisition -> 3. acquisition_line
+            AssetTypeRecord lockedType = assetTypeRepository.lockByIdForUpdate(connection, preLine.assetTypeId())
+                    .orElseThrow(() -> ApiException.notFound("Referenced asset type not found."));
             acquisitionRepository.lockAcquisitionForUpdate(connection, acquisitionId)
                     .orElseThrow(() -> ApiException.notFound("Acquisition not found."));
             AcquisitionLineRecord lockedLine = acquisitionRepository.lockLineForUpdate(connection, lineId)
                     .orElseThrow(() -> ApiException.notFound("Acquisition line not found."));
             if (lockedLine.acquisitionId() != acquisitionId) {
                 throw ApiException.notFound("Acquisition line does not belong to the specified acquisition.");
+            }
+            if (lockedLine.assetTypeId() != preLine.assetTypeId()
+                    || lockedType.categoryId() != preLine.categoryId()) {
+                throw ApiException.conflict("Acquisition line category changed concurrently; please retry.");
             }
 
             if (request.isLineNotesPresent() && !Objects.equals(lockedLine.lineNotes(), normalizedLineNotes)) {
@@ -620,7 +640,9 @@ public class AcquisitionService {
 
         Instant now = clock.instant();
         return transactionManager.executeInTransaction(connection -> {
-            // Global lock hierarchy: 1. acquisition -> 2. acquisition_line
+            // Canonical lock hierarchy: 1. asset_type -> 2. acquisition -> 3. acquisition_line
+            AssetTypeRecord lockedType = assetTypeRepository.lockByIdForUpdate(connection, preRead.assetTypeId())
+                    .orElseThrow(() -> ApiException.notFound("Referenced asset type not found."));
             acquisitionRepository.lockAcquisitionForUpdate(connection, acquisitionId)
                     .orElseThrow(() -> ApiException.notFound("Acquisition not found."));
             AcquisitionLineRecord lockedLine = acquisitionRepository.lockLineForUpdate(connection, lineId)
@@ -628,7 +650,8 @@ public class AcquisitionService {
             if (lockedLine.acquisitionId() != acquisitionId) {
                 throw ApiException.notFound("Acquisition line does not belong to the specified acquisition.");
             }
-            if (lockedLine.categoryId() != preRead.categoryId()) {
+            if (lockedLine.assetTypeId() != preRead.assetTypeId()
+                    || lockedType.categoryId() != preRead.categoryId()) {
                 throw ApiException.conflict("Acquisition line category changed concurrently; please retry.");
             }
 
@@ -726,6 +749,21 @@ public class AcquisitionService {
                 lineDtos,
                 correctionNotes
         );
+    }
+
+    private static boolean sameCategories(List<AcquisitionLineRecord> first, List<AcquisitionLineRecord> second) {
+        if (first.size() != second.size()) {
+            return false;
+        }
+        Set<Long> c1 = new LinkedHashSet<>();
+        Set<Long> c2 = new LinkedHashSet<>();
+        for (AcquisitionLineRecord l : first) {
+            c1.add(l.categoryId());
+        }
+        for (AcquisitionLineRecord l : second) {
+            c2.add(l.categoryId());
+        }
+        return c1.equals(c2);
     }
 
     private static void validatePositiveId(long id, String fieldName) {

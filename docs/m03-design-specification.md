@@ -155,23 +155,23 @@ All correction transactions strictly obey the **Global Lock Hierarchy (Section 4
 
 3. **Rejection (`POST /api/v1/acquisition-corrections/{noteId}/reject`):**
    - Requires `ACQUISITION_COST_CORRECTION_APPROVE` + SoD (`!= submitter`) + mandatory non-blank `reason`.
-   - Lock order: `acquisition_line` (`FOR UPDATE`) -> `acquisition_correction_note` (`FOR UPDATE`) (keeps lock order uniform with approval!). Verify `PENDING_APPROVAL` (`409` if already resolved).
+   - Lock order: `acquisition` (`FOR UPDATE`) -> `acquisition_line` (`FOR UPDATE`) -> `acquisition_correction_note` (`FOR UPDATE`) (keeps lock order uniform with approval and Section 4.2). Verify `PENDING_APPROVAL` (`409` if already resolved).
    - Set `correction_status = REJECTED`, record reviewer/timestamp/reason, leave `acquisition_line` unchanged, append `ACQUISITION_COST_CORRECTION_REJECTED`, commit atomically.
 
 4. **Cancellation (`POST /api/v1/acquisition-corrections/{noteId}/cancel`):**
    - Actor authorization: `ASSET_CATALOGUE_MANAGE` covering the line's category.
-   - Lock order: `acquisition_line` (`FOR UPDATE`) -> `acquisition_correction_note` (`FOR UPDATE`). Verify `PENDING_APPROVAL` (`409` otherwise).
+   - Lock order: `asset_type` (`FOR UPDATE`) -> `acquisition` (`FOR UPDATE`) -> `acquisition_line` (`FOR UPDATE`) -> `acquisition_correction_note` (`FOR UPDATE`). Verify `PENDING_APPROVAL` (`409` otherwise).
    - Set `correction_status = CANCELLED`, record optional reason, leave `acquisition_line` unchanged, append `ACQUISITION_COST_CORRECTION_CANCELLED`, commit atomically.
 
 #### B. `RECEIVED_QUANTITY_CORRECTION` (Asset Manager Audited Immediate Application — `OD-M03-07`)
 - **Authorization:** `Permission.ASSET_CATALOGUE_MANAGE` (`ResourceScope.forInventory(null, lineCategoryId)`). Does **not** require `ACQUISITION_COST_CORRECTION_APPROVE`.
-- **Lock Order & Validation:** Lock `acquisition` (`FOR UPDATE`) -> `acquisition_line` (`FOR UPDATE`). Require non-negative `newCumulativeReceivedQuantity` differing from current `cumulativeReceivedQuantity`, plus mandatory non-blank `reason`.
+- **Lock Order & Validation:** Lock `asset_type` (`FOR UPDATE`) -> `acquisition` (`FOR UPDATE`) -> `acquisition_line` (`FOR UPDATE`), and verify category stability. Require non-negative `newCumulativeReceivedQuantity` differing from current `cumulativeReceivedQuantity`, plus mandatory non-blank `reason`.
 - **Ceiling Guard (`FR-ACQ-03` / `FR-ACQ-04`):** If `newCumulativeReceivedQuantity < line.cumulativeRegisteredQuantity`, abort with **`409 CONFLICT`** returning structured details (`cumulativeRegisteredQuantity`, `requestedReceivedQuantity`).
 - **Atomic Persistence & Audit:** Insert `acquisition_correction_note` (`correction_type = RECEIVED_QUANTITY_CORRECTION`, `correction_status = APPLIED`, `requires_admin_approval = 0`, `applied_at_utc = now`, `before_received_quantity`, `after_received_quantity`), update `acquisition_line.cumulative_received_quantity`, leave `acquisition_delivery` rows and `expected_quantity` untouched, append `ACQUISITION_QUANTITY_CORRECTION_APPLIED`, and commit atomically.
 
 #### C. `DATE_CORRECTION` (Asset Manager Audited Immediate Application — `OD-M03-07`)
 - **Authorization:** `Permission.ASSET_CATALOGUE_MANAGE` verified for **all** line categories belonging to the acquisition.
-- **Lock Order & Validation:** Lock `acquisition` (`FOR UPDATE`) -> acquisition lines ordered by `acquisition_line_id ASC` (for category scope consistency check). Require valid `newAcquisitionDate` (`1970-01-01 <= date <= institutionalToday`), distinct from `effectiveAcquisitionDate`, and mandatory non-blank `reason`.
+- **Lock Order & Validation:** Pre-read line `assetTypeId` values, then lock distinct `asset_type` rows (`asset_type_id ASC`, `FOR UPDATE`) -> `acquisition` (`FOR UPDATE`) -> all `acquisition_line` rows (`acquisition_line_id ASC`, `FOR UPDATE`), verifying category consistency (`409` on concurrent category shift). Require valid `newAcquisitionDate` (`1970-01-01 <= date <= institutionalToday`), distinct from `effectiveAcquisitionDate`, and mandatory non-blank `reason`.
 - **Atomic Persistence & Audit:** Insert `acquisition_correction_note` (`correction_type = DATE_CORRECTION`, `correction_status = APPLIED`, `requires_admin_approval = 0`, `applied_at_utc = now`, `before_acquisition_date`, `after_acquisition_date`), update `acquisition.effective_acquisition_date` (preserving `original_acquisition_date` and existing `acquisition_delivery.delivery_date` values untouched), append `ACQUISITION_DATE_CORRECTION_APPLIED`, and commit atomically.
 
 ---
@@ -187,17 +187,22 @@ To eliminate lock-order-inversion deadlocks across all M03 (and M04-integrated) 
 
 ### 4.2 Per-Operation Lock Acquisition Table
 
+Operations acquire **only the rows they require, in top-down canonical order**, skipping hierarchy levels that are not needed for their authorization or validation invariants (for example, Admin-only cost correction approval/rejection omits `asset_category` and `asset_type`, whereas category-scoped Asset Manager operations lock `asset_type` ahead of `acquisition` to stabilize `category_id`).
+
 | Operation | Rows Locked (`SELECT ... FOR UPDATE`) in Exact Order | Multi-Row Sub-Ordering Rule |
 |---|---|---|
 | Update / Archive Category | 1. `asset_category` | Single category row (`asset_type` existence check runs inside tx) |
 | Create `AssetType` | 1. `asset_category` | Parent category row |
 | Update / Archive `AssetType` | 1. `asset_category` (if moving category: lock `MIN(old,new)` then `MAX(old,new)`), 2. `asset_type` | `category_id ASC` when moving categories |
 | Create Acquisition | 1. `asset_type` rows, 2. `acquisition_code_sequence` (only if code auto-generated) | Distinct `assetTypeId` values sorted `asset_type_id ASC` before acquiring any lock |
-| Record Partial Delivery | 1. `acquisition` (shared parent consistency), 2. `acquisition_line` | Single target line |
-| Apply Date Correction | 1. `acquisition`, 2. `acquisition_line` (all lines of acquisition) | `acquisition_line_id ASC` |
-| Submit Cost Correction | 1. `asset_type`, 2. `acquisition`, 3. `acquisition_line`, 4. existing pending `acquisition_correction_note` (check) | Single target line |
-| Apply Qty Correction | 1. `acquisition`, 2. `acquisition_line` | Single target line |
-| Approve / Reject / Cancel Cost Correction | 1. `acquisition`, 2. `acquisition_line`, 3. `acquisition_correction_note` | Target `noteId` mapped cleanly to parent `acquisitionId` / `lineId` via pre-read, then locked top-down and re-verified |
+| Update Acquisition Header Notes (`PATCH`) | 1. `asset_type` rows, 2. `acquisition`, 3. `acquisition_line` rows | Distinct `asset_type_id ASC`, then `acquisition`, then `acquisition_line_id ASC` |
+| Update Acquisition Line Notes (`PATCH`) | 1. `asset_type`, 2. `acquisition`, 3. `acquisition_line` | Single target line (`asset_type` locked first for category stability) |
+| Record Partial Delivery | 1. `asset_type`, 2. `acquisition`, 3. `acquisition_line` | Single target line (`asset_type` locked first for category stability) |
+| Apply Date Correction | 1. `asset_type` rows, 2. `acquisition`, 3. `acquisition_line` rows | Distinct `asset_type_id ASC`, then `acquisition`, then `acquisition_line_id ASC` |
+| Apply Received Quantity Correction | 1. `asset_type`, 2. `acquisition`, 3. `acquisition_line` | Single target line (`asset_type` locked first for category stability) |
+| Submit Cost Correction | 1. `asset_type`, 2. `acquisition`, 3. `acquisition_line`, 4. pending `acquisition_correction_note` check | Single target line (`asset_type` locked first for category stability) |
+| Approve / Reject Cost Correction | 1. `acquisition`, 2. `acquisition_line`, 3. `acquisition_correction_note` | Target `noteId` mapped to parent `acquisitionId` / `lineId` via pre-read, then locked top-down and re-verified |
+| Cancel Cost Correction | 1. `asset_type`, 2. `acquisition`, 3. `acquisition_line`, 4. `acquisition_correction_note` | Target `noteId` mapped to `assetTypeId` / `acquisitionId` / `lineId` via pre-read, then locked top-down and re-verified |
 | M04 Inventory Registration (`AcquisitionRegistrationGateway`) | 1. `asset_type`, 2. `acquisition`, 3. `acquisition_line`, 4. `[M04 inserts/locks]` | Multi-line M04 registration locks distinct `asset_type_id ASC`, then `acquisition_id ASC`, then `acquisition_line_id ASC` |
 
 ### 4.3 Isolation, Indexes & Lock-Failure Behavior

@@ -183,14 +183,120 @@ public class CorrectionNoteRepository {
     }
 
     public Optional<CorrectionNoteRecord> lockByIdForUpdate(Connection connection, long noteId) {
-        String sql = SELECT_JOINED + " WHERE cn.correction_note_id = ? FOR UPDATE";
+        String sql = """
+                SELECT correction_note_id,
+                       note_code,
+                       acquisition_id,
+                       acquisition_line_id,
+                       correction_type,
+                       correction_status,
+                       requires_admin_approval,
+                       before_unit_cost,
+                       after_unit_cost,
+                       before_currency,
+                       after_currency,
+                       before_received_quantity,
+                       after_received_quantity,
+                       before_acquisition_date,
+                       after_acquisition_date,
+                       reason,
+                       submitted_by_user_id,
+                       submitted_by_person_id,
+                       submitted_at_utc,
+                       reviewed_by_user_id,
+                       reviewed_by_person_id,
+                       reviewed_at_utc,
+                       review_notes,
+                       applied_at_utc
+                FROM acquisition_correction_note
+                WHERE correction_note_id = ?
+                FOR UPDATE
+                """;
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
             stmt.setLong(1, noteId);
             try (ResultSet rs = stmt.executeQuery()) {
-                return rs.next() ? Optional.of(mapRow(rs)) : Optional.empty();
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                long acquisitionId = rs.getLong("acquisition_id");
+                Number lineIdNum = (Number) rs.getObject("acquisition_line_id");
+                Long lineId = lineIdNum != null ? lineIdNum.longValue() : null;
+                long submittedByUserId = rs.getLong("submitted_by_user_id");
+                Number reviewerIdNum = (Number) rs.getObject("reviewed_by_user_id");
+                Long reviewedByUserId = reviewerIdNum != null ? reviewerIdNum.longValue() : null;
+
+                String acquisitionCode = loadAcquisitionCode(connection, acquisitionId);
+                Integer lineNumber = lineId != null ? loadLineNumber(connection, lineId) : null;
+                String submittedByDisplayName = loadUserDisplayName(connection, submittedByUserId);
+                String reviewedByDisplayName = reviewedByUserId != null
+                        ? loadUserDisplayName(connection, reviewedByUserId)
+                        : null;
+
+                Number beforeQty = (Number) rs.getObject("before_received_quantity");
+                Number afterQty = (Number) rs.getObject("after_received_quantity");
+                return Optional.of(new CorrectionNoteRecord(
+                        rs.getLong("correction_note_id"),
+                        rs.getString("note_code"),
+                        acquisitionId,
+                        acquisitionCode,
+                        lineId,
+                        lineNumber,
+                        CorrectionType.valueOf(rs.getString("correction_type")),
+                        CorrectionStatus.valueOf(rs.getString("correction_status")),
+                        rs.getInt("requires_admin_approval") == 1,
+                        rs.getBigDecimal("before_unit_cost"),
+                        rs.getBigDecimal("after_unit_cost"),
+                        rs.getString("before_currency"),
+                        rs.getString("after_currency"),
+                        beforeQty != null ? beforeQty.intValue() : null,
+                        afterQty != null ? afterQty.intValue() : null,
+                        getLocalDate(rs, "before_acquisition_date"),
+                        getLocalDate(rs, "after_acquisition_date"),
+                        rs.getString("reason"),
+                        submittedByUserId,
+                        submittedByDisplayName,
+                        rs.getString("submitted_by_person_id"),
+                        JdbcSupport.getUtcInstant(rs, "submitted_at_utc"),
+                        reviewedByUserId,
+                        reviewedByDisplayName,
+                        rs.getString("reviewed_by_person_id"),
+                        JdbcSupport.getUtcInstant(rs, "reviewed_at_utc"),
+                        rs.getString("review_notes"),
+                        JdbcSupport.getUtcInstant(rs, "applied_at_utc")
+                ));
             }
         } catch (SQLException ex) {
             throw new DatabaseException("Failed to lock correction note row.", ex);
+        }
+    }
+
+    private String loadAcquisitionCode(Connection connection, long acquisitionId) throws SQLException {
+        try (PreparedStatement stmt = connection.prepareStatement(
+                "SELECT acquisition_code FROM acquisition WHERE acquisition_id = ?")) {
+            stmt.setLong(1, acquisitionId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                return rs.next() ? rs.getString("acquisition_code") : "";
+            }
+        }
+    }
+
+    private Integer loadLineNumber(Connection connection, long lineId) throws SQLException {
+        try (PreparedStatement stmt = connection.prepareStatement(
+                "SELECT line_number FROM acquisition_line WHERE acquisition_line_id = ?")) {
+            stmt.setLong(1, lineId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                return rs.next() ? rs.getInt("line_number") : null;
+            }
+        }
+    }
+
+    private String loadUserDisplayName(Connection connection, long userId) throws SQLException {
+        try (PreparedStatement stmt = connection.prepareStatement(
+                "SELECT display_name FROM user_account WHERE user_id = ?")) {
+            stmt.setLong(1, userId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                return rs.next() ? rs.getString("display_name") : "";
+            }
         }
     }
 
