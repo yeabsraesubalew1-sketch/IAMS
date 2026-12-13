@@ -24,13 +24,17 @@ import et.edu.dbu.iams.contracts.UserListResponse;
 import et.edu.dbu.iams.contracts.UserSummaryDto;
 import et.edu.dbu.iams.server.audit.AuditWriteException;
 import et.edu.dbu.iams.server.audit.JdbcAuditWriter;
+import et.edu.dbu.iams.server.auth.AuthenticatedPrincipal;
 import et.edu.dbu.iams.server.auth.BootstrapService;
 import et.edu.dbu.iams.server.auth.SessionCookieWriter;
 import et.edu.dbu.iams.server.authorization.AuthenticationFilter;
+import et.edu.dbu.iams.server.authorization.AuthorizationService;
+import et.edu.dbu.iams.server.authorization.InventoryCollectionScope;
 import et.edu.dbu.iams.server.bootstrap.AppBootstrapListener;
 import et.edu.dbu.iams.server.bootstrap.ServerServices;
 import et.edu.dbu.iams.server.config.ServerConfig;
 import et.edu.dbu.iams.server.db.DatabaseManager;
+import et.edu.dbu.iams.server.error.ApiException;
 import et.edu.dbu.iams.server.filter.RequestCorrelationFilter;
 import et.edu.dbu.iams.server.filter.TransportSecurityFilter;
 import et.edu.dbu.iams.server.integration.ActiveCustodyQuery;
@@ -981,6 +985,111 @@ class M01SecurityAndGovernanceIT {
         }
     }
 
+    @Test
+    @Order(9)
+    void inventoryCollectionScopeEnforcesCentralPoolAndDepartmentBoundariesInSql() throws Exception {
+        var wideMgr = new AuthenticatedPrincipal(
+                901L, 901L, "DBU-W9", "DBU-W9", "widem9", "Wide Manager", 1L,
+                Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(AffiliationCode.EMPLOYEE),
+                Set.of(), InventoryScopeDto.institutionWide(), Set.of(), 30);
+        var deptOnlyMgr = new AuthenticatedPrincipal(
+                902L, 902L, "DBU-D9", "DBU-D9", "deptm9", "Dept Manager", 1L,
+                Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(AffiliationCode.EMPLOYEE),
+                Set.of(), new InventoryScopeDto(InventoryScopeMode.RESTRICTED, Set.of(10L), Set.of()), Set.of(), 30);
+        var catDeptMgr = new AuthenticatedPrincipal(
+                903L, 903L, "DBU-CD9", "DBU-CD9", "cdm9", "Cat Dept Manager", 1L,
+                Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(AffiliationCode.EMPLOYEE),
+                Set.of(), new InventoryScopeDto(InventoryScopeMode.RESTRICTED, Set.of(10L), Set.of(5L)), Set.of(), 30);
+        var deptSup = new AuthenticatedPrincipal(
+                904L, 904L, "DBU-S9", "DBU-S9", "sup9", "Dept Sup", 1L,
+                Set.of(OperationalRoleCode.DEPARTMENT_SUPERVISOR), Set.of(AffiliationCode.EMPLOYEE),
+                Set.of(10L), null, Set.of(), 30);
+        var custodian = new AuthenticatedPrincipal(
+                905L, 905L, "DBU-C9", "DBU-C9", "cust9", "Custodian", 1L,
+                Set.of(OperationalRoleCode.ASSET_CUSTODIAN), Set.of(AffiliationCode.EMPLOYEE),
+                Set.of(10L), null, Set.of(), 30);
+
+        AuthorizationService authz = services.authorizationService();
+        // Intake check: catDeptMgr & wideMgr can intake category 5 into Central Pool; deptOnlyMgr cannot
+        authz.authorizeCentralPoolIntake(wideMgr, 5L, "ACQUISITION_LINE", "100", "req-it-m04-1");
+        authz.authorizeCentralPoolIntake(catDeptMgr, 5L, "ACQUISITION_LINE", "100", "req-it-m04-2");
+        assertThrows(ApiException.class, () ->
+                authz.authorizeCentralPoolIntake(deptOnlyMgr, 5L, "ACQUISITION_LINE", "100", "req-it-m04-3"));
+        assertThrows(ApiException.class, () ->
+                authz.authorizeCentralPoolIntake(catDeptMgr, 6L, "ACQUISITION_LINE", "100", "req-it-m04-4"));
+
+        // Department-restricted Central Pool query filter must reject centralPoolOnly=true for deptOnlyMgr / deptSup
+        assertThrows(ApiException.class, () ->
+                authz.authorizeInventoryCollectionQuery(deptOnlyMgr, null, null, true, "INDIVIDUAL_ASSET", "req-it-m04-5"));
+        assertThrows(ApiException.class, () ->
+                authz.authorizeInventoryCollectionQuery(deptSup, null, null, true, "INDIVIDUAL_ASSET", "req-it-m04-6"));
+
+        try (Connection conn = DriverManager.getConnection(dbUrl, migrationUser, migrationPassword);
+             Statement stmt = conn.createStatement()) {
+            stmt.execute("DROP TABLE IF EXISTS it_scope_fixture");
+            stmt.execute("""
+                    CREATE TABLE it_scope_fixture (
+                        row_id BIGINT NOT NULL PRIMARY KEY,
+                        dept_id BIGINT NULL,
+                        cat_id BIGINT NOT NULL,
+                        custodian_id BIGINT NULL
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+            stmt.execute("""
+                    INSERT INTO it_scope_fixture (row_id, dept_id, cat_id, custodian_id) VALUES
+                    (1, NULL, 5, NULL),
+                    (2, NULL, 6, NULL),
+                    (3, 10, 5, 905),
+                    (4, 10, 6, NULL),
+                    (5, 20, 5, NULL),
+                    (6, 20, 6, 999)
+                    """);
+
+            assertEquals(List.of(1L, 2L, 3L, 4L, 5L, 6L),
+                    queryFixtureRowIds(conn, authz.authorizeInventoryCollectionQuery(
+                            wideMgr, null, null, false, "INDIVIDUAL_ASSET", "req-it-sql-1")));
+            // deptOnlyMgr sees ONLY dept 10 rows (3, 4) -> zero Central Pool rows (1, 2)!
+            assertEquals(List.of(3L, 4L),
+                    queryFixtureRowIds(conn, authz.authorizeInventoryCollectionQuery(
+                            deptOnlyMgr, null, null, false, "INDIVIDUAL_ASSET", "req-it-sql-2")));
+            // catDeptMgr sees dept 10 (3, 4) or cat 5 (1, 5), NEVER unrestricted Central Pool row 2 (dept NULL, cat 6)!
+            assertEquals(List.of(1L, 3L, 4L, 5L),
+                    queryFixtureRowIds(conn, authz.authorizeInventoryCollectionQuery(
+                            catDeptMgr, null, null, false, "INDIVIDUAL_ASSET", "req-it-sql-3")));
+            // deptSup sees ONLY dept 10 (3, 4)
+            assertEquals(List.of(3L, 4L),
+                    queryFixtureRowIds(conn, authz.authorizeInventoryCollectionQuery(
+                            deptSup, null, null, false, "INDIVIDUAL_ASSET", "req-it-sql-4")));
+            // custodian sees ONLY row 3
+            assertEquals(List.of(3L),
+                    queryFixtureRowIds(conn, authz.authorizeInventoryCollectionQuery(
+                            custodian, null, null, false, "INDIVIDUAL_ASSET", "req-it-sql-5")));
+        } finally {
+            try (Connection conn = DriverManager.getConnection(dbUrl, migrationUser, migrationPassword);
+                 Statement stmt = conn.createStatement()) {
+                stmt.execute("DROP TABLE IF EXISTS it_scope_fixture");
+            }
+        }
+    }
+
+    private static List<Long> queryFixtureRowIds(Connection conn, InventoryCollectionScope scope) throws SQLException {
+        List<Object> params = new ArrayList<>();
+        String predicate = scope.appendSqlPredicate("dept_id", "cat_id", "custodian_id", params);
+        String sql = "SELECT row_id FROM it_scope_fixture WHERE " + predicate + " ORDER BY row_id ASC";
+        List<Long> ids = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (int i = 0; i < params.size(); i++) {
+                ps.setObject(i + 1, params.get(i));
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    ids.add(rs.getLong(1));
+                }
+            }
+        }
+        return ids;
+    }
+
     private static void assertPersistedIdentity(
             long userId,
             String expectedUsername,
@@ -1087,6 +1196,7 @@ class M01SecurityAndGovernanceIT {
     }
 
     private static void dropAllTestTables(Statement stmt) throws SQLException {
+        stmt.execute("DROP TABLE IF EXISTS it_scope_fixture");
         stmt.execute("DROP TABLE IF EXISTS asset_manager_scope_category");
         stmt.execute("DROP TABLE IF EXISTS acquisition_correction_note");
         stmt.execute("DROP TABLE IF EXISTS acquisition_delivery");
@@ -1106,9 +1216,9 @@ class M01SecurityAndGovernanceIT {
         stmt.execute("DROP TABLE IF EXISTS operational_role");
         stmt.execute("DROP TABLE IF EXISTS user_affiliation");
         stmt.execute("DROP TABLE IF EXISTS user_credential");
-        stmt.execute("DROP TABLE IF EXISTS user_account");
         stmt.execute("DROP TABLE IF EXISTS location_hierarchy_lock");
         stmt.execute("DROP TABLE IF EXISTS location");
+        stmt.execute("DROP TABLE IF EXISTS user_account");
         stmt.execute("DROP TABLE IF EXISTS department");
         stmt.execute("DROP TABLE IF EXISTS it_tx_probe");
         stmt.execute("DROP TABLE IF EXISTS audit_log");

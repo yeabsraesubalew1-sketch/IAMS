@@ -45,6 +45,7 @@ import et.edu.dbu.iams.server.db.MigrationRunner;
 import et.edu.dbu.iams.server.error.ApiException;
 import et.edu.dbu.iams.server.filter.RequestCorrelationFilter;
 import et.edu.dbu.iams.server.integration.AcquisitionLineProvenance;
+import et.edu.dbu.iams.server.integration.AcquisitionRegistrationConsumptionResult;
 import et.edu.dbu.iams.server.integration.DefaultAssetTypeInventoryReferenceQuery;
 import et.edu.dbu.iams.server.integration.FailClosedActiveCustodyQuery;
 import et.edu.dbu.iams.server.integration.FailClosedEscalationQueueGateway;
@@ -162,8 +163,8 @@ class M03CatalogueAndAcquisitionsIT {
         }
 
         MigrateResult migrateResult = MigrationRunner.migrate(dbUrl, migrationUser, migrationPassword);
-        assertEquals(5, migrateResult.migrationsExecuted,
-                "Expected V1 -> V2 -> V3 -> V4 -> V5 migrations to execute");
+        assertEquals(6, migrateResult.migrationsExecuted,
+                "Expected V1 -> V2 -> V3 -> V4 -> V5 -> V6 migrations to execute");
 
         runtimeConfig = ServerConfig.fromSources(
                 Map.of(
@@ -235,12 +236,12 @@ class M03CatalogueAndAcquisitionsIT {
                 assertEquals(8, count);
             }
 
-            // V6 remains absent (reserved for M02)
+            // V6 (M02 location custodian integration) is now applied prior to future V7
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '6'");
                  ResultSet rs = ps.executeQuery()) {
                 assertTrue(rs.next());
-                assertEquals(0, rs.getInt(1));
+                assertEquals(1, rs.getInt(1));
             }
 
             // DELETE by iams_runtime must fail on all M03 tables
@@ -534,7 +535,7 @@ class M03CatalogueAndAcquisitionsIT {
                 wideMgrCookie);
         assertEquals(200, flipBack.status());
 
-        // Simulated M04 failure (e.g. duplicate tag) rolls back cumulative_registered_quantity, inventory_mode_locked, and audit_log!
+        // Simulated M04 failure (e.g. duplicate tag) between Phase 1 and Phase 2 rolls back cumulative_registered_quantity and inventory_mode_locked!
         int regAuditsBefore = countAudits("ACQUISITION_REGISTRATION_CONSUMED");
         int lockAuditsBefore = countAudits("ASSET_TYPE_MODE_LOCKED");
         assertThrows(RuntimeException.class, () -> services.transactionManager().executeVoid(conn -> {
@@ -547,11 +548,9 @@ class M03CatalogueAndAcquisitionsIT {
         var stillUnlocked = dispatch("GET", "/api/v1/catalogue/types/" + prnTypeId, null, wideMgrCookie);
         assertFalse(JsonCodec.mapper().readValue(stillUnlocked.body(), AssetTypeDto.class).inventoryModeLocked());
 
-        // Consume 19 units legitimately -> locks inventory_mode_locked = 1 permanently
-        AcquisitionLineProvenance prov = services.transactionManager().executeInTransaction(conn ->
-                services.acquisitionRegistrationGateway().lockAndConsumeRegistrableQuantity(
-                        conn, lineId, InventoryMode.INDIVIDUALLY_TRACKED, 19,
-                        wideMgrPrincipal, UUID.randomUUID().toString()));
+        // Consume 19 units legitimately via split-phase contract -> locks inventory_mode_locked = 1 permanently
+        AcquisitionLineProvenance prov = executeSplitPhaseRegistration(
+                lineId, InventoryMode.INDIVIDUALLY_TRACKED, 19);
         assertEquals(1, prov.remainingRegistrableQuantity());
         var nowLocked = dispatch("GET", "/api/v1/catalogue/types/" + prnTypeId, null, wideMgrCookie);
         assertTrue(JsonCodec.mapper().readValue(nowLocked.body(), AssetTypeDto.class).inventoryModeLocked());
@@ -574,10 +573,7 @@ class M03CatalogueAndAcquisitionsIT {
                 r.countDown();
                 g.await(5, TimeUnit.SECONDS);
                 try {
-                    services.transactionManager().executeInTransaction(conn ->
-                            services.acquisitionRegistrationGateway().lockAndConsumeRegistrableQuantity(
-                                    conn, lineId, InventoryMode.INDIVIDUALLY_TRACKED, delta,
-                                    wideMgrPrincipal, UUID.randomUUID().toString()));
+                    executeSplitPhaseRegistration(lineId, InventoryMode.INDIVIDUALLY_TRACKED, delta);
                     successes.incrementAndGet();
                 } catch (ApiException ex) {
                     assertEquals(409, ex.getHttpStatus());
@@ -629,10 +625,7 @@ class M03CatalogueAndAcquisitionsIT {
             r1.countDown();
             g1.await(5, TimeUnit.SECONDS);
             try {
-                services.transactionManager().executeInTransaction(conn ->
-                        services.acquisitionRegistrationGateway().lockAndConsumeRegistrableQuantity(
-                                conn, raceLineId, InventoryMode.INDIVIDUALLY_TRACKED, 1,
-                                wideMgrPrincipal, UUID.randomUUID().toString()));
+                executeSplitPhaseRegistration(raceLineId, InventoryMode.INDIVIDUALLY_TRACKED, 1);
                 return 200;
             } catch (ApiException ex) {
                 return ex.getHttpStatus();
@@ -683,10 +676,7 @@ class M03CatalogueAndAcquisitionsIT {
         Future<Integer> gwFut = pool.submit(() -> {
             r2.countDown();
             g2.await(5, TimeUnit.SECONDS);
-            services.transactionManager().executeInTransaction(conn ->
-                    services.acquisitionRegistrationGateway().lockAndConsumeRegistrableQuantity(
-                            conn, concLineId, InventoryMode.INDIVIDUALLY_TRACKED, 2,
-                            wideMgrPrincipal, UUID.randomUUID().toString()));
+            executeSplitPhaseRegistration(concLineId, InventoryMode.INDIVIDUALLY_TRACKED, 2);
             return 200;
         });
         assertTrue(r2.await(5, TimeUnit.SECONDS));
@@ -711,11 +701,8 @@ class M03CatalogueAndAcquisitionsIT {
         long acqId = acq.acquisitionId();
         long lineId = acq.lines().get(0).acquisitionLineId();
 
-        // Register 3 units via gateway
-        services.transactionManager().executeInTransaction(conn ->
-                services.acquisitionRegistrationGateway().lockAndConsumeRegistrableQuantity(
-                        conn, lineId, InventoryMode.INDIVIDUALLY_TRACKED, 3,
-                        wideMgrPrincipal, UUID.randomUUID().toString()));
+        // Register 3 units via split-phase gateway
+        executeSplitPhaseRegistration(lineId, InventoryMode.INDIVIDUALLY_TRACKED, 3);
 
         // Direct PATCH on protected fields returns 409 CONFLICT
         for (String badHeaderPatch : List.of(
@@ -865,10 +852,7 @@ class M03CatalogueAndAcquisitionsIT {
         Future<Integer> gwFut = pool.submit(() -> {
             r1.countDown();
             g1.await(5, TimeUnit.SECONDS);
-            services.transactionManager().executeInTransaction(conn ->
-                    services.acquisitionRegistrationGateway().lockAndConsumeRegistrableQuantity(
-                            conn, lineId, InventoryMode.INDIVIDUALLY_TRACKED, 4,
-                            wideMgrPrincipal, UUID.randomUUID().toString()));
+            executeSplitPhaseRegistration(lineId, InventoryMode.INDIVIDUALLY_TRACKED, 4);
             return 200;
         });
         Future<Integer> delivFut = pool.submit(() -> {
@@ -1049,10 +1033,7 @@ class M03CatalogueAndAcquisitionsIT {
                 }
 
                 Future<Integer> gwFut = pool.submit(() -> {
-                    services.transactionManager().executeInTransaction(conn ->
-                            services.acquisitionRegistrationGateway().lockAndConsumeRegistrableQuantity(
-                                    conn, lineId, InventoryMode.INDIVIDUALLY_TRACKED, 4,
-                                    wideMgrPrincipal, UUID.randomUUID().toString()));
+                    executeSplitPhaseRegistration(lineId, InventoryMode.INDIVIDUALLY_TRACKED, 4);
                     return 200;
                 });
 
@@ -1196,6 +1177,172 @@ class M03CatalogueAndAcquisitionsIT {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    @Order(10)
+    void splitPhaseRegistrationGatewayEnforcesDelayedAuditOwnershipContextAndAtomicRollback() throws Exception {
+        var typeRes = dispatch("POST", "/api/v1/catalogue/types",
+                JsonCodec.toJson(new CreateAssetTypeRequest(
+                        compCatId, "SPLIT-10", "Split Phase Asset", "Dell", "OptiPlex",
+                        null, InventoryMode.INDIVIDUALLY_TRACKED, false, false)),
+                wideMgrCookie);
+        assertEquals(201, typeRes.status());
+        long typeId = JsonCodec.mapper().readValue(typeRes.body(), AssetTypeDto.class).assetTypeId();
+
+        var acqRes = dispatch("POST", "/api/v1/acquisitions", JsonCodec.toJson(new CreateAcquisitionRequest(
+                "ACQ-SPLIT-10", AcquisitionType.PURCHASE, LocalDate.of(2026, 12, 5), "Dell Dist", null,
+                List.of(new CreateAcquisitionLineRequest(
+                        typeId, new BigDecimal("22000.00"), "ETB", 5, 5,
+                        LocalDate.of(2026, 12, 4), "GRN-SP10", null, null, null))
+        )), wideMgrCookie);
+        assertEquals(201, acqRes.status());
+        long lineId = JsonCodec.mapper().readValue(acqRes.body(), AcquisitionDetailDto.class)
+                .lines().get(0).acquisitionLineId();
+
+        String reqId1 = "req-split-ok-" + UUID.randomUUID();
+        int auditsBefore = countAudits("ACQUISITION_REGISTRATION_CONSUMED");
+        int lockAuditsBefore = countAudits("ASSET_TYPE_MODE_LOCKED");
+
+        // 1. Verify Phase 1 returns immutable descriptors WITHOUT writing audit_log until Phase 2 runs
+        AcquisitionRegistrationConsumptionResult completed = services.transactionManager().executeInTransaction(conn -> {
+            AcquisitionRegistrationConsumptionResult consumed =
+                    services.acquisitionRegistrationGateway().lockAndConsumeRegistrableQuantity(
+                            conn, lineId, InventoryMode.INDIVIDUALLY_TRACKED, 2, wideMgrPrincipal, reqId1);
+            assertEquals(typeId, consumed.provenance().assetTypeId());
+            assertEquals(InventoryMode.INDIVIDUALLY_TRACKED, consumed.provenance().inventoryMode());
+            assertEquals(2, consumed.consumedQuantity());
+            assertEquals(2, consumed.pendingAudits().size());
+            assertFalse(consumed.areAuditsAppended());
+            assertThrows(UnsupportedOperationException.class, () -> consumed.pendingAudits().clear());
+
+            // Same-connection check proves M03 has NOT inserted audit_log rows yet
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT COUNT(*) FROM audit_log WHERE request_id = ?")) {
+                ps.setString(1, reqId1);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertEquals(0, rs.getInt(1), "Phase 1 must not write audit_log before appendRegistrationAudits");
+                }
+            }
+
+            // Phase 2 executes on exact same connection & context
+            services.acquisitionRegistrationGateway().appendRegistrationAudits(
+                    conn, consumed, wideMgrPrincipal, reqId1);
+            assertTrue(consumed.areAuditsAppended());
+
+            // Replay on same result is rejected (exactly-once guarantee)
+            assertThrows(IllegalStateException.class, () ->
+                    services.acquisitionRegistrationGateway().appendRegistrationAudits(
+                            conn, consumed, wideMgrPrincipal, reqId1));
+            return consumed;
+        });
+
+        assertEquals(auditsBefore + 1, countAudits("ACQUISITION_REGISTRATION_CONSUMED"));
+        assertEquals(lockAuditsBefore + 1, countAudits("ASSET_TYPE_MODE_LOCKED"));
+
+        // Verify actor & requestId persisted accurately in audit_log
+        try (Connection conn = runtimeDbManager.getConnection();
+             PreparedStatement ps = conn.prepareStatement(
+                     "SELECT acting_user_id, institutional_person_id, action_type FROM audit_log WHERE request_id = ?")) {
+            ps.setString(1, reqId1);
+            try (ResultSet rs = ps.executeQuery()) {
+                int rows = 0;
+                while (rs.next()) {
+                    assertEquals(wideMgrPrincipal.userId(), rs.getLong("acting_user_id"));
+                    assertEquals(wideMgrPrincipal.institutionalPersonId(), rs.getString("institutional_person_id"));
+                    rows++;
+                }
+                assertEquals(2, rows);
+            }
+        }
+
+        // 2. Context mismatch guards (wrong actor, wrong requestId, or different Connection)
+        String reqId2 = "req-split-mismatch-" + UUID.randomUUID();
+        assertThrows(RuntimeException.class, () -> services.transactionManager().executeVoid(conn -> {
+            AcquisitionRegistrationConsumptionResult c2 =
+                    services.acquisitionRegistrationGateway().lockAndConsumeRegistrableQuantity(
+                            conn, lineId, InventoryMode.INDIVIDUALLY_TRACKED, 1, wideMgrPrincipal, reqId2);
+            assertThrows(IllegalStateException.class, () ->
+                    services.acquisitionRegistrationGateway().appendRegistrationAudits(
+                            conn, c2, admin1Principal, reqId2));
+            assertThrows(IllegalStateException.class, () ->
+                    services.acquisitionRegistrationGateway().appendRegistrationAudits(
+                            conn, c2, wideMgrPrincipal, "wrong-request-id"));
+            try (Connection otherConn = runtimeDbManager.getConnection()) {
+                assertThrows(IllegalStateException.class, () ->
+                        services.acquisitionRegistrationGateway().appendRegistrationAudits(
+                                otherConn, c2, wideMgrPrincipal, reqId2));
+            }
+            throw new IllegalStateException("Force rollback of c2");
+        }));
+
+        // 3. Audit append failure rolls back both line consumption and asset_type mode lock on an unlocked type
+        var unlockedRes = dispatch("POST", "/api/v1/catalogue/types",
+                JsonCodec.toJson(new CreateAssetTypeRequest(
+                        compCatId, "SPLIT-FAIL", "Split Fail Type", null, null, null,
+                        InventoryMode.QUANTITY_TRACKED, false, false)),
+                wideMgrCookie);
+        long failTypeId = JsonCodec.mapper().readValue(unlockedRes.body(), AssetTypeDto.class).assetTypeId();
+        var failAcqRes = dispatch("POST", "/api/v1/acquisitions", JsonCodec.toJson(new CreateAcquisitionRequest(
+                "ACQ-SPLIT-FAIL", AcquisitionType.PURCHASE, LocalDate.of(2026, 12, 5), "Vendor", null,
+                List.of(new CreateAcquisitionLineRequest(
+                        failTypeId, new BigDecimal("100.00"), "ETB", 5, 5,
+                        LocalDate.of(2026, 12, 4), "GRN-SF", null, null, null))
+        )), wideMgrCookie);
+        long failLineId = JsonCodec.mapper().readValue(failAcqRes.body(), AcquisitionDetailDto.class)
+                .lines().get(0).acquisitionLineId();
+
+        var failingGateway = new et.edu.dbu.iams.server.acquisition.JdbcAcquisitionRegistrationGateway(
+                new et.edu.dbu.iams.server.catalogue.AssetTypeRepository(),
+                new et.edu.dbu.iams.server.acquisition.AcquisitionRepository(),
+                (conn, event) -> {
+                    throw new et.edu.dbu.iams.server.audit.AuditWriteException("Simulated Phase-2 audit failure", null);
+                },
+                testClock
+        );
+
+        String reqIdFail = "req-split-fail-" + UUID.randomUUID();
+        assertThrows(et.edu.dbu.iams.server.db.DatabaseException.class, () ->
+                services.transactionManager().executeVoid(conn -> {
+                    AcquisitionRegistrationConsumptionResult consumed = failingGateway.lockAndConsumeRegistrableQuantity(
+                            conn, failLineId, InventoryMode.QUANTITY_TRACKED, 2, wideMgrPrincipal, reqIdFail);
+                    failingGateway.appendRegistrationAudits(conn, consumed, wideMgrPrincipal, reqIdFail);
+                }));
+
+        // Verify zero registered quantity, zero audit rows, and asset_type remains unlocked
+        assertFalse(JsonCodec.mapper().readValue(
+                dispatch("GET", "/api/v1/catalogue/types/" + failTypeId, null, wideMgrCookie).body(),
+                AssetTypeDto.class).inventoryModeLocked());
+        AcquisitionDetailDto afterFailAcq = JsonCodec.mapper().readValue(
+                dispatch("GET", "/api/v1/acquisitions/" + JsonCodec.mapper().readValue(failAcqRes.body(), AcquisitionDetailDto.class).acquisitionId(),
+                        null, wideMgrCookie).body(),
+                AcquisitionDetailDto.class);
+        assertEquals(0, afterFailAcq.lines().get(0).cumulativeRegisteredQuantity());
+        try (Connection conn = runtimeDbManager.getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM audit_log WHERE request_id = ?")) {
+            ps.setString(1, reqIdFail);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(0, rs.getInt(1));
+            }
+        }
+    }
+
+    private static AcquisitionLineProvenance executeSplitPhaseRegistration(
+            long lineId,
+            InventoryMode expectedMode,
+            int delta
+    ) {
+        String reqId = UUID.randomUUID().toString();
+        return services.transactionManager().executeInTransaction(conn -> {
+            AcquisitionRegistrationConsumptionResult result =
+                    services.acquisitionRegistrationGateway().lockAndConsumeRegistrableQuantity(
+                            conn, lineId, expectedMode, delta, wideMgrPrincipal, reqId);
+            services.acquisitionRegistrationGateway().appendRegistrationAudits(
+                    conn, result, wideMgrPrincipal, reqId);
+            return result.provenance();
+        });
     }
 
     private static void awaitRowLockedNowait(String nowaitSql, long id) throws Exception {
@@ -1383,9 +1530,9 @@ class M03CatalogueAndAcquisitionsIT {
         stmt.execute("DROP TABLE IF EXISTS operational_role");
         stmt.execute("DROP TABLE IF EXISTS user_affiliation");
         stmt.execute("DROP TABLE IF EXISTS user_credential");
-        stmt.execute("DROP TABLE IF EXISTS user_account");
         stmt.execute("DROP TABLE IF EXISTS location_hierarchy_lock");
         stmt.execute("DROP TABLE IF EXISTS location");
+        stmt.execute("DROP TABLE IF EXISTS user_account");
         stmt.execute("DROP TABLE IF EXISTS department");
         stmt.execute("DROP TABLE IF EXISTS it_tx_probe");
         stmt.execute("DROP TABLE IF EXISTS audit_log");

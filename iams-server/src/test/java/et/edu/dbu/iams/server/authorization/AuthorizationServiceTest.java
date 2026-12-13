@@ -267,6 +267,86 @@ class AuthorizationServiceTest {
         ));
     }
 
+    @Test
+    void odM0413CentralPoolIntakeVsCollectionQueryScopePreventsUnrestrictedCentralPoolLeakage() {
+        List<AuditEvent> denials = new ArrayList<>();
+        AuthorizationService authService = newAuthorizationService(denials);
+
+        AuthenticatedPrincipal admin = principal(
+                201L, "DBU-ADM-201", Set.of(OperationalRoleCode.INSTITUTIONAL_ADMINISTRATOR), Set.of(), null);
+        AuthenticatedPrincipal wideMgr = principal(
+                202L, "DBU-WIDE-202", Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(), InventoryScopeDto.institutionWide());
+        AuthenticatedPrincipal catOnlyMgr = principal(
+                203L, "DBU-CAT-203", Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(),
+                new InventoryScopeDto(InventoryScopeMode.RESTRICTED, Set.of(), Set.of(5L)));
+        AuthenticatedPrincipal deptOnlyMgr = principal(
+                204L, "DBU-DEPT-204", Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(),
+                new InventoryScopeDto(InventoryScopeMode.RESTRICTED, Set.of(10L), Set.of()));
+        AuthenticatedPrincipal bothMgr = principal(
+                205L, "DBU-BOTH-205", Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(),
+                new InventoryScopeDto(InventoryScopeMode.RESTRICTED, Set.of(10L), Set.of(5L)));
+        AuthenticatedPrincipal deptSup = principal(
+                206L, "DBU-SUP-206", Set.of(OperationalRoleCode.DEPARTMENT_SUPERVISOR), Set.of(10L), null);
+        AuthenticatedPrincipal custodian = principal(
+                207L, "DBU-CUST-207", Set.of(OperationalRoleCode.ASSET_CUSTODIAN), Set.of(10L), null);
+
+        // 1. Central Pool intake requires ASSET_CATALOGUE_MANAGE + category authorization
+        authService.authorizeCentralPoolIntake(wideMgr, 5L, "ACQUISITION_LINE", "1", "req-1");
+        authService.authorizeCentralPoolIntake(catOnlyMgr, 5L, "ACQUISITION_LINE", "1", "req-2");
+        authService.authorizeCentralPoolIntake(bothMgr, 5L, "ACQUISITION_LINE", "1", "req-3");
+        // Category outside scope, dept-only mgr without category scope, admin (read-only on catalogue), and sup are denied
+        assertThrows(ApiException.class, () ->
+                authService.authorizeCentralPoolIntake(catOnlyMgr, 99L, "ACQUISITION_LINE", "1", "req-4"));
+        assertThrows(ApiException.class, () ->
+                authService.authorizeCentralPoolIntake(deptOnlyMgr, 5L, "ACQUISITION_LINE", "1", "req-5"));
+        assertThrows(ApiException.class, () ->
+                authService.authorizeCentralPoolIntake(admin, 5L, "ACQUISITION_LINE", "1", "req-6"));
+        assertThrows(ApiException.class, () ->
+                authService.authorizeCentralPoolIntake(deptSup, 5L, "ACQUISITION_LINE", "1", "req-7"));
+
+        // 2. Global / INSTITUTION_WIDE retain global visibility
+        InventoryCollectionScope adminScope = authService.authorizeInventoryCollectionQuery(
+                admin, null, null, true, "INDIVIDUAL_ASSET", "req-8");
+        assertTrue(adminScope.unrestrictedGlobal());
+        assertTrue(authService.authorizeInventoryCollectionQuery(
+                wideMgr, null, null, false, "INDIVIDUAL_ASSET", "req-9").unrestrictedGlobal());
+
+        // 3. Dept-only Asset Manager gets department SQL predicate only (zero Central Pool) and 403 on centralPoolOnly
+        InventoryCollectionScope deptOnlyRead = authService.authorizeInventoryCollectionQuery(
+                deptOnlyMgr, null, null, false, "INDIVIDUAL_ASSET", "req-10");
+        assertFalse(deptOnlyRead.unrestrictedGlobal());
+        List<Object> params = new ArrayList<>();
+        assertEquals("(a.responsible_department_id IN (?))",
+                deptOnlyRead.appendSqlPredicate("a.responsible_department_id", "t.category_id", "a.custodian_id", params));
+        assertEquals(List.of(10L), params);
+        assertThrows(ApiException.class, () -> authService.authorizeInventoryCollectionQuery(
+                deptOnlyMgr, null, null, true, "INDIVIDUAL_ASSET", "req-11"));
+        assertThrows(ApiException.class, () -> authService.authorizeInventoryCollectionQuery(
+                deptOnlyMgr, 20L, null, false, "INDIVIDUAL_ASSET", "req-12"));
+
+        // 4. Category-authorized Asset Manager cannot query outside allowed categories or gain unrestricted Central Pool
+        InventoryCollectionScope bothRead = authService.authorizeInventoryCollectionQuery(
+                bothMgr, null, null, false, "INDIVIDUAL_ASSET", "req-13");
+        List<Object> bothParams = new ArrayList<>();
+        assertEquals("(a.responsible_department_id IN (?) OR t.category_id IN (?))",
+                bothRead.appendSqlPredicate("a.responsible_department_id", "t.category_id", "a.custodian_id", bothParams));
+        assertEquals(List.of(10L, 5L), bothParams);
+        assertThrows(ApiException.class, () -> authService.authorizeInventoryCollectionQuery(
+                catOnlyMgr, null, 99L, true, "INDIVIDUAL_ASSET", "req-14"));
+
+        // 5. Department Supervisor is limited to own dept; Custodian is limited to assigned user
+        assertThrows(ApiException.class, () -> authService.authorizeInventoryCollectionQuery(
+                deptSup, null, null, true, "INDIVIDUAL_ASSET", "req-15"));
+        assertThrows(ApiException.class, () -> authService.authorizeInventoryCollectionQuery(
+                custodian, null, null, true, "INDIVIDUAL_ASSET", "req-16"));
+        InventoryCollectionScope custScope = authService.authorizeInventoryCollectionQuery(
+                custodian, null, null, false, "INDIVIDUAL_ASSET", "req-17");
+        List<Object> custParams = new ArrayList<>();
+        assertEquals("(a.custodian_id = ?)",
+                custScope.appendSqlPredicate("a.responsible_department_id", "t.category_id", "a.custodian_id", custParams));
+        assertEquals(List.of(207L), custParams);
+    }
+
     private static AuthorizationService newAuthorizationService(List<AuditEvent> recorded) {
         DataSource noopDs = (DataSource) Proxy.newProxyInstance(
                 AuthorizationServiceTest.class.getClassLoader(),

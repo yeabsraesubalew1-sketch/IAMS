@@ -1,5 +1,7 @@
 package et.edu.dbu.iams.server.organization;
 
+import et.edu.dbu.iams.contracts.ApiErrorCodes;
+import et.edu.dbu.iams.contracts.LocationCustodianDto;
 import et.edu.dbu.iams.contracts.LocationType;
 import et.edu.dbu.iams.contracts.OrganizationStatus;
 import et.edu.dbu.iams.server.db.DatabaseException;
@@ -218,6 +220,98 @@ public class LocationRepository {
                     .orElseThrow(() -> new DatabaseException("Location disappeared during archive.", null));
         } catch (SQLException ex) {
             throw new DatabaseException("Failed to archive physical location.", ex);
+        }
+    }
+
+    public boolean hasCustodianColumn(Connection connection) {
+        String sql = """
+                SELECT 1
+                FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'location'
+                  AND COLUMN_NAME = 'location_custodian_user_id'
+                LIMIT 1
+                """;
+        try (PreparedStatement stmt = connection.prepareStatement(sql);
+             ResultSet rs = stmt.executeQuery()) {
+            return rs.next();
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to inspect V6 location custodian column.", ex);
+        }
+    }
+
+    public Optional<LocationCustodianDto> findCustodian(Connection connection, long locationId) {
+        if (!hasCustodianColumn(connection)) {
+            throw new ApiException(
+                    503,
+                    ApiErrorCodes.SERVICE_UNAVAILABLE,
+                    "Location custodian schema (V6) is unavailable."
+            );
+        }
+        String sql = """
+                SELECT l.location_id,
+                       l.location_custodian_user_id,
+                       u.username,
+                       u.display_name,
+                       l.location_custodian_updated_at_utc
+                FROM location l
+                LEFT JOIN user_account u ON u.user_id = l.location_custodian_user_id
+                WHERE l.location_id = ?
+                """;
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            stmt.setLong(1, locationId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                long rawCustodianId = rs.getLong("location_custodian_user_id");
+                Long custodianId = rs.wasNull() ? null : rawCustodianId;
+                return Optional.of(new LocationCustodianDto(
+                        rs.getLong("location_id"),
+                        custodianId,
+                        rs.getString("username"),
+                        rs.getString("display_name"),
+                        JdbcSupport.getUtcInstant(rs, "location_custodian_updated_at_utc")
+                ));
+            }
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to load location custodian.", ex);
+        }
+    }
+
+    public LocationCustodianDto assignCustodian(
+            Connection connection,
+            long locationId,
+            Long custodianUserId,
+            long actorUserId,
+            Instant now
+    ) {
+        if (!hasCustodianColumn(connection)) {
+            throw new ApiException(
+                    503,
+                    ApiErrorCodes.SERVICE_UNAVAILABLE,
+                    "Location custodian schema (V6) is unavailable."
+            );
+        }
+        String sql = """
+                UPDATE location
+                SET location_custodian_user_id = ?,
+                    location_custodian_updated_at_utc = ?,
+                    location_custodian_updated_by_user_id = ?,
+                    updated_at_utc = ?
+                WHERE location_id = ?
+                """;
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            setNullableLong(stmt, 1, custodianUserId);
+            JdbcSupport.setUtcTimestamp(stmt, 2, now);
+            stmt.setLong(3, actorUserId);
+            JdbcSupport.setUtcTimestamp(stmt, 4, now);
+            stmt.setLong(5, locationId);
+            stmt.executeUpdate();
+            return findCustodian(connection, locationId)
+                    .orElseThrow(() -> new DatabaseException("Location disappeared during custodian update.", null));
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to update location custodian.", ex);
         }
     }
 

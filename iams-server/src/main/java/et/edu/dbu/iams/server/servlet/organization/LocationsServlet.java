@@ -1,7 +1,9 @@
 package et.edu.dbu.iams.server.servlet.organization;
 
 import et.edu.dbu.iams.contracts.ArchiveOrganizationRequest;
+import et.edu.dbu.iams.contracts.AssignLocationCustodianRequest;
 import et.edu.dbu.iams.contracts.CreateLocationRequest;
+import et.edu.dbu.iams.contracts.LocationCustodianDto;
 import et.edu.dbu.iams.contracts.LocationDto;
 import et.edu.dbu.iams.contracts.LocationListResponse;
 import et.edu.dbu.iams.contracts.LocationType;
@@ -54,6 +56,13 @@ public class LocationsServlet extends BaseApiServlet {
             return;
         }
 
+        if (isCustodianAction(segments)) {
+            long locationId = ServletSupport.parsePositiveId(segments[0], "locationId");
+            LocationCustodianDto dto = services.locationService().getLocationCustodian(
+                    principal, locationId, requestId(req));
+            writeJson(resp, HttpServletResponse.SC_OK, dto);
+            return;
+        }
         if (isArchiveAction(segments)) {
             writeMethodNotAllowed(req, resp);
             return;
@@ -83,7 +92,7 @@ public class LocationsServlet extends BaseApiServlet {
             return;
         }
 
-        if (segments.length == 1) {
+        if (segments.length == 1 || isCustodianAction(segments)) {
             writeMethodNotAllowed(req, resp);
             return;
         }
@@ -105,7 +114,7 @@ public class LocationsServlet extends BaseApiServlet {
             return;
         }
 
-        if (segments.length == 0 || isArchiveAction(segments)) {
+        if (segments.length == 0 || isArchiveAction(segments) || isCustodianAction(segments)) {
             writeMethodNotAllowed(req, resp);
             return;
         }
@@ -114,6 +123,18 @@ public class LocationsServlet extends BaseApiServlet {
 
     @Override
     protected void doPut(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        String[] segments = extractSegments(req);
+        ServerServices services = ServletSupport.requireServices(req);
+        AuthenticatedPrincipal principal = ServletSupport.requirePrincipal(req);
+
+        if (isCustodianAction(segments)) {
+            long locationId = ServletSupport.parsePositiveId(segments[0], "locationId");
+            AssignLocationCustodianRequest payload = readJson(req, AssignLocationCustodianRequest.class);
+            LocationCustodianDto updated = services.locationService()
+                    .assignLocationCustodian(principal, locationId, payload, requestId(req));
+            writeJson(resp, HttpServletResponse.SC_OK, updated);
+            return;
+        }
         rejectKnownPathMethod(req, resp);
     }
 
@@ -126,7 +147,7 @@ public class LocationsServlet extends BaseApiServlet {
         String[] segments = extractSegments(req);
         ServletSupport.requireServices(req);
         ServletSupport.requirePrincipal(req);
-        if (segments.length <= 1 || isArchiveAction(segments)) {
+        if (segments.length <= 1 || isArchiveAction(segments) || isCustodianAction(segments)) {
             writeMethodNotAllowed(req, resp);
             return;
         }
@@ -154,6 +175,10 @@ public class LocationsServlet extends BaseApiServlet {
 
     private static boolean isArchiveAction(String[] segments) {
         return segments.length == 2 && "archive".equals(segments[1]);
+    }
+
+    private static boolean isCustodianAction(String[] segments) {
+        return segments.length == 2 && "custodian".equals(segments[1]);
     }
 
     private static boolean parseBoolean(String raw, String fieldName) {

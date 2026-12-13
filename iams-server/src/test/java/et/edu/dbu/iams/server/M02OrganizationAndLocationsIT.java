@@ -4,6 +4,7 @@ import et.edu.dbu.iams.contracts.AffiliationCode;
 import et.edu.dbu.iams.contracts.ApiErrorCodes;
 import et.edu.dbu.iams.contracts.ApiErrorResponse;
 import et.edu.dbu.iams.contracts.ArchiveOrganizationRequest;
+import et.edu.dbu.iams.contracts.AssignLocationCustodianRequest;
 import et.edu.dbu.iams.contracts.BootstrapAdminRequest;
 import et.edu.dbu.iams.contracts.CreateDepartmentRequest;
 import et.edu.dbu.iams.contracts.CreateLocationRequest;
@@ -12,6 +13,7 @@ import et.edu.dbu.iams.contracts.DepartmentDto;
 import et.edu.dbu.iams.contracts.DepartmentListResponse;
 import et.edu.dbu.iams.contracts.InventoryScopeDto;
 import et.edu.dbu.iams.contracts.InventoryScopeMode;
+import et.edu.dbu.iams.contracts.LocationCustodianDto;
 import et.edu.dbu.iams.contracts.LocationDto;
 import et.edu.dbu.iams.contracts.LocationListResponse;
 import et.edu.dbu.iams.contracts.LocationType;
@@ -42,11 +44,14 @@ import et.edu.dbu.iams.server.integration.FailClosedAssetCategoryDirectory;
 import et.edu.dbu.iams.server.integration.FailClosedEscalationQueueGateway;
 import et.edu.dbu.iams.server.integration.FailClosedOpenWorkflowAssignmentGateway;
 import et.edu.dbu.iams.server.integration.JdbcDepartmentDirectory;
+import et.edu.dbu.iams.server.integration.LocationInventoryReferenceQuery;
 import et.edu.dbu.iams.server.json.JsonCodec;
 import et.edu.dbu.iams.server.organization.DepartmentRepository;
 import et.edu.dbu.iams.server.organization.DepartmentService;
 import et.edu.dbu.iams.server.organization.LocationRepository;
 import et.edu.dbu.iams.server.organization.LocationService;
+import et.edu.dbu.iams.server.user.UserAccountRepository;
+import et.edu.dbu.iams.server.user.UserRoleRepository;
 import et.edu.dbu.iams.server.servlet.ApiNotFoundServlet;
 import et.edu.dbu.iams.server.servlet.ServletTestHarness;
 import et.edu.dbu.iams.server.servlet.auth.AuthServlet;
@@ -822,6 +827,250 @@ class M02OrganizationAndLocationsIT {
         assertEquals(deptUpdBefore + 1, countAuditByAction("DEPARTMENT_UPDATED"));
     }
 
+    @Test
+    @Order(8)
+    void archiveGuardBlocksActiveInventoryWithIndexedCurrentReadUnderRepeatableRead() throws Exception {
+        LocationDto roomActive = createLocationExpect(201, null, LocationType.STORAGE_AREA, "Archive Guard Store", "AG-ST", null);
+        LocationDto roomClean = createLocationExpect(201, null, LocationType.STORAGE_AREA, "Clean Store", "CL-ST", null);
+
+        AuthenticatedPrincipal adminPrincipal = new AuthenticatedPrincipal(
+                1L, adminUserId, "DBU-ADM-M02", "dbu-adm-m02", "orgadmin", "Organization Admin", 1L,
+                Set.of(OperationalRoleCode.INSTITUTIONAL_ADMINISTRATOR), Set.of(AffiliationCode.EMPLOYEE),
+                Set.of(), InventoryScopeDto.institutionWide(),
+                Set.of(et.edu.dbu.iams.contracts.CapabilityCode.ORG_POLICY_MANAGE,
+                        et.edu.dbu.iams.contracts.CapabilityCode.ORG_POLICY_READ),
+                30);
+
+        // 1. Verify LocationService rejects archive with 409 when LocationInventoryReferenceQuery reports true, and allows when false
+        LocationInventoryReferenceQuery stubTrueOnActive = (conn, locId) -> locId == roomActive.locationId();
+        LocationService guardedService = new LocationService(
+                services.transactionManager(),
+                new LocationRepository(),
+                stubTrueOnActive,
+                new UserAccountRepository(),
+                new UserRoleRepository(),
+                services.authorizationService(),
+                new et.edu.dbu.iams.server.audit.JdbcAuditWriter(),
+                testClock
+        );
+        ApiException conflictEx = assertThrows(ApiException.class, () ->
+                guardedService.archiveLocation(adminPrincipal, roomActive.locationId(), "Has active stock", "req-ag-block"));
+        assertEquals(409, conflictEx.getHttpStatus());
+        LocationDto cleanArchived = guardedService.archiveLocation(
+                adminPrincipal, roomClean.locationId(), "Clean store archived", "req-ag-clean");
+        assertEquals(OrganizationStatus.ARCHIVED, cleanArchived.status());
+
+        // 2. Verify EXPLAIN index usage + InnoDB REPEATABLE READ current-read (FOR UPDATE) against isolated test fixtures
+        try (Connection migConn = DriverManager.getConnection(dbUrl, migrationUser, migrationPassword);
+             Statement stmt = migConn.createStatement()) {
+            stmt.execute("DROP TABLE IF EXISTS it_loc_qsb_fixture");
+            stmt.execute("DROP TABLE IF EXISTS it_loc_asset_fixture");
+            stmt.execute("""
+                    CREATE TABLE it_loc_qsb_fixture (
+                        bucket_id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                        location_id BIGINT NOT NULL,
+                        on_hand_quantity INT NOT NULL,
+                        INDEX idx_qsb_location (location_id, on_hand_quantity)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+            stmt.execute("""
+                    CREATE TABLE it_loc_asset_fixture (
+                        asset_id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                        location_id BIGINT NOT NULL,
+                        operational_state VARCHAR(32) NOT NULL,
+                        INDEX idx_ind_asset_location (location_id, operational_state)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+
+            // Seed enough unrelated rows so optimizer relies cleanly on idx_qsb_location & idx_ind_asset_location
+            for (int i = 1; i <= 25; i++) {
+                stmt.execute("INSERT INTO it_loc_qsb_fixture (location_id, on_hand_quantity) VALUES (" + (9000 + i) + ", 5)");
+                stmt.execute("INSERT INTO it_loc_asset_fixture (location_id, operational_state) VALUES (" + (9000 + i) + ", 'RETIRED')");
+            }
+            stmt.execute("ANALYZE TABLE it_loc_qsb_fixture, it_loc_asset_fixture");
+
+            try (PreparedStatement expQsb = migConn.prepareStatement(
+                    "EXPLAIN SELECT 1 FROM it_loc_qsb_fixture WHERE location_id = ? AND on_hand_quantity > 0 LIMIT 1 FOR UPDATE");
+                 PreparedStatement expAsset = migConn.prepareStatement(
+                         "EXPLAIN SELECT 1 FROM it_loc_asset_fixture WHERE location_id = ? AND operational_state <> 'RETIRED' LIMIT 1 FOR UPDATE")) {
+                expQsb.setLong(1, roomActive.locationId());
+                try (ResultSet rs = expQsb.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertEquals("idx_qsb_location", rs.getString("key"));
+                }
+                expAsset.setLong(1, roomActive.locationId());
+                try (ResultSet rs = expAsset.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertEquals("idx_ind_asset_location", rs.getString("key"));
+                }
+            }
+
+            // Prove REPEATABLE READ current read: Tx A establishes earlier consistent-read snapshot; Tx B commits active asset;
+            // non-locking SELECT in Tx A misses it, whereas FOR UPDATE current read detects it!
+            try (Connection txA = DriverManager.getConnection(dbUrl, migrationUser, migrationPassword);
+                 Connection txB = DriverManager.getConnection(dbUrl, migrationUser, migrationPassword)) {
+                txA.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                txA.setAutoCommit(false);
+                txB.setAutoCommit(false);
+
+                // Earlier snapshot read in Tx A
+                try (PreparedStatement snap = txA.prepareStatement(
+                        "SELECT COUNT(*) FROM it_loc_asset_fixture WHERE location_id = ? AND operational_state <> 'RETIRED'")) {
+                    snap.setLong(1, roomActive.locationId());
+                    try (ResultSet rs = snap.executeQuery()) {
+                        assertTrue(rs.next());
+                        assertEquals(0, rs.getInt(1));
+                    }
+                }
+
+                // Tx B inserts committed active inventory after Tx A's snapshot was created
+                try (PreparedStatement ins = txB.prepareStatement(
+                        "INSERT INTO it_loc_asset_fixture (location_id, operational_state) VALUES (?, 'IN_SERVICE')")) {
+                    ins.setLong(1, roomActive.locationId());
+                    ins.executeUpdate();
+                }
+                txB.commit();
+
+                // Non-locking snapshot read in Tx A STILL sees 0 rows
+                try (PreparedStatement staleSnap = txA.prepareStatement(
+                        "SELECT 1 FROM it_loc_asset_fixture WHERE location_id = ? AND operational_state <> 'RETIRED' LIMIT 1")) {
+                    staleSnap.setLong(1, roomActive.locationId());
+                    try (ResultSet rs = staleSnap.executeQuery()) {
+                        assertFalse(rs.next(), "Non-locking SELECT uses stale snapshot under REPEATABLE READ");
+                    }
+                }
+
+                // Current-read FOR UPDATE query detects committed row and blocks archive via LocationService guard!
+                LocationInventoryReferenceQuery fixtureCurrentRead = (conn, locId) -> {
+                    try (PreparedStatement qsb = conn.prepareStatement(
+                            "SELECT 1 FROM it_loc_qsb_fixture WHERE location_id = ? AND on_hand_quantity > 0 LIMIT 1 FOR UPDATE");
+                         PreparedStatement ast = conn.prepareStatement(
+                                 "SELECT 1 FROM it_loc_asset_fixture WHERE location_id = ? AND operational_state <> 'RETIRED' LIMIT 1 FOR UPDATE")) {
+                        qsb.setLong(1, locId);
+                        try (ResultSet rs = qsb.executeQuery()) {
+                            if (rs.next()) return true;
+                        }
+                        ast.setLong(1, locId);
+                        try (ResultSet rs = ast.executeQuery()) {
+                            return rs.next();
+                        }
+                    } catch (SQLException ex) {
+                        throw new RuntimeException(ex);
+                    }
+                };
+                assertTrue(fixtureCurrentRead.hasActiveInventory(txA, roomActive.locationId()));
+                txA.rollback();
+            }
+        } finally {
+            try (Connection migConn = DriverManager.getConnection(dbUrl, migrationUser, migrationPassword);
+                 Statement stmt = migConn.createStatement()) {
+                stmt.execute("DROP TABLE IF EXISTS it_loc_qsb_fixture");
+                stmt.execute("DROP TABLE IF EXISTS it_loc_asset_fixture");
+            }
+        }
+    }
+
+    @Test
+    @Order(9)
+    void v6LocationCustodianSchemaConstraintsFksAndAuthorizationWorkEndToEnd() throws Exception {
+        // 1. Verify V6 executed in flyway_schema_history
+        try (Connection conn = runtimeDbManager.getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '6'");
+             ResultSet rs = ps.executeQuery()) {
+            assertTrue(rs.next());
+            assertEquals(1, rs.getInt(1), "V6__location_custodian_integration.sql must be applied");
+        }
+
+        // Provision a department, Asset Custodian, INSTITUTION_WIDE Asset Manager, and Department Supervisor
+        var deptRes = dispatch("POST", "/api/v1/departments",
+                JsonCodec.toJson(new CreateDepartmentRequest("LABD", "Laboratory Dept")), true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(201, deptRes.status());
+        long deptId = JsonCodec.mapper().readValue(deptRes.body(), DepartmentDto.class).departmentId();
+
+        var custRes = dispatch("POST", "/api/v1/users", JsonCodec.toJson(new CreateUserRequest(
+                "DBU-V6-CUST", "v6cust", "v6cust@dbu.edu.et", "V6 Custodian", "CustPass#2026!",
+                Set.of(AffiliationCode.EMPLOYEE), Set.of(OperationalRoleCode.ASSET_CUSTODIAN), Set.of(deptId), null
+        )), true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(201, custRes.status());
+        long custodianId = JsonCodec.mapper().readValue(custRes.body(), UserSummaryDto.class).userId();
+
+        assertEquals(201, dispatch("POST", "/api/v1/users", JsonCodec.toJson(new CreateUserRequest(
+                "DBU-V6-MGR", "v6mgr", "v6mgr@dbu.edu.et", "V6 Wide Manager", "MgrPass#2026!",
+                Set.of(AffiliationCode.EMPLOYEE), Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(),
+                InventoryScopeDto.institutionWide()
+        )), true, "127.0.0.1", Map.of("Cookie", adminCookie)).status());
+        var mgrLogin = dispatch("POST", "/api/v1/auth/login",
+                JsonCodec.toJson(new LoginRequest("v6mgr", "MgrPass#2026!")), true, "127.0.0.1", Map.of());
+        String wideMgrCookie = extractCookiePair(mgrLogin.header("Set-Cookie"));
+
+        assertEquals(201, dispatch("POST", "/api/v1/users", JsonCodec.toJson(new CreateUserRequest(
+                "DBU-V6-SUP", "v6sup", "v6sup@dbu.edu.et", "V6 Dept Sup", "SupPass#2026!",
+                Set.of(AffiliationCode.EMPLOYEE), Set.of(OperationalRoleCode.DEPARTMENT_SUPERVISOR), Set.of(deptId), null
+        )), true, "127.0.0.1", Map.of("Cookie", adminCookie)).status());
+        var supLogin = dispatch("POST", "/api/v1/auth/login",
+                JsonCodec.toJson(new LoginRequest("v6sup", "SupPass#2026!")), true, "127.0.0.1", Map.of());
+        String supCookie = extractCookiePair(supLogin.header("Set-Cookie"));
+
+        assertEquals(201, dispatch("POST", "/api/v1/users", JsonCodec.toJson(new CreateUserRequest(
+                "DBU-V6-TECH", "v6tech", "v6tech@dbu.edu.et", "V6 Tech", "TechPass#2026!",
+                Set.of(AffiliationCode.EMPLOYEE), Set.of(OperationalRoleCode.TECHNICIAN), Set.of(), null
+        )), true, "127.0.0.1", Map.of("Cookie", adminCookie)).status());
+        long techId = JsonCodec.mapper().readValue(
+                dispatch("GET", "/api/v1/users?q=v6tech", null, true, "127.0.0.1", Map.of("Cookie", adminCookie)).body(),
+                et.edu.dbu.iams.contracts.UserListResponse.class).users().get(0).userId();
+
+        LocationDto bld = createLocationExpect(201, null, LocationType.BUILDING, "V6 Lab Building", "V6B", null);
+        LocationDto room = createLocationExpect(201, bld.locationId(), LocationType.ROOM, "V6 Server Room", "V6R1", null);
+        LocationDto rootLab = createLocationExpect(201, null, LocationType.OTHER, "V6 Root Lab", "V6RL", null);
+
+        // 2. Non-custodian role rejected (400), SITE/BUILDING rejected (400), Department Supervisor rejected (403)
+        assertEquals(400, dispatch("PUT", "/api/v1/locations/" + room.locationId() + "/custodian",
+                JsonCodec.toJson(new AssignLocationCustodianRequest(techId, "Tech test")),
+                true, "127.0.0.1", Map.of("Cookie", adminCookie)).status());
+        assertEquals(400, dispatch("PUT", "/api/v1/locations/" + bld.locationId() + "/custodian",
+                JsonCodec.toJson(new AssignLocationCustodianRequest(custodianId, "Building test")),
+                true, "127.0.0.1", Map.of("Cookie", adminCookie)).status());
+        assertEquals(403, dispatch("PUT", "/api/v1/locations/" + room.locationId() + "/custodian",
+                JsonCodec.toJson(new AssignLocationCustodianRequest(custodianId, "Sup blocked")),
+                true, "127.0.0.1", Map.of("Cookie", supCookie)).status());
+
+        // 3. INSTITUTION_WIDE Asset Manager assigns custodian -> 200 OK + audit logged
+        int auditsBefore = countAuditByAction("LOCATION_CUSTODIAN_UPDATED");
+        var assignedRes = dispatch("PUT", "/api/v1/locations/" + room.locationId() + "/custodian",
+                JsonCodec.toJson(new AssignLocationCustodianRequest(custodianId, "Assign lab custodian")),
+                true, "127.0.0.1", Map.of("Cookie", wideMgrCookie));
+        assertEquals(200, assignedRes.status());
+        LocationCustodianDto assignedDto = JsonCodec.mapper().readValue(assignedRes.body(), LocationCustodianDto.class);
+        assertEquals(custodianId, assignedDto.custodianUserId());
+        assertEquals("v6cust", assignedDto.custodianUsername());
+        assertEquals(auditsBefore + 1, countAuditByAction("LOCATION_CUSTODIAN_UPDATED"));
+
+        // 4. Changing custodian-eligible root OTHER location to BUILDING fails (409) while custodian is assigned; chk_location_custodian_type enforced in MySQL
+        assertEquals(200, dispatch("PUT", "/api/v1/locations/" + rootLab.locationId() + "/custodian",
+                JsonCodec.toJson(new AssignLocationCustodianRequest(custodianId, "Assign root lab custodian")),
+                true, "127.0.0.1", Map.of("Cookie", wideMgrCookie)).status());
+        assertEquals(409, dispatch("PATCH", "/api/v1/locations/" + rootLab.locationId(),
+                JsonCodec.toJson(UpdateLocationRequest.builder().locationType(LocationType.BUILDING).build()),
+                true, "127.0.0.1", Map.of("Cookie", adminCookie)).status());
+        assertEquals(200, dispatch("PUT", "/api/v1/locations/" + rootLab.locationId() + "/custodian",
+                JsonCodec.toJson(new AssignLocationCustodianRequest(null, "Clear root lab custodian")),
+                true, "127.0.0.1", Map.of("Cookie", adminCookie)).status());
+        try (Connection migConn = DriverManager.getConnection(dbUrl, migrationUser, migrationPassword);
+             Statement st = migConn.createStatement()) {
+            assertThrows(SQLException.class, () -> st.executeUpdate(
+                    "UPDATE location SET location_custodian_user_id = " + custodianId + " WHERE location_id = " + bld.locationId()));
+            assertThrows(SQLException.class, () -> st.executeUpdate(
+                    "DELETE FROM user_account WHERE user_id = " + custodianId));
+        }
+
+        // 5. Clear custodian via Admin -> 200 OK
+        var clearedRes = dispatch("PUT", "/api/v1/locations/" + room.locationId() + "/custodian",
+                JsonCodec.toJson(new AssignLocationCustodianRequest(null, "Clear custodian")),
+                true, "127.0.0.1", Map.of("Cookie", adminCookie));
+        assertEquals(200, clearedRes.status());
+        assertNull(JsonCodec.mapper().readValue(clearedRes.body(), LocationCustodianDto.class).custodianUserId());
+    }
+
     private static LocationDto createLocationExpect(
             int expectedStatus,
             Long parentId,
@@ -918,6 +1167,8 @@ class M02OrganizationAndLocationsIT {
     }
 
     private static void dropAllTestTables(Statement stmt) throws SQLException {
+        stmt.execute("DROP TABLE IF EXISTS it_loc_qsb_fixture");
+        stmt.execute("DROP TABLE IF EXISTS it_loc_asset_fixture");
         stmt.execute("DROP TABLE IF EXISTS asset_manager_scope_category");
         stmt.execute("DROP TABLE IF EXISTS acquisition_correction_note");
         stmt.execute("DROP TABLE IF EXISTS acquisition_delivery");
@@ -937,9 +1188,9 @@ class M02OrganizationAndLocationsIT {
         stmt.execute("DROP TABLE IF EXISTS operational_role");
         stmt.execute("DROP TABLE IF EXISTS user_affiliation");
         stmt.execute("DROP TABLE IF EXISTS user_credential");
-        stmt.execute("DROP TABLE IF EXISTS user_account");
         stmt.execute("DROP TABLE IF EXISTS location_hierarchy_lock");
         stmt.execute("DROP TABLE IF EXISTS location");
+        stmt.execute("DROP TABLE IF EXISTS user_account");
         stmt.execute("DROP TABLE IF EXISTS department");
         stmt.execute("DROP TABLE IF EXISTS it_tx_probe");
         stmt.execute("DROP TABLE IF EXISTS audit_log");

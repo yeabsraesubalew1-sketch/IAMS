@@ -6,6 +6,9 @@ import et.edu.dbu.iams.contracts.OperationalRoleCode;
 import et.edu.dbu.iams.server.auth.AuthenticatedPrincipal;
 import et.edu.dbu.iams.server.error.ApiException;
 
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -143,6 +146,238 @@ public class AuthorizationService {
             }
         }
         return false;
+    }
+
+    /**
+     * Authorizes M04 Central Institutional Pool intake (individual asset registration or quantity stock receipt)
+     * using {@link Permission#ASSET_CATALOGUE_MANAGE}. Department-only restricted Asset Managers without
+     * category authorization covering {@code categoryId} are denied; granting intake here does not grant
+     * unrestricted Central Pool collection read visibility.
+     */
+    public void authorizeCentralPoolIntake(
+            AuthenticatedPrincipal principal,
+            long categoryId,
+            String targetEntityType,
+            String targetEntityId,
+            String requestId
+    ) {
+        if (categoryId <= 0) {
+            throw ApiException.validation("categoryId must be positive.", Map.of("field", "categoryId"));
+        }
+        requireAuthorized(
+                principal,
+                Permission.ASSET_CATALOGUE_MANAGE,
+                ResourceScope.forInventory(null, categoryId),
+                SeparationOfDutiesContext.none(),
+                targetEntityType,
+                targetEntityId,
+                requestId
+        );
+    }
+
+    /**
+     * Authorizes single-item or bucket inventory read using {@link Permission#ALLOCATION_READ} against the
+     * target object's actual department, category, and optional individual custodian.
+     */
+    public void authorizeInventoryRead(
+            AuthenticatedPrincipal principal,
+            Long responsibleDepartmentId,
+            Long categoryId,
+            Long individualCustodianUserId,
+            String targetEntityType,
+            String targetEntityId,
+            String requestId
+    ) {
+        ResourceScope targetScope = new ResourceScope(
+                responsibleDepartmentId != null ? Set.of(responsibleDepartmentId) : Set.of(),
+                categoryId,
+                individualCustodianUserId,
+                false,
+                true
+        );
+        requireAuthorized(
+                principal,
+                Permission.ALLOCATION_READ,
+                targetScope,
+                SeparationOfDutiesContext.none(),
+                targetEntityType,
+                targetEntityId,
+                requestId
+        );
+    }
+
+    /**
+     * Resolves an authoritative SQL filtering contract for inventory/stock collection queries under
+     * {@link Permission#ALLOCATION_READ}. Never relies on an unconditional {@code collectionQuery() == true}
+     * shortcut: explicit filter parameters outside caller scope fail with HTTP 403 and returned scopes must be
+     * enforced in SQL via {@link InventoryCollectionScope#appendSqlPredicate}.
+     */
+    public InventoryCollectionScope authorizeInventoryCollectionQuery(
+            AuthenticatedPrincipal principal,
+            Long requestedDepartmentId,
+            Long requestedCategoryId,
+            boolean centralPoolOnly,
+            String targetEntityType,
+            String requestId
+    ) {
+        if (requestedDepartmentId != null && requestedDepartmentId <= 0) {
+            throw ApiException.validation("departmentId must be positive.", Map.of("field", "departmentId"));
+        }
+        if (requestedCategoryId != null && requestedCategoryId <= 0) {
+            throw ApiException.validation("categoryId must be positive.", Map.of("field", "categoryId"));
+        }
+        if (centralPoolOnly && requestedDepartmentId != null) {
+            throw ApiException.validation(
+                    "centralPoolOnly and departmentId cannot both be specified.",
+                    Map.of("field", "departmentId")
+            );
+        }
+
+        if (principal == null) {
+            denialRecorder.recordAnonymousDenial(
+                    et.edu.dbu.iams.server.audit.AuditCategory.AUTHORIZATION_DENIAL,
+                    "AUTHENTICATION_DENIED",
+                    targetEntityType,
+                    "LIST",
+                    Map.of("reasonCode", "UNAUTHENTICATED", "permission", Permission.ALLOCATION_READ.name()),
+                    "Authentication is required.",
+                    requestId
+            );
+            throw ApiException.unauthorized("Authentication is required.");
+        }
+
+        Set<OperationalRoleCode> roles = principal.roles();
+        if (roles.isEmpty()) {
+            return denyCollectionQuery(
+                    principal, targetEntityType, "NO_OPERATIONAL_ROLES",
+                    "Account holds no operational roles granting this permission.", requestId);
+        }
+
+        boolean permissionGranted = false;
+        boolean hasGlobal = false;
+        boolean hasAnyValidScope = false;
+        Set<Long> allowedDepts = new LinkedHashSet<>();
+        Set<Long> allowedCats = new LinkedHashSet<>();
+        Long assignedUserId = null;
+
+        for (OperationalRoleCode role : roles) {
+            RolePermissionCatalog.ScopeConstraint constraint = RolePermissionCatalog.scopeFor(
+                    role, Permission.ALLOCATION_READ);
+            if (constraint == null) {
+                continue;
+            }
+            permissionGranted = true;
+            switch (constraint) {
+                case GLOBAL -> {
+                    hasGlobal = true;
+                    hasAnyValidScope = true;
+                }
+                case OWN_DEPARTMENT -> {
+                    if (!principal.departmentIds().isEmpty()) {
+                        allowedDepts.addAll(principal.departmentIds());
+                        hasAnyValidScope = true;
+                    }
+                }
+                case INVENTORY_SCOPE -> {
+                    InventoryScopeDto inv = principal.inventoryScope();
+                    if (isInstitutionWideValid(inv)) {
+                        hasGlobal = true;
+                        hasAnyValidScope = true;
+                    } else if (isRestrictedScopeValid(inv)) {
+                        allowedDepts.addAll(inv.departmentIds());
+                        allowedCats.addAll(inv.categoryIds());
+                        hasAnyValidScope = true;
+                    }
+                }
+                case ASSIGNED_USER -> {
+                    assignedUserId = principal.userId();
+                    hasAnyValidScope = true;
+                }
+            }
+        }
+
+        if (!permissionGranted) {
+            return denyCollectionQuery(
+                    principal, targetEntityType, "INSUFFICIENT_ROLE_PERMISSION",
+                    "Insufficient permissions for " + Permission.ALLOCATION_READ.name() + ".", requestId);
+        }
+        if (!hasAnyValidScope) {
+            return denyCollectionQuery(
+                    principal, targetEntityType, "OUT_OF_SCOPE",
+                    "Target resource is outside your authorized department or inventory scope.", requestId);
+        }
+        if (hasGlobal) {
+            return InventoryCollectionScope.global();
+        }
+
+        boolean hasDeptScope = !allowedDepts.isEmpty();
+        boolean hasCatScope = !allowedCats.isEmpty();
+
+        // Explicit filter IDOR / Central Pool boundary checks
+        if (centralPoolOnly) {
+            if (!hasCatScope || (requestedCategoryId != null && !allowedCats.contains(requestedCategoryId))) {
+                return denyCollectionQuery(
+                        principal, targetEntityType, "OUT_OF_SCOPE",
+                        "Central Institutional Pool inventory is outside your authorized scope.", requestId);
+            }
+        }
+        if (requestedDepartmentId != null) {
+            boolean deptAllowed = allowedDepts.contains(requestedDepartmentId);
+            boolean catAllowed = requestedCategoryId != null && allowedCats.contains(requestedCategoryId);
+            if (!deptAllowed && !catAllowed) {
+                return denyCollectionQuery(
+                        principal, targetEntityType, "OUT_OF_SCOPE",
+                        "Requested department is outside your authorized scope.", requestId);
+            }
+        }
+        if (requestedCategoryId != null && !allowedCats.isEmpty() && !allowedCats.contains(requestedCategoryId)) {
+            boolean deptCovers = requestedDepartmentId != null && allowedDepts.contains(requestedDepartmentId);
+            if (!deptCovers) {
+                return denyCollectionQuery(
+                        principal, targetEntityType, "OUT_OF_SCOPE",
+                        "Requested category is outside your authorized scope.", requestId);
+            }
+        }
+        if (requestedDepartmentId != null && !hasDeptScope && !hasCatScope && assignedUserId != null) {
+            // Asset Custodian with ASSIGNED_USER only cannot filter by arbitrary department
+            return denyCollectionQuery(
+                    principal, targetEntityType, "OUT_OF_SCOPE",
+                    "Custodian role is restricted to assigned individual assets.", requestId);
+        }
+
+        return new InventoryCollectionScope(false, allowedDepts, allowedCats, assignedUserId);
+    }
+
+    private InventoryCollectionScope denyCollectionQuery(
+            AuthenticatedPrincipal principal,
+            String targetEntityType,
+            String reasonCode,
+            String message,
+            String requestId
+    ) {
+        denialRecorder.recordAuthorizationDenial(
+                principal,
+                "AUTHORIZATION_DENIED",
+                targetEntityType,
+                "LIST",
+                reasonCode,
+                message,
+                requestId
+        );
+        throw ApiException.forbidden(message);
+    }
+
+    private static boolean isInstitutionWideValid(InventoryScopeDto scope) {
+        return scope != null
+                && scope.mode() == InventoryScopeMode.INSTITUTION_WIDE
+                && scope.departmentIds().isEmpty()
+                && scope.categoryIds().isEmpty();
+    }
+
+    private static boolean isRestrictedScopeValid(InventoryScopeDto scope) {
+        return scope != null
+                && scope.mode() == InventoryScopeMode.RESTRICTED
+                && (!scope.departmentIds().isEmpty() || !scope.categoryIds().isEmpty());
     }
 
     private static boolean isScopeSatisfied(

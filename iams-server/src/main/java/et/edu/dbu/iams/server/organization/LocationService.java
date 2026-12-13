@@ -1,10 +1,14 @@
 package et.edu.dbu.iams.server.organization;
 
+import et.edu.dbu.iams.contracts.AccountStatus;
 import et.edu.dbu.iams.contracts.ApiErrorCodes;
+import et.edu.dbu.iams.contracts.AssignLocationCustodianRequest;
 import et.edu.dbu.iams.contracts.CreateLocationRequest;
+import et.edu.dbu.iams.contracts.LocationCustodianDto;
 import et.edu.dbu.iams.contracts.LocationDto;
 import et.edu.dbu.iams.contracts.LocationListResponse;
 import et.edu.dbu.iams.contracts.LocationType;
+import et.edu.dbu.iams.contracts.OperationalRoleCode;
 import et.edu.dbu.iams.contracts.OrganizationStatus;
 import et.edu.dbu.iams.contracts.UpdateLocationRequest;
 import et.edu.dbu.iams.server.audit.AuditCategory;
@@ -17,6 +21,11 @@ import et.edu.dbu.iams.server.authorization.ResourceScope;
 import et.edu.dbu.iams.server.authorization.SeparationOfDutiesContext;
 import et.edu.dbu.iams.server.db.TransactionManager;
 import et.edu.dbu.iams.server.error.ApiException;
+import et.edu.dbu.iams.server.integration.DefaultLocationInventoryReferenceQuery;
+import et.edu.dbu.iams.server.integration.LocationInventoryReferenceQuery;
+import et.edu.dbu.iams.server.user.UserAccountRecord;
+import et.edu.dbu.iams.server.user.UserAccountRepository;
+import et.edu.dbu.iams.server.user.UserRoleRepository;
 
 import java.sql.Connection;
 import java.time.Clock;
@@ -42,6 +51,9 @@ public class LocationService {
 
     private final TransactionManager transactionManager;
     private final LocationRepository locationRepository;
+    private final LocationInventoryReferenceQuery inventoryReferenceQuery;
+    private final UserAccountRepository userAccountRepository;
+    private final UserRoleRepository userRoleRepository;
     private final AuthorizationService authorizationService;
     private final AuditWriter auditWriter;
     private final Clock clock;
@@ -53,8 +65,36 @@ public class LocationService {
             AuditWriter auditWriter,
             Clock clock
     ) {
+        this(
+                transactionManager,
+                locationRepository,
+                new DefaultLocationInventoryReferenceQuery(),
+                new UserAccountRepository(),
+                new UserRoleRepository(),
+                authorizationService,
+                auditWriter,
+                clock
+        );
+    }
+
+    public LocationService(
+            TransactionManager transactionManager,
+            LocationRepository locationRepository,
+            LocationInventoryReferenceQuery inventoryReferenceQuery,
+            UserAccountRepository userAccountRepository,
+            UserRoleRepository userRoleRepository,
+            AuthorizationService authorizationService,
+            AuditWriter auditWriter,
+            Clock clock
+    ) {
         this.transactionManager = Objects.requireNonNull(transactionManager, "transactionManager must not be null");
         this.locationRepository = Objects.requireNonNull(locationRepository, "locationRepository must not be null");
+        this.inventoryReferenceQuery = Objects.requireNonNull(
+                inventoryReferenceQuery, "inventoryReferenceQuery must not be null");
+        this.userAccountRepository = Objects.requireNonNull(
+                userAccountRepository, "userAccountRepository must not be null");
+        this.userRoleRepository = Objects.requireNonNull(
+                userRoleRepository, "userRoleRepository must not be null");
         this.authorizationService = Objects.requireNonNull(authorizationService, "authorizationService must not be null");
         this.auditWriter = Objects.requireNonNull(auditWriter, "auditWriter must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
@@ -282,6 +322,15 @@ public class LocationService {
             LocationHierarchyPolicy.validateParentChildTypes(targetType, parentType);
 
             if (targetType != existing.locationType()) {
+                if (!isCustodianEligibleType(targetType) && locationRepository.hasCustodianColumn(connection)) {
+                    LocationCustodianDto currentCustodian = locationRepository.findCustodian(connection, locationId)
+                            .orElse(null);
+                    if (currentCustodian != null && currentCustodian.custodianUserId() != null) {
+                        throw ApiException.conflict(
+                                "Cannot change location type to " + targetType.name()
+                                        + " while a Location Custodian is assigned.");
+                    }
+                }
                 List<LocationRecord> children = locationRepository.findChildren(connection, locationId);
                 for (LocationRecord child : children) {
                     if (!LocationHierarchyPolicy.isParentTypePermitted(child.locationType(), targetType)) {
@@ -392,6 +441,15 @@ public class LocationService {
                 );
             }
 
+            if (inventoryReferenceQuery.hasActiveInventory(connection, locationId)) {
+                throw new ApiException(
+                        409,
+                        ApiErrorCodes.CONFLICT,
+                        "Cannot archive location while active inventory references it.",
+                        Map.of("locationId", locationId)
+                );
+            }
+
             LocationRecord archived = locationRepository.archive(connection, locationId, now);
             auditWriter.append(connection, AuditEvent.builder()
                     .occurredAt(now)
@@ -410,6 +468,144 @@ public class LocationService {
 
             return findDtoInTransaction(connection, locationId);
         });
+    }
+
+    public LocationCustodianDto getLocationCustodian(
+            AuthenticatedPrincipal principal,
+            long locationId,
+            String requestId
+    ) {
+        authorizationService.requireAuthorized(
+                principal,
+                Permission.ORG_POLICY_READ,
+                ResourceScope.global(),
+                SeparationOfDutiesContext.none(),
+                TARGET_ENTITY_TYPE,
+                String.valueOf(locationId),
+                requestId
+        );
+        validatePositiveId(locationId, "locationId");
+        return transactionManager.executeInTransaction(connection ->
+                locationRepository.findCustodian(connection, locationId)
+                        .orElseThrow(() -> ApiException.notFound("Location not found.")));
+    }
+
+    public LocationCustodianDto assignLocationCustodian(
+            AuthenticatedPrincipal principal,
+            long locationId,
+            AssignLocationCustodianRequest request,
+            String requestId
+    ) {
+        authorizeLocationCustodianMutation(principal, locationId, requestId);
+        validatePositiveId(locationId, "locationId");
+        if (request == null) {
+            throw ApiException.malformedJson("Location custodian assignment payload is required.");
+        }
+        if (request.custodianUserId() != null && request.custodianUserId() <= 0) {
+            throw ApiException.validation("custodianUserId must be positive.", Map.of("field", "custodianUserId"));
+        }
+
+        String reason = OrganizationNormalizer.normalizeOptionalReason(
+                request.reason(),
+                request.custodianUserId() != null ? "Location custodian assigned" : "Location custodian cleared"
+        );
+        Instant now = clock.instant();
+
+        return transactionManager.executeInTransaction(connection -> {
+            // Canonical lock order: user_account (if target custodian supplied) -> location_hierarchy_lock -> location
+            if (request.custodianUserId() != null) {
+                UserAccountRecord targetUser = userAccountRepository.lockByIdForUpdate(
+                                connection, request.custodianUserId())
+                        .orElseThrow(() -> ApiException.notFound("Target custodian user account not found."));
+                if (targetUser.accountStatus() != AccountStatus.ACTIVE) {
+                    throw ApiException.conflict("Deactivated user cannot be assigned as a Location Custodian.");
+                }
+                Set<OperationalRoleCode> activeRoles = userRoleRepository.findActiveRoles(
+                        connection, request.custodianUserId());
+                if (!activeRoles.contains(OperationalRoleCode.ASSET_CUSTODIAN)) {
+                    throw ApiException.validation(
+                            "Target user must hold active ASSET_CUSTODIAN role.",
+                            Map.of("field", "custodianUserId")
+                    );
+                }
+            }
+
+            locationRepository.lockHierarchySingleton(connection);
+            LocationRecord location = locationRepository.lockByIdForUpdate(connection, locationId)
+                    .orElseThrow(() -> ApiException.notFound("Location not found."));
+            if (location.status() == OrganizationStatus.ARCHIVED) {
+                throw ApiException.conflict("Archived locations cannot have their Location Custodian changed.");
+            }
+            if (request.custodianUserId() != null && !isCustodianEligibleType(location.locationType())) {
+                throw ApiException.validation(
+                        "Location Custodian can only be assigned to ROOM, STORAGE_AREA, or OTHER locations.",
+                        Map.of("field", "locationType", "locationType", location.locationType().name())
+                );
+            }
+
+            LocationCustodianDto before = locationRepository.findCustodian(connection, locationId)
+                    .orElseThrow(() -> ApiException.notFound("Location not found."));
+            if (Objects.equals(before.custodianUserId(), request.custodianUserId())) {
+                return before;
+            }
+
+            LocationCustodianDto updated = locationRepository.assignCustodian(
+                    connection, locationId, request.custodianUserId(), principal.userId(), now);
+
+            Map<String, Object> beforeMap = new LinkedHashMap<>();
+            beforeMap.put("locationId", locationId);
+            beforeMap.put("locationCustodianUserId", before.custodianUserId());
+            Map<String, Object> afterMap = new LinkedHashMap<>();
+            afterMap.put("locationId", locationId);
+            afterMap.put("locationCustodianUserId", updated.custodianUserId());
+
+            auditWriter.append(connection, AuditEvent.builder()
+                    .occurredAt(now)
+                    .actorType("USER")
+                    .actingUserId(principal.userId())
+                    .institutionalPersonId(principal.institutionalPersonId())
+                    .category(AuditCategory.BUSINESS)
+                    .actionType("LOCATION_CUSTODIAN_UPDATED")
+                    .targetEntityType(TARGET_ENTITY_TYPE)
+                    .targetEntityId(String.valueOf(locationId))
+                    .beforeSummary(beforeMap)
+                    .afterSummary(afterMap)
+                    .reason(reason)
+                    .requestId(requestId)
+                    .build());
+
+            return updated;
+        });
+    }
+
+    private void authorizeLocationCustodianMutation(AuthenticatedPrincipal principal, long locationId, String requestId) {
+        if (principal != null) {
+            if (authorizationService.evaluate(
+                    principal, Permission.ORG_POLICY_MANAGE, ResourceScope.global(), SeparationOfDutiesContext.none()
+            ).allowed()) {
+                return;
+            }
+            if (authorizationService.evaluate(
+                    principal, Permission.LOCATION_CUSTODIAN_CHANGE, ResourceScope.global(),
+                    SeparationOfDutiesContext.none()
+            ).allowed()) {
+                return;
+            }
+        }
+        // Fail closed through AuthorizationService so exact denial audit (401/403) is persisted
+        authorizationService.requireAuthorized(
+                principal,
+                Permission.ORG_POLICY_MANAGE,
+                ResourceScope.global(),
+                SeparationOfDutiesContext.none(),
+                TARGET_ENTITY_TYPE,
+                String.valueOf(locationId),
+                requestId
+        );
+    }
+
+    private static boolean isCustodianEligibleType(LocationType type) {
+        return type == LocationType.ROOM || type == LocationType.STORAGE_AREA || type == LocationType.OTHER;
     }
 
     private void ensureNotDescendant(Connection connection, long targetLocationId, LocationRecord proposedParent) {

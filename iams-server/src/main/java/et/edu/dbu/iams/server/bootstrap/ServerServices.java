@@ -30,6 +30,7 @@ import et.edu.dbu.iams.server.integration.ActiveCustodyQuery;
 import et.edu.dbu.iams.server.integration.AssetCategoryDirectory;
 import et.edu.dbu.iams.server.integration.AssetTypeInventoryReferenceQuery;
 import et.edu.dbu.iams.server.integration.DefaultAssetTypeInventoryReferenceQuery;
+import et.edu.dbu.iams.server.integration.DefaultLocationInventoryReferenceQuery;
 import et.edu.dbu.iams.server.integration.DepartmentDirectory;
 import et.edu.dbu.iams.server.integration.EscalationQueueGateway;
 import et.edu.dbu.iams.server.integration.FailClosedActiveCustodyQuery;
@@ -318,6 +319,9 @@ public record ServerServices(
         LocationService locationService = new LocationService(
                 txManager,
                 locationRepository,
+                new DefaultLocationInventoryReferenceQuery(),
+                accountRepository,
+                roleRepository,
                 authorizationService,
                 auditWriter,
                 clock
