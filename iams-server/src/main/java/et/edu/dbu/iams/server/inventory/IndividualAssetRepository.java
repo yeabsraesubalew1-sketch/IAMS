@@ -22,6 +22,7 @@ import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -189,6 +190,38 @@ public class IndividualAssetRepository {
             }
         } catch (SQLException ex) {
             throw InventorySqlSupport.translateException("Failed to load individual asset.", ex);
+        }
+    }
+
+    /**
+     * Non-locking lookup of current {@code location_id} values for {@code assetIds}, used strictly as a
+     * pre-read hint so SPI gateways can lock physical {@code location} rows in ascending
+     * {@code location_id} order before locking {@code individual_asset} rows. Callers MUST verify after
+     * locking assets that no asset moved into an unlocked location concurrently.
+     */
+    public Map<Long, Long> findLocationsByAssetIds(Connection connection, List<Long> assetIds) {
+        Objects.requireNonNull(connection, "connection must not be null");
+        if (assetIds == null || assetIds.isEmpty()) {
+            return Map.of();
+        }
+        Set<Long> sortedUnique = new LinkedHashSet<>(assetIds.stream().sorted().toList());
+        String placeholders = sortedUnique.stream().map(id -> "?").collect(Collectors.joining(", "));
+        String sql = "SELECT asset_id, location_id FROM individual_asset WHERE asset_id IN ("
+                + placeholders + ") ORDER BY asset_id ASC";
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            int idx = 1;
+            for (Long id : sortedUnique) {
+                stmt.setLong(idx++, id);
+            }
+            try (ResultSet rs = stmt.executeQuery()) {
+                Map<Long, Long> locations = new LinkedHashMap<>();
+                while (rs.next()) {
+                    locations.put(rs.getLong("asset_id"), rs.getLong("location_id"));
+                }
+                return Collections.unmodifiableMap(locations);
+            }
+        } catch (SQLException ex) {
+            throw InventorySqlSupport.translateException("Failed to load individual asset locations.", ex);
         }
     }
 
@@ -365,14 +398,14 @@ public class IndividualAssetRepository {
 
         long totalElements = executeCount(connection, "SELECT COUNT(*) " + DTO_FROM_JOINS + where, params);
         int totalPages = totalElements == 0 ? 0 : (int) ((totalElements + size - 1) / size);
-        int offset = page * size;
+        long offset = (long) page * (long) size;
 
         String querySql = DTO_SELECT + where + " ORDER BY ia.asset_id DESC LIMIT ? OFFSET ?";
         List<IndividualAssetDto> items = new ArrayList<>();
         try (PreparedStatement stmt = connection.prepareStatement(querySql)) {
             int idx = bindParams(stmt, params);
             stmt.setInt(idx++, size);
-            stmt.setInt(idx, offset);
+            stmt.setLong(idx, offset);
             try (ResultSet rs = stmt.executeQuery()) {
                 while (rs.next()) {
                     items.add(mapDto(rs));

@@ -1,28 +1,45 @@
 package et.edu.dbu.iams.server.inventory;
 
 import et.edu.dbu.iams.contracts.ApiErrorCodes;
+import et.edu.dbu.iams.contracts.OrganizationStatus;
 import et.edu.dbu.iams.contracts.StockLedgerEntryDto;
 import et.edu.dbu.iams.contracts.StockMovementType;
 import et.edu.dbu.iams.server.error.ApiException;
 import et.edu.dbu.iams.server.integration.StockLedgerGateway;
+import et.edu.dbu.iams.server.organization.LocationRecord;
+import et.edu.dbu.iams.server.organization.LocationRepository;
 
 import java.sql.Connection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
- * Concrete M04 implementation of {@link StockLedgerGateway} enforcing movement-specific rules,
- * {@code bucket_id ASC} locking, {@link Math#addExact} overflow checks, projection integrity,
+ * Concrete M04 implementation of {@link StockLedgerGateway} enforcing global lock hierarchy
+ * ({@code location (ASC) -> quantity_stock_bucket (ASC) -> quantity_stock_ledger}), active-location
+ * validation for positive/retained stock, {@link Math#addExact} overflow checks, projection integrity,
  * and paired two-bucket conservation for {@code TRANSFER}, {@code ALLOCATION}, and {@code RETURN}.
  */
 public final class JdbcStockLedgerGateway implements StockLedgerGateway {
 
     private final QuantityStockRepository quantityStockRepository;
+    private final LocationRepository locationRepository;
 
     public JdbcStockLedgerGateway(QuantityStockRepository quantityStockRepository) {
+        this(quantityStockRepository, new LocationRepository());
+    }
+
+    public JdbcStockLedgerGateway(
+            QuantityStockRepository quantityStockRepository,
+            LocationRepository locationRepository
+    ) {
         this.quantityStockRepository = Objects.requireNonNull(
                 quantityStockRepository, "quantityStockRepository must not be null");
+        this.locationRepository = Objects.requireNonNull(
+                locationRepository, "locationRepository must not be null");
     }
 
     @Override
@@ -42,9 +59,41 @@ public final class JdbcStockLedgerGateway implements StockLedgerGateway {
 
         validateSingleMovementRules(command);
 
+        QuantityStockBucketRecord preReadBucket = quantityStockRepository
+                .findBucketRecordById(connection, command.bucketId())
+                .orElseThrow(() -> ApiException.notFound("Quantity stock bucket not found."));
+
+        LocationRecord lockedLocation = locationRepository
+                .lockByIdForUpdate(connection, preReadBucket.locationId())
+                .orElseThrow(() -> ApiException.notFound("Physical location not found."));
+
         QuantityStockBucketRecord lockedBucket = quantityStockRepository
                 .lockBucketByIdForUpdate(connection, command.bucketId())
                 .orElseThrow(() -> ApiException.notFound("Quantity stock bucket not found."));
+
+        if (lockedBucket.locationId() != preReadBucket.locationId()) {
+            throw new ApiException(
+                    409,
+                    ApiErrorCodes.CONFLICT,
+                    "Stock bucket location changed concurrently; retry transaction.",
+                    Map.of("bucketId", lockedBucket.bucketId())
+            );
+        }
+
+        long resultingOnHand = (long) lockedBucket.onHandQuantity() + command.quantityDelta();
+        long resultingReserved = (long) lockedBucket.reservedQuantity() + command.reservedDelta();
+        if (lockedLocation.status() != OrganizationStatus.ACTIVE
+                && (command.quantityDelta() > 0
+                || command.reservedDelta() != 0
+                || resultingOnHand > 0
+                || resultingReserved > 0)) {
+            throw new ApiException(
+                    409,
+                    ApiErrorCodes.CONFLICT,
+                    "Physical location is archived and cannot receive or retain active quantity stock.",
+                    Map.of("locationId", lockedLocation.locationId(), "bucketId", lockedBucket.bucketId())
+            );
+        }
 
         StockLedgerEntryRecord entry = quantityStockRepository.applyLockedBucketMovement(
                 connection,
@@ -106,6 +155,30 @@ public final class JdbcStockLedgerGateway implements StockLedgerGateway {
             );
         }
 
+        Map<Long, QuantityStockBucketRecord> preReadBuckets = quantityStockRepository.findBucketRecordsByIds(
+                connection,
+                List.of(command.sourceBucketId(), command.destinationBucketId())
+        );
+        QuantityStockBucketRecord preSource = preReadBuckets.get(command.sourceBucketId());
+        if (preSource == null) {
+            throw ApiException.notFound("Source quantity stock bucket not found.");
+        }
+        QuantityStockBucketRecord preDestination = preReadBuckets.get(command.destinationBucketId());
+        if (preDestination == null) {
+            throw ApiException.notFound("Destination quantity stock bucket not found.");
+        }
+
+        // Canonical ascending location_id ASC -> bucket_id ASC lock order prevents deadlocks
+        Set<Long> sortedLocationIds = new TreeSet<>();
+        sortedLocationIds.add(preSource.locationId());
+        sortedLocationIds.add(preDestination.locationId());
+        Map<Long, LocationRecord> lockedLocations = new LinkedHashMap<>();
+        for (Long locationId : sortedLocationIds) {
+            LocationRecord lockedLoc = locationRepository.lockByIdForUpdate(connection, locationId)
+                    .orElseThrow(() -> ApiException.notFound("Physical location not found."));
+            lockedLocations.put(locationId, lockedLoc);
+        }
+
         // Canonical ascending bucket_id lock order prevents lock-order inversions
         Map<Long, QuantityStockBucketRecord> locked = quantityStockRepository.lockBucketsByIdsAscendingForUpdate(
                 connection,
@@ -119,6 +192,45 @@ public final class JdbcStockLedgerGateway implements StockLedgerGateway {
         QuantityStockBucketRecord destinationBucket = locked.get(command.destinationBucketId());
         if (destinationBucket == null) {
             throw ApiException.notFound("Destination quantity stock bucket not found.");
+        }
+        if (sourceBucket.locationId() != preSource.locationId()
+                || destinationBucket.locationId() != preDestination.locationId()) {
+            throw new ApiException(
+                    409,
+                    ApiErrorCodes.CONFLICT,
+                    "Stock bucket location changed concurrently; retry transaction.",
+                    Map.of(
+                            "sourceBucketId", sourceBucket.bucketId(),
+                            "destinationBucketId", destinationBucket.bucketId()
+                    )
+            );
+        }
+
+        LocationRecord destinationLocation = lockedLocations.get(destinationBucket.locationId());
+        if (destinationLocation.status() != OrganizationStatus.ACTIVE) {
+            throw new ApiException(
+                    409,
+                    ApiErrorCodes.CONFLICT,
+                    "Destination physical location is archived and cannot receive quantity stock.",
+                    Map.of(
+                            "locationId", destinationLocation.locationId(),
+                            "bucketId", destinationBucket.bucketId()
+                    )
+            );
+        }
+        LocationRecord sourceLocation = lockedLocations.get(sourceBucket.locationId());
+        if (sourceLocation.status() != OrganizationStatus.ACTIVE
+                && ((long) sourceBucket.onHandQuantity() - command.quantity() > 0
+                || sourceBucket.reservedQuantity() > 0)) {
+            throw new ApiException(
+                    409,
+                    ApiErrorCodes.CONFLICT,
+                    "Source physical location is archived and cannot retain active quantity stock.",
+                    Map.of(
+                            "locationId", sourceLocation.locationId(),
+                            "bucketId", sourceBucket.bucketId()
+                    )
+            );
         }
 
         if (sourceBucket.assetTypeId() != destinationBucket.assetTypeId()) {

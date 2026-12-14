@@ -1,8 +1,8 @@
 # IAMS — M04 Database Design
 ## Inventory State & Stock Ledger Schema, Invariants, and Least-Privilege Grants
 
-**Planned Migration Artifact:**
-- `iams-server/src/main/resources/db/migration/V7__inventory_state_and_stock_ledger.sql` *(Owner-approved `OD-M04-09`: `V6__location_custodian_integration.sql` is implemented and verified in M02 prior to planned `V7`; Flyway `outOfOrder` remains `false`)*
+**Implemented Migration Artifact:**
+- `iams-server/src/main/resources/db/migration/V7__inventory_state_and_stock_ledger.sql` *(Implemented; `V1`–`V6` unmodified; Flyway `outOfOrder = false`)*
 
 **Existing Migrations (`V1`–`V6`, Unmodified by M04):**
 - `V1__init_infrastructure.sql` (M00 — Unmodified)
@@ -22,7 +22,7 @@
 
 ---
 
-## 2. Proposed Table Definitions (`V7__inventory_state_and_stock_ledger.sql`)
+## 2. Implemented Table Definitions (`V7__inventory_state_and_stock_ledger.sql`)
 
 ### 2.1 `individual_asset` (Owner: M04)
 Stores one row per uniquely tagged `INDIVIDUALLY_TRACKED` physical unit. Derived Availability is **never** stored as a column.
@@ -191,9 +191,9 @@ CONSTRAINT chk_qsl_adjustment_rules CHECK (
 ### 3.2 Projection Integrity & Recovery
 - `QuantityStockRepository` (invoked exclusively by `InventoryRegistrationService` for `RECEIPT` and `StockLedgerGateway` for M05–M10 movements) is the **sole** component permitted to update `quantity_stock_bucket.on_hand_quantity` and `reserved_quantity`.
 - Every projection update runs inside `TransactionManager` under `SELECT ... FROM quantity_stock_bucket WHERE bucket_id = ? FOR UPDATE`, paired atomically with `INSERT INTO quantity_stock_ledger`.
-- Integrity verification compares `bucket.on_hand_quantity == SUM(ledger.quantity_delta)` and `bucket.reserved_quantity == SUM(ledger.reserved_delta)` for `bucket_id`. Any mismatch fails closed (logged server-side, `500`/`409` without silent auto-repair) and requires an explicit, audited administrator-authorized repair procedure.
+- Integrity verification (`verifyProjectionMatchesLedger`) executes an InnoDB locking current read (`SELECT quantity_delta, reserved_delta FROM quantity_stock_ledger WHERE bucket_id = ? ORDER BY ledger_entry_id ASC FOR SHARE`, permitted under `SELECT, INSERT` runtime grants) after ledger `INSERT` and before the bucket `UPDATE`, accumulating `long` (`BIGINT`) totals using `Math.addExact` to prevent stale `REPEATABLE READ` snapshot false positives and cross-bucket gap-lock deadlocks while keeping same-bucket movements serialized. Any mismatch fails closed (`409 CONFLICT` without silent auto-repair), rolls back atomically, and requires an explicit, audited administrator-authorized repair procedure.
 
-### 3.3 Planned Runtime Grants (`02-grant-runtime-privileges.sql`)
+### 3.3 Runtime Grants (`02-grant-runtime-privileges.sql`)
 For both `iams` and `iams_test` schemas (`iams_runtime`):
 - `individual_asset`: `SELECT, INSERT, UPDATE` (**NO `DELETE`**)
 - `quantity_stock_bucket`: `SELECT, INSERT, UPDATE` (**NO `DELETE`**)

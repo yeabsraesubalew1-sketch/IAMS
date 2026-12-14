@@ -2,7 +2,7 @@
 ## Decision Log & Cross-Module Coordination Registry
 
 **Module:** `M04 — Inventory State & Stock Ledger`  
-**Governance Rule:** Decisions marked **`Owner-approved`** reflect explicit owner direction. Cross-module coordination changes in M01, M02, and M03 were implemented and test-verified in the Coordination Pass (`docs/cross-module/m04-coordination-readiness-report.md`); M04 implementation awaits formal review/acceptance of those coordination changes and explicit M04 implementation authorization.
+**Status Note (Updated 2026-12-14):** All M04 architectural decisions below were incorporated into the M04 implementation and subsequent Correction & Finalization Pass (**M04 implemented, awaiting owner acceptance** — see [m04-implementation-report.md](./m04-implementation-report.md)). Historical **`Owner-approved`** and coordination-pass provenance labels are preserved below.
 
 ---
 
@@ -35,31 +35,31 @@
 - **Decision:** Always initialize `operational_state = IN_SERVICE`; default `asset_condition = NEW` when omitted; allow `{NEW, GOOD, FAIR}` for `PURCHASE`/`DONATION`/`TRANSFER_IN`/`OTHER` and `{NEW, GOOD, FAIR, DAMAGED, UNUSABLE}` for `OPENING_INVENTORY`.
 
 ### `OD-M04-08`: Location Type Preservation, Active Location Requirement & M02 Archive Guard
-- **Status:** **Owner-approved; M02 SPI Coordination Implemented & Test-Verified** *(Concrete `JdbcLocationInventoryReferenceQuery` deferred to M04; pending coordination review/acceptance)*
+- **Status:** **Owner-approved & Implemented in M02 + M04 (Hardened in Correction Pass)**
 - **Decision:**
   1. Preserve M02's accepted `LocationType` enum (`SITE`, `BUILDING`, `FLOOR`, `ROOM`, `STORAGE_AREA`, `OTHER`); do **not** add `LABORATORY`, `WORKSHOP`, or `OUTDOOR_AREA` (represent those via `OTHER` and descriptive fields).
-  2. Require `ACTIVE` `location_id`s locked `FOR UPDATE` in sorted `location_id ASC` order during M04 registration/stock receipt (preserving request item order in response), and initialize `responsible_department_id = NULL` (Central Institutional Pool).
-  3. Adopt the location archive guard: M02 owns `LocationInventoryReferenceQuery` and invokes `inventoryReferenceQuery.hasActiveInventory(connection, locationId)` inside `LocationService.archiveLocation` under `location_hierarchy_lock → location FOR UPDATE` (failing with `409 CONFLICT` if `true`). Pre-M04 behavior is handled by `DefaultLocationInventoryReferenceQuery` (checking M04 table presence via `information_schema.TABLES`, failing `503` if half-present, and executing indexed `FOR UPDATE` current reads in `quantity_stock_bucket → individual_asset` order once M04 tables exist), and M04 will provide/wire `JdbcLocationInventoryReferenceQuery` once `V7` exists.
-  4. `M02OrganizationAndLocationsIT` `@Order(8)` verifies `idx_qsb_location`/`idx_ind_asset_location` `EXPLAIN` plans and `REPEATABLE READ` earlier-snapshot current-read enforcement; full live-table wiring waits for `V7` in M04.
+  2. Require `ACTIVE` `location_id`s locked `FOR UPDATE` in sorted `location_id ASC` order during M04 registration/stock receipt (preserving request item order in response) and across M04 SPI mutation boundaries (`InventoryAssetLifecycleGateway`, `StockLedgerGateway`), initializing `responsible_department_id = NULL` (Central Institutional Pool).
+  3. Adopt the location archive guard: M02 owns `LocationInventoryReferenceQuery` and invokes `inventoryReferenceQuery.hasActiveInventory(connection, locationId)` inside `LocationService.archiveLocation` under `location_hierarchy_lock → location FOR UPDATE` (failing with `409 CONFLICT` if `true`). Concrete M04 implementation `JdbcLocationInventoryReferenceQuery` is wired in `ServerServices` and executes indexed `FOR UPDATE` current reads in `quantity_stock_bucket → individual_asset` order against `V7` tables.
+  4. Verified against live `V7` tables in `M04InventoryAndStockLedgerIT` (`@Order(5)`, `@Order(10)`) including `REPEATABLE READ` earlier-snapshot archive checks and active-location SPI rejection.
 
 ### `OD-M04-09`: Flyway `V6` / `V7` Sequencing & M02 Deferred Location Custodian
-- **Status:** **Owner-approved; M02 `V6` Implemented & Test-Verified** *(Pending coordination review/acceptance before M04 `V7` begins)*
-- **Decision:** `V6__location_custodian_integration.sql` (implemented and verified in M02 with `LocationCustodianDto`, `AssignLocationCustodianRequest`, `GET`/`PUT /api/v1/locations/{id}/custodian`, `fk_location_custodian`, and `chk_location_custodian_type`) strictly precedes `V7__inventory_state_and_stock_ledger.sql`. Flyway `outOfOrder` remains `false`.
+- **Status:** **Owner-approved & Implemented (`V6` in M02, `V7` in M04; `V1`–`V6` Unmodified)**
+- **Decision:** `V6__location_custodian_integration.sql` (implemented and verified in M02) strictly precedes `V7__inventory_state_and_stock_ledger.sql` (implemented in M04). Flyway `outOfOrder` remains `false`.
 
 ### `OD-M04-10`: Single Outer Transaction & M03 Split-Phase Audit Ordering
-- **Status:** **Owner-approved; M03 Split-Phase Gateway Implemented & Test-Verified** *(Pending coordination review/acceptance before M04 implementation)*
-- **Decision:** M04 owns the single outer `TransactionManager` transaction (`autoCommit = false`). `AcquisitionRegistrationGateway` / `JdbcAcquisitionRegistrationGateway` have been coordinated into split phases: Phase 1 `lockAndConsumeRegistrableQuantity(...)` locks `asset_type → acquisition → acquisition_line`, updates M03 state, and returns an immutable `AcquisitionRegistrationConsumptionResult` (with `PendingRegistrationAudit` descriptors) without calling `auditWriter.append(...)`; Phase 2 `appendRegistrationAudits(...)` constructs and appends M03 audit events via `AuditWriter` **exactly once** on the exact same `Connection`, actor, and `requestId` after M04 inventory/ledger writes succeed (`M03CatalogueAndAcquisitionsIT` `@Order(10)` verifies same-connection, single-use, context-binding, and full atomic rollback on Phase-2 audit failure).
+- **Status:** **Owner-approved & Implemented across M03/M04**
+- **Decision:** M04 owns the single outer `TransactionManager` transaction (`autoCommit = false`). `AcquisitionRegistrationGateway` / `JdbcAcquisitionRegistrationGateway` run in two phases (`lockAndConsumeRegistrableQuantity` -> M04 writes -> `appendRegistrationAudits` once on the exact same `Connection`, actor, and `requestId` -> M04 audit events), verified end-to-end in `M03CatalogueAndAcquisitionsIT` `@Order(10)` and `M04InventoryAndStockLedgerIT`.
 
 ### `OD-M04-11`: Complete Canonical Global Lock Hierarchy & Deadlock Policy
-- **Status:** **Owner-approved (Design Correction Pass 2)**
-- **Decision:** Enforce the 15-level top-down hierarchy (`governance_lock → user_account (user_id ASC) → asset_category → asset_type → acquisition_code_sequence → acquisition → acquisition_line → acquisition_correction_note → location_hierarchy_lock → location (location_id ASC) → department (department_id ASC) → quantity_stock_bucket (bucket_id ASC) → individual_asset (asset_id ASC) → quantity_stock_ledger (INSERT) → audit_log (INSERT)`), which prevents lock-order inversions among participating operations (including future M05–M10 SPI callers) without claiming MySQL can never report a deadlock. Deadlocks/timeouts roll back the entire outer transaction without blind sub-operation retries (no `Idempotency-Key` header exists in current API contracts).
+- **Status:** **Owner-approved & Enforced in M00–M04 (Relatively Ordered Per Transaction)**
+- **Decision:** Enforce the 15-level top-down hierarchy (`governance_lock → user_account (user_id ASC) → asset_category → asset_type → acquisition_code_sequence → acquisition → acquisition_line → acquisition_correction_note → location_hierarchy_lock → location (location_id ASC) → department (department_id ASC) → quantity_stock_bucket (bucket_id ASC) → individual_asset (asset_id ASC) → quantity_stock_ledger (INSERT / FOR SHARE) → audit_log (INSERT)`). Each transaction orders the subset of lock classes it actually acquires without acquiring unrelated earlier locks (and M04 registration / SPIs explicitly do **not** acquire M02's `location_hierarchy_lock`), preventing lock-order inversions among participating operations (including future M05–M10 SPI callers) without claiming MySQL can never report a deadlock. Deadlocks/timeouts roll back the entire outer transaction without blind sub-operation retries.
 
 ### `OD-M04-12`: Inventory Search, Filtering & Stable Ledger Pagination
 - **Status:** **Owner-approved (Design Correction Pass 2)**
 - **Decision:** Default `size = 25`, max `size = 100`, `page >= 0`; ledger queries always order deterministically with `ledger_entry_id` as the unique tie-breaker (`ORDER BY occurred_at_utc DESC, ledger_entry_id DESC` or `ASC`).
 
 ### `OD-M04-13`: M04 Permission Mapping & Central Pool Visibility (M01 Coordination)
-- **Status:** **Owner-approved & M01 Coordination Implemented & Test-Verified** *(Pending coordination review/acceptance before M04 implementation)*
+- **Status:** **Owner-approved & Implemented across M01 + M04**
 - **Decision (Reusing Existing M01 Permissions — No New `Permission` Constants):**
   - Individual asset registration & quantity stock receipt reuse `Permission.ASSET_CATALOGUE_MANAGE` via `AuthorizationService.authorizeCentralPoolIntake(principal, categoryId, ...)`.
   - Inventory & stock reads reuse `Permission.ALLOCATION_READ` via `AuthorizationService.authorizeInventoryRead(...)` (single object) and `AuthorizationService.authorizeInventoryCollectionQuery(...)` -> `InventoryCollectionScope.appendSqlPredicate(...)` (SQL-enforced list queries).
@@ -73,7 +73,8 @@
 - **Decision:** `iams_runtime` receives `SELECT, INSERT, UPDATE` (no `DELETE`) on `individual_asset` and `quantity_stock_bucket`, and `SELECT, INSERT` only (no `UPDATE`, no `DELETE`) on `quantity_stock_ledger`.
 
 ### `OD-M04-15`: Consolidated Remaining Open Items & Authorization Gate
-- **Status:** **Coordination Implemented & Verified; M04 Implementation Pending Review & Explicit Kickoff Authorization**
-- **Remaining Pre-M04 / M04 Gates:**
-  1. Independent review & acceptance of the M01 (`OD-M04-13`), M02 (`LocationInventoryReferenceQuery` + `V6`), and M03 (split-phase `AcquisitionRegistrationGateway`) coordination changes documented in `docs/cross-module/m04-coordination-readiness-report.md`.
-  2. M04 implementation of concrete `V7__inventory_state_and_stock_ledger.sql` tables, `JdbcLocationInventoryReferenceQuery`, `JdbcActiveCustodyQuery`, `JdbcAssetTypeInventoryReferenceQuery`, inventory services/servlets, and end-to-end M04 MySQL + desktop tests in a dedicated M04 implementation phase (`docs/prompts/M04-implementation-kickoff.md`).
+- **Status:** **M04 Prerequisites & Implementation Complete (Correction Pass Finalized) — Awaiting Owner Acceptance**
+- **Reconciled Status:**
+  1. Pre-M04 cross-module coordination in M01 (`OD-M04-13`), M02 (`LocationInventoryReferenceQuery` + `V6`), and M03 (split-phase `AcquisitionRegistrationGateway`) was completed and verified.
+  2. M04 implementation (`V7__inventory_state_and_stock_ledger.sql`, concrete M01/M02/M03 SPIs, `InventoryAssetLifecycleGateway`, `StockLedgerGateway`, `InventoryRegistrationService`, `InventoryQueryService`, servlets, desktop `InventoryViewPane`, and full MySQL + desktop tests) and the Correction & Finalization Pass (P1 ledger reconciliation current-read fix, P1 active-location SPI invariant, P2 `long` pagination offset fix) are complete (`docs/m04-implementation-report.md`).
+  3. **Only remaining gate:** Formal owner review and acceptance of M04 (plus live Tomcat deployment / native Linux build verification if required beyond embedded servlet/MySQL ITs). M05+ work remains unstarted pending M04 acceptance.

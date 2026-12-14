@@ -9,9 +9,10 @@ import java.time.Instant;
 
 /**
  * M04-owned transactional SPI boundary through which M05–M10 post stock ledger movements.
- * Enforces {@code bucket_id ASC FOR UPDATE} locking, projection-to-ledger-sum integrity,
- * {@link Math#addExact} overflow safety, and paired two-bucket conservation for {@code TRANSFER},
- * {@code ALLOCATION}, and {@code RETURN}.
+ * Enforces {@code location_id ASC FOR UPDATE -> bucket_id ASC FOR UPDATE} lock ordering,
+ * active physical-location validation for stock increases/retaining locations,
+ * projection-to-ledger-sum integrity, {@link Math#addExact} overflow safety, and paired
+ * two-bucket conservation for {@code TRANSFER}, {@code ALLOCATION}, and {@code RETURN}.
  */
 public interface StockLedgerGateway {
 

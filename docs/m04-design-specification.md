@@ -4,9 +4,9 @@
 **Project:** Institutional Asset Management System (IAMS), Release 1.0  
 **Institution:** Debre Berhan University  
 **Module:** `M04 — Inventory State & Stock Ledger`  
-**Phase:** Design Phase (Documentation Only — No Production Code, Migration, or Test Modifications)  
-**Authoritative Baseline:** Post-M03 baseline + Cross-Module Coordination Pass (M00–M03 intact; `V1`–`V6` active, including M02 `V6__location_custodian_integration.sql`)  
-**Status:** **Design Reconciled with Coordination Pass; Pending Coordination Review & M04 Implementation Authorization** *(M01/M02/M03 coordination APIs and `V6` are implemented and test-verified; M04 implementation must not begin until coordination review/acceptance and explicit M04 kickoff approval.)*
+**Phase:** Implemented + Correction & Finalization Pass Complete (**M04 Implemented, Awaiting Owner Acceptance**)  
+**Authoritative Baseline:** Accepted M00–M02 + M03 + Coordinated M01/M02/M03 Prerequisites (`V1`–`V6` preserved unmodified; `V7__inventory_state_and_stock_ledger.sql` implemented)  
+**Status:** **M04 Implemented & Correction Pass Complete — Awaiting Owner Acceptance** *(M04 Slices 1–5 plus P1/P2 correction-pass fixes are implemented and verified against MySQL 8.0.44; historical design & coordination-pass provenance preserved below. See [m04-implementation-report.md](./m04-implementation-report.md).)*
 
 ---
 
@@ -63,7 +63,7 @@ Inspected directly in M00–M03 source code:
   2. M04 completes its sorted `location` locks, `individual_asset` / `quantity_stock_bucket` / `quantity_stock_ledger` writes, and prepares M04 `AuditEvent`s on the same `Connection`.
   3. Phase 2 (`AcquisitionRegistrationGateway.appendRegistrationAudits`): Before committing, M04 invokes M03-owned `appendRegistrationAudits(Connection, AcquisitionRegistrationConsumptionResult, AuthenticatedPrincipal, String requestId)` on the exact same `Connection`. M03 exclusively constructs and appends `ASSET_TYPE_MODE_LOCKED` / `ACQUISITION_REGISTRATION_CONSUMED` via M03's `AuditWriter` **exactly once** per consumption result (enforcing matching `Connection`, `actorUserId`, and `requestId` and rejecting reuse via `consumeAppendToken()`), strictly after all state and ledger writes, followed by M04's audit inserts.
   4. Any audit append failure throws and aborts M04's outer `TransactionManager` transaction, rolling back all M03 + M04 state and audit rows atomically. No independent commit, second connection, asynchronous append, or blind retry is permitted.
-- **Readiness Status:** M03 unit/MySQL contract and `M03CatalogueAndAcquisitionsIT` (`@Order(10)`) pass; end-to-end M04 + M03 live registration verification completes during M04 implementation after coordination review/acceptance.
+- **Readiness & Implementation Status:** M03 unit/MySQL contract tests, `M03CatalogueAndAcquisitionsIT` (`@Order(10)`), and live M04 + M03 registration integration tests (`M04InventoryAndStockLedgerIT`) are implemented and passing.
 
 ### 4.2 M02 Location Lifecycle Coordination Contract
 Two independent guarantees are required across M02 (`location` lifecycle owner) and M04 (`individual_asset` / `quantity_stock_bucket` owner):
@@ -82,7 +82,7 @@ Two independent guarantees are required across M02 (`location` lifecycle owner) 
        2. `SELECT 1 FROM individual_asset WHERE location_id = ? AND operational_state <> 'RETIRED' LIMIT 1 FOR UPDATE` (`idx_ind_asset_location`)
        `LocationService.archiveLocation` invokes this SPI on its `TransactionManager` `Connection` **after** locking `location_hierarchy_lock → location (location_id FOR UPDATE)`, preserving `location_hierarchy_lock → location → quantity_stock_bucket → individual_asset` with zero lock-order inversion.
      - **Conflict Reporting:** On `true`, `LocationService.archiveLocation` throws `ApiException(409, ApiErrorCodes.CONFLICT, ...)` and rolls back cleanly.
-- **Readiness Status:** M02 SPI, `DefaultLocationInventoryReferenceQuery`, `V6`, and `M02OrganizationAndLocationsIT` (`@Order(8)`, `@Order(9)`) pass; M04 completes concrete `JdbcLocationInventoryReferenceQuery` wiring (or retains/replaces `DefaultLocationInventoryReferenceQuery`) and live-table concurrent archive/registration ITs once `V7` is implemented.
+- **Readiness & Implementation Status:** M02 SPI, `V6`, `M02OrganizationAndLocationsIT` (`@Order(8)`, `@Order(9)`), and live M04 `JdbcLocationInventoryReferenceQuery` wiring + archive-versus-registration tests against `V7` tables (`M04InventoryAndStockLedgerIT`) are implemented and passing. Active-location locking (`location_id ASC FOR UPDATE`) is also enforced across `InventoryAssetLifecycleGateway` and `StockLedgerGateway`.
 
 ### 4.3 Acquisition-Line Provenance & Inventory-Mode Verification
 Under `AcquisitionRegistrationGateway` locks (`asset_type → acquisition → acquisition_line`):
@@ -104,13 +104,13 @@ Under `AcquisitionRegistrationGateway` locks (`asset_type → acquisition → ac
 - `ADJUSTMENT` (M05/M09 via SPI): `quantity_delta <> 0`, `reserved_delta = 0`, `reason_code NOT NULL`, `reason_text NOT NULL`. Restricted to `AssetManager` (`!=` reporting `Inspector`).
 
 ### 5.2 Projection Integrity
-`QuantityStockRepository` is the exclusive writer of `quantity_stock_bucket.on_hand_quantity` and `reserved_quantity`. Every update executes under `bucket_id FOR UPDATE`, uses `Math.addExact`, and pairs atomically with `INSERT INTO quantity_stock_ledger`. Consistency verification compares projections against `SUM(quantity_delta)` / `SUM(reserved_delta)` (`BIGINT`); mismatches fail closed without silent auto-repair.
+`QuantityStockRepository` is the exclusive writer of `quantity_stock_bucket.on_hand_quantity` and `reserved_quantity`. Every update executes under `bucket_id FOR UPDATE`, uses `Math.addExact`, and pairs atomically with `INSERT INTO quantity_stock_ledger`. Consistency verification (`verifyProjectionMatchesLedger`) executes an InnoDB locking current read (`SELECT quantity_delta, reserved_delta FROM quantity_stock_ledger WHERE bucket_id = ? ORDER BY ledger_entry_id ASC FOR SHARE`, permitted under `iams_runtime`'s append-only `SELECT, INSERT` grant) after inserting the ledger movement and before updating `quantity_stock_bucket` (eliminating cross-bucket `FOR SHARE` gap-lock deadlocks), aggregating with exact `BIGINT` (`long`, `Math.addExact`) arithmetic so prior `REPEATABLE READ` snapshots cannot cause false mismatches while concurrent same-bucket movements stay serialized; real mismatches fail closed (`409 CONFLICT`) without silent auto-repair and roll back atomically.
 
 ---
 
 ## 6. Complete Canonical Global Lock Hierarchy & Deadlock Policy
 
-Every multi-lock transaction across M00–M04 (and future M05–M10) **must** acquire `FOR UPDATE` locks strictly top-down in this order (sorting multiple IDs ascending within each class):
+Every multi-lock transaction across M00–M04 (and future M05–M10) **must** preserve the relative ordering of whichever lock classes in this 15-level hierarchy it actually acquires (sorting multiple IDs ascending within each class). An operation is **not** required to acquire unrelated earlier lock classes; it simply never acquires an earlier-level lock class after holding a later-level lock class. In particular, **M04 registration and M04 SPI gateways intentionally do NOT acquire M02's `location_hierarchy_lock` (level 9)**, acquiring `location (level 10)` directly before bucket/asset locks:
 
 1. `governance_lock (singleton_id = 1)` *(Owner: M01)*
 2. `user_account (user_id ASC)` *(Owner: M01 — precedes `individual_asset` because `AccountLifecycleService.deactivateUser` locks `governance_lock → user_account → ActiveCustodyQuery(individual_asset)`)*
@@ -120,22 +120,22 @@ Every multi-lock transaction across M00–M04 (and future M05–M10) **must** ac
 6. `acquisition (acquisition_id ASC)` *(Owner: M03)*
 7. `acquisition_line (acquisition_line_id ASC)` *(Owner: M03)*
 8. `acquisition_correction_note (correction_note_id ASC)` *(Owner: M03)*
-9. `location_hierarchy_lock (singleton_id = 1)` *(Owner: M02)*
-10. `location (location_id ASC)` *(Owner: M02)*
+9. `location_hierarchy_lock (singleton_id = 1)` *(Owner: M02 — acquired by M02 hierarchy/archive operations only; never acquired by M04)*
+10. `location (location_id ASC)` *(Owner: M02 — locked by M04 registration and M04 SPIs before `quantity_stock_bucket` / `individual_asset`)*
 11. `department (department_id ASC)` *(Owner: M02)*
-12. `quantity_stock_bucket (bucket_id ASC)` *(Owner: M04 — precedes `individual_asset` when any future operation touches both)*
+12. `quantity_stock_bucket (bucket_id ASC)` *(Owner: M04 — precedes `individual_asset` when any operation touches both)*
 13. `individual_asset (asset_id ASC)` *(Owner: M04)*
-14. `quantity_stock_ledger (INSERT)` *(Owner: M04 — append-only)*
+14. `quantity_stock_ledger (INSERT / FOR SHARE)` *(Owner: M04 — append-only)*
 15. `audit_log (INSERT)` *(Owner: M00/M03/M04 — append-only; strictly after all state and ledger writes)*
 
-### 6.1 Operation-Level Verification Against Accepted M00–M03 & Planned M04 Operations
-- **M01 `AccountLifecycleService.deactivateUser`:** `governance_lock → user_account → individual_asset (asset_id ASC via JdbcActiveCustodyQuery) → audit_log`. *(Matches 1 → 2 → 13 → 15; zero conflict.)*
-- **M02 `LocationService` (create/update/parent-change):** `location_hierarchy_lock → location (location_id ASC) → audit_log`. *(Matches 9 → 10 → 15; zero conflict.)*
-- **M02 `LocationService.archiveLocation` (with `LocationInventoryReferenceQuery`):** `location_hierarchy_lock → location (location_id ASC) → quantity_stock_bucket (FOR UPDATE) → individual_asset (FOR UPDATE) → audit_log`. *(Matches 9 → 10 → 12 → 13 → 15; zero conflict.)*
-- **M03 `AssetTypeService` / `AcquisitionService` / `CorrectionAdjustmentService`:** Follows `asset_category → asset_type → acquisition_code_sequence → acquisition → acquisition_line → acquisition_correction_note → audit_log`. *(Matches 3..8 → 15; zero conflict.)*
-- **M04 Register Individual Assets (`POST /api/v1/inventory/assets`):** `asset_type → acquisition → acquisition_line → location (distinct location_id ASC FOR UPDATE) → individual_asset (INSERT) → M03/M04 audit_log (INSERT)` *(requires M03 split-phase coordination in Section 4.1 so `audit_log` stays at step 15; response preserves original request item order)*.
-- **M04 Record Stock Receipt (`POST /api/v1/inventory/stock-receipts`):** `asset_type → acquisition → acquisition_line → location (FOR UPDATE) → quantity_stock_bucket (bucket_id ASC FOR UPDATE) → quantity_stock_ledger (INSERT) → M03/M04 audit_log (INSERT)`.
-- **M04 Future Transfer / Adjustment SPIs (`StockLedgerGateway`):** `quantity_stock_bucket (bucket_id ASC FOR UPDATE) → quantity_stock_ledger (INSERT) → audit_log (INSERT)`. Future **M05–M10** implementations are **explicitly required** to follow this 15-level hierarchy whenever invoking M04 SPIs (with `bucket_id ASC` preceding `asset_id ASC` if both are touched).
+### 6.1 Operation-Level Verification Against Implemented M00–M04 Operations
+- **M01 `AccountLifecycleService.deactivateUser`:** `governance_lock → user_account → individual_asset (asset_id ASC via JdbcActiveCustodyQuery) → audit_log`. *(Orders subset 1 → 2 → 13 → 15; zero conflict.)*
+- **M02 `LocationService` (create/update/parent-change):** `location_hierarchy_lock → location (location_id ASC) → audit_log`. *(Orders subset 9 → 10 → 15; zero conflict.)*
+- **M02 `LocationService.archiveLocation` (with `JdbcLocationInventoryReferenceQuery`):** `location_hierarchy_lock → location (location_id ASC) → quantity_stock_bucket (FOR UPDATE) → individual_asset (FOR UPDATE) → audit_log`. *(Orders subset 9 → 10 → 12 → 13 → 15; zero conflict.)*
+- **M03 `AssetTypeService` / `AcquisitionService` / `CorrectionAdjustmentService`:** Orders subset `asset_category → asset_type → acquisition_code_sequence → acquisition → acquisition_line → acquisition_correction_note → audit_log`. *(Subset 3..8 → 15; zero conflict.)*
+- **M04 Register Individual Assets (`POST /api/v1/inventory/assets`):** `asset_type → acquisition → acquisition_line → location (distinct location_id ASC FOR UPDATE, without location_hierarchy_lock) → individual_asset (INSERT) → M03/M04 audit_log (INSERT)` *(requires M03 split-phase coordination in Section 4.1 so `audit_log` stays at step 15; response preserves original request item order; subset 4 → 6 → 7 → 10 → 13 → 15)*.
+- **M04 Record Stock Receipt (`POST /api/v1/inventory/stock-receipts`):** `asset_type → acquisition → acquisition_line → location (FOR UPDATE, without location_hierarchy_lock) → quantity_stock_bucket (bucket_id ASC FOR UPDATE) → quantity_stock_ledger (INSERT + FOR SHARE verification) → M03/M04 audit_log (INSERT)`. *(Subset 4 → 6 → 7 → 10 → 12 → 14 → 15.)*
+- **M04 State & Stock SPIs (`InventoryAssetLifecycleGateway`, `StockLedgerGateway`):** `InventoryAssetLifecycleGateway` locks affected `location (location_id ASC FOR UPDATE)` before `individual_asset (asset_id ASC FOR UPDATE)` (enforcing `ACTIVE` physical locations, with `lockActiveLocationsAndAssetsForUpdate` supporting pre-locked destination locations); `StockLedgerGateway` locks affected `location (location_id ASC FOR UPDATE)` before `quantity_stock_bucket (bucket_id ASC FOR UPDATE)` before `quantity_stock_ledger (INSERT + FOR SHARE verification)`. Future **M05–M10** implementations must preserve this relative ordering (`bucket_id ASC` preceding `asset_id ASC` if both are touched).
 
 ### 6.2 Deadlock, Timeout & Retry Policy
 - **Prevention:** Strict adherence to the 15-level hierarchy and ascending ID sub-ordering **prevents lock-order inversions among participating operations**, though it does **not** guarantee that MySQL InnoDB can never report a deadlock (e.g., from secondary-index gap/next-key locks or unexpected contention).

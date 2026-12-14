@@ -205,8 +205,8 @@ public record ServerServices(
                 acquisitionService,
                 acquisitionRegistrationGateway,
                 correctionAdjustmentService,
-                new JdbcInventoryAssetLifecycleGateway(new IndividualAssetRepository()),
-                new JdbcStockLedgerGateway(new QuantityStockRepository()),
+                new JdbcInventoryAssetLifecycleGateway(new IndividualAssetRepository(), new LocationRepository()),
+                new JdbcStockLedgerGateway(new QuantityStockRepository(), new LocationRepository()),
                 new InventoryRegistrationService(
                         transactionManager, new AcquisitionRepository(), new LocationRepository(),
                         new IndividualAssetRepository(), new QuantityStockRepository(),

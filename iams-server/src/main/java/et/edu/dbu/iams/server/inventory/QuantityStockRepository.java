@@ -129,6 +129,59 @@ public class QuantityStockRepository {
         }
     }
 
+    /**
+     * Non-locking lookup of a quantity stock bucket by ID, used strictly as a pre-read hint to
+     * determine affected {@code location_id}s before acquiring locks in global hierarchy order
+     * ({@code location ASC -> quantity_stock_bucket ASC}). Callers MUST re-verify {@code locationId}
+     * after locking both location and bucket.
+     */
+    public Optional<QuantityStockBucketRecord> findBucketRecordById(Connection connection, long bucketId) {
+        Objects.requireNonNull(connection, "connection must not be null");
+        String sql = "SELECT " + BUCKET_COLUMNS + " FROM quantity_stock_bucket WHERE bucket_id = ?";
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            stmt.setLong(1, bucketId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                return rs.next() ? Optional.of(mapBucketRecord(rs)) : Optional.empty();
+            }
+        } catch (SQLException ex) {
+            throw InventorySqlSupport.translateException("Failed to load quantity stock bucket.", ex);
+        }
+    }
+
+    /**
+     * Non-locking batch lookup of quantity stock buckets by ID, used strictly as a pre-read hint to
+     * determine affected {@code location_id}s before acquiring {@code location ASC -> bucket ASC} locks.
+     */
+    public Map<Long, QuantityStockBucketRecord> findBucketRecordsByIds(
+            Connection connection,
+            List<Long> bucketIds
+    ) {
+        Objects.requireNonNull(connection, "connection must not be null");
+        if (bucketIds == null || bucketIds.isEmpty()) {
+            return Map.of();
+        }
+        Set<Long> sortedUnique = new LinkedHashSet<>(bucketIds.stream().sorted().toList());
+        String placeholders = sortedUnique.stream().map(id -> "?").collect(Collectors.joining(", "));
+        String sql = "SELECT " + BUCKET_COLUMNS + " FROM quantity_stock_bucket WHERE bucket_id IN ("
+                + placeholders + ") ORDER BY bucket_id ASC";
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            int idx = 1;
+            for (Long id : sortedUnique) {
+                stmt.setLong(idx++, id);
+            }
+            try (ResultSet rs = stmt.executeQuery()) {
+                Map<Long, QuantityStockBucketRecord> found = new LinkedHashMap<>();
+                while (rs.next()) {
+                    QuantityStockBucketRecord record = mapBucketRecord(rs);
+                    found.put(record.bucketId(), record);
+                }
+                return Collections.unmodifiableMap(found);
+            }
+        } catch (SQLException ex) {
+            throw InventorySqlSupport.translateException("Failed to load quantity stock buckets.", ex);
+        }
+    }
+
     public Optional<QuantityStockBucketRecord> lockBucketByIdForUpdate(Connection connection, long bucketId) {
         String sql = "SELECT " + BUCKET_COLUMNS + " FROM quantity_stock_bucket WHERE bucket_id = ? FOR UPDATE";
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
@@ -174,42 +227,70 @@ public class QuantityStockRepository {
     /**
      * Verifies {@code bucket.onHandQuantity} and {@code bucket.reservedQuantity} match the exact
      * {@code BIGINT} ledger sums before applying an update, failing closed without silent auto-repair.
+     *
+     * <p>Uses {@code SELECT ... FOR SHARE} ordered by {@code ledger_entry_id ASC} (an InnoDB locking
+     * current read permitted under {@code iams_runtime}'s least-privilege {@code SELECT, INSERT}
+     * grant on append-only {@code quantity_stock_ledger}) rather than an ordinary non-locking
+     * {@code SUM(...)} aggregate so that even if the transaction established an earlier
+     * {@code REPEATABLE READ} consistent-read snapshot before acquiring the bucket lock, every
+     * committed ledger row for the bucket is observed accurately without false projection-mismatch
+     * conflicts. Because {@code quantity_stock_bucket} is already locked exclusively prior to this
+     * call, concurrent movements on the same bucket remain serialized in canonical
+     * {@code bucket -> ledger} order.
      */
     public void verifyProjectionMatchesLedger(Connection connection, QuantityStockBucketRecord lockedBucket) {
         Objects.requireNonNull(connection, "connection must not be null");
         Objects.requireNonNull(lockedBucket, "lockedBucket must not be null");
+        verifyProjectionMatchesLedgerExpected(
+                connection,
+                lockedBucket.bucketId(),
+                lockedBucket.onHandQuantity(),
+                lockedBucket.reservedQuantity()
+        );
+    }
 
+    private void verifyProjectionMatchesLedgerExpected(
+            Connection connection,
+            long bucketId,
+            int expectedOnHand,
+            int expectedReserved
+    ) {
         String sql = """
-                SELECT COALESCE(SUM(quantity_delta), 0) AS sum_qty,
-                       COALESCE(SUM(reserved_delta), 0) AS sum_res
+                SELECT quantity_delta, reserved_delta
                 FROM quantity_stock_ledger
                 WHERE bucket_id = ?
+                ORDER BY ledger_entry_id ASC
+                FOR SHARE
                 """;
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
-            stmt.setLong(1, lockedBucket.bucketId());
+            stmt.setLong(1, bucketId);
+            long ledgerOnHand = 0L;
+            long ledgerReserved = 0L;
             try (ResultSet rs = stmt.executeQuery()) {
-                if (!rs.next()) {
-                    throw new DatabaseException("Failed to aggregate stock ledger for bucket " + lockedBucket.bucketId(), null);
-                }
-                long ledgerOnHand = rs.getLong("sum_qty");
-                long ledgerReserved = rs.getLong("sum_res");
-                if (ledgerOnHand != lockedBucket.onHandQuantity() || ledgerReserved != lockedBucket.reservedQuantity()) {
-                    log.error(
-                            "Quantity stock projection mismatch on bucketId={}: bucket(onHand={}, reserved={}) vs ledger(sumQty={}, sumRes={})",
-                            lockedBucket.bucketId(),
-                            lockedBucket.onHandQuantity(),
-                            lockedBucket.reservedQuantity(),
-                            ledgerOnHand,
-                            ledgerReserved
-                    );
-                    throw new ApiException(
-                            409,
-                            ApiErrorCodes.CONFLICT,
-                            "Quantity stock projection integrity check failed; manual administrator reconciliation is required.",
-                            Map.of("bucketId", lockedBucket.bucketId())
-                    );
+                while (rs.next()) {
+                    ledgerOnHand = Math.addExact(ledgerOnHand, rs.getLong("quantity_delta"));
+                    ledgerReserved = Math.addExact(ledgerReserved, rs.getLong("reserved_delta"));
                 }
             }
+            if (ledgerOnHand != expectedOnHand || ledgerReserved != expectedReserved) {
+                log.error(
+                        "Quantity stock projection mismatch on bucketId={}: expected(onHand={}, reserved={}) vs ledger(sumQty={}, sumRes={})",
+                        bucketId,
+                        expectedOnHand,
+                        expectedReserved,
+                        ledgerOnHand,
+                        ledgerReserved
+                );
+                throw new ApiException(
+                        409,
+                        ApiErrorCodes.CONFLICT,
+                        "Quantity stock projection integrity check failed; manual administrator reconciliation is required.",
+                        Map.of("bucketId", bucketId)
+                );
+            }
+        } catch (ArithmeticException ex) {
+            throw new DatabaseException(
+                    "Stock ledger sum overflowed BIGINT bounds for bucket " + bucketId, ex);
         } catch (SQLException ex) {
             throw InventorySqlSupport.translateException("Failed to verify quantity stock projection integrity.", ex);
         }
@@ -218,6 +299,12 @@ public class QuantityStockRepository {
     /**
      * Exclusively applies a validated projection delta to a locked {@code quantity_stock_bucket}
      * and appends the corresponding row into {@code quantity_stock_ledger} atomically.
+     *
+     * <p>Appends the new ledger row first and immediately performs the {@code FOR SHARE} current-read
+     * sum check against {@code (newOnHand, newReserved)} before updating the bucket row so that no
+     * ledger {@code INSERT} ever executes while holding a {@code FOR SHARE} gap lock, eliminating
+     * cross-bucket InnoDB tail/supremum gap-lock deadlocks while still rolling back atomically on any
+     * projection drift.
      */
     public StockLedgerEntryRecord applyLockedBucketMovement(
             Connection connection,
@@ -241,8 +328,6 @@ public class QuantityStockRepository {
         Objects.requireNonNull(lockedBucket, "lockedBucket must not be null");
         Objects.requireNonNull(movementType, "movementType must not be null");
         Objects.requireNonNull(occurredAtUtc, "occurredAtUtc must not be null");
-
-        verifyProjectionMatchesLedger(connection, lockedBucket);
 
         final int newOnHand;
         final int newReserved;
@@ -282,26 +367,6 @@ public class QuantityStockRepository {
             );
         }
 
-        String updateSql = """
-                UPDATE quantity_stock_bucket
-                SET on_hand_quantity = ?,
-                    reserved_quantity = ?,
-                    updated_at_utc = ?
-                WHERE bucket_id = ?
-                """;
-        try (PreparedStatement updateStmt = connection.prepareStatement(updateSql)) {
-            updateStmt.setInt(1, newOnHand);
-            updateStmt.setInt(2, newReserved);
-            JdbcSupport.setUtcTimestamp(updateStmt, 3, occurredAtUtc);
-            updateStmt.setLong(4, lockedBucket.bucketId());
-            int rows = updateStmt.executeUpdate();
-            if (rows != 1) {
-                throw new DatabaseException("Expected 1 bucket row updated for bucketId=" + lockedBucket.bucketId(), null);
-            }
-        } catch (SQLException ex) {
-            throw InventorySqlSupport.translateException("Failed to update quantity stock bucket balance.", ex);
-        }
-
         String insertLedgerSql = """
                 INSERT INTO quantity_stock_ledger (
                     bucket_id, movement_type, quantity_delta, reserved_delta,
@@ -310,6 +375,7 @@ public class QuantityStockRepository {
                     acted_by_user_id, acted_by_person_id, request_id, occurred_at_utc
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
+        final StockLedgerEntryRecord insertedEntry;
         try (PreparedStatement insertStmt = connection.prepareStatement(insertLedgerSql, Statement.RETURN_GENERATED_KEYS)) {
             insertStmt.setLong(1, lockedBucket.bucketId());
             insertStmt.setString(2, movementType.name());
@@ -332,7 +398,7 @@ public class QuantityStockRepository {
                     throw new DatabaseException("Failed to retrieve generated ledger_entry_id.", null);
                 }
                 long ledgerEntryId = keys.getLong(1);
-                return new StockLedgerEntryRecord(
+                insertedEntry = new StockLedgerEntryRecord(
                         ledgerEntryId,
                         lockedBucket.bucketId(),
                         movementType,
@@ -354,6 +420,30 @@ public class QuantityStockRepository {
         } catch (SQLException ex) {
             throw InventorySqlSupport.translateException("Failed to append quantity stock ledger entry.", ex);
         }
+
+        verifyProjectionMatchesLedgerExpected(connection, lockedBucket.bucketId(), newOnHand, newReserved);
+
+        String updateSql = """
+                UPDATE quantity_stock_bucket
+                SET on_hand_quantity = ?,
+                    reserved_quantity = ?,
+                    updated_at_utc = ?
+                WHERE bucket_id = ?
+                """;
+        try (PreparedStatement updateStmt = connection.prepareStatement(updateSql)) {
+            updateStmt.setInt(1, newOnHand);
+            updateStmt.setInt(2, newReserved);
+            JdbcSupport.setUtcTimestamp(updateStmt, 3, occurredAtUtc);
+            updateStmt.setLong(4, lockedBucket.bucketId());
+            int rows = updateStmt.executeUpdate();
+            if (rows != 1) {
+                throw new DatabaseException("Expected 1 bucket row updated for bucketId=" + lockedBucket.bucketId(), null);
+            }
+        } catch (SQLException ex) {
+            throw InventorySqlSupport.translateException("Failed to update quantity stock bucket balance.", ex);
+        }
+
+        return insertedEntry;
     }
 
     public Optional<QuantityStockBucketDto> findBucketDtoById(Connection connection, long bucketId) {
@@ -416,14 +506,14 @@ public class QuantityStockRepository {
 
         long totalElements = executeCount(connection, "SELECT COUNT(*) " + BUCKET_DTO_FROM_JOINS + where, params);
         int totalPages = totalElements == 0 ? 0 : (int) ((totalElements + size - 1) / size);
-        int offset = page * size;
+        long offset = (long) page * (long) size;
 
         String querySql = BUCKET_DTO_SELECT + where + " ORDER BY qsb.bucket_id ASC LIMIT ? OFFSET ?";
         List<QuantityStockBucketDto> buckets = new ArrayList<>();
         try (PreparedStatement stmt = connection.prepareStatement(querySql)) {
             int idx = bindParams(stmt, params);
             stmt.setInt(idx++, size);
-            stmt.setInt(idx, offset);
+            stmt.setLong(idx, offset);
             try (ResultSet rs = stmt.executeQuery()) {
                 while (rs.next()) {
                     buckets.add(mapBucketDto(rs));
@@ -460,7 +550,7 @@ public class QuantityStockRepository {
                 params
         );
         int totalPages = totalElements == 0 ? 0 : (int) ((totalElements + size - 1) / size);
-        int offset = page * size;
+        long offset = (long) page * (long) size;
         String orderBy = sortAscending
                 ? " ORDER BY occurred_at_utc ASC, ledger_entry_id ASC"
                 : " ORDER BY occurred_at_utc DESC, ledger_entry_id DESC";
@@ -470,7 +560,7 @@ public class QuantityStockRepository {
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
             int idx = bindParams(stmt, params);
             stmt.setInt(idx++, size);
-            stmt.setInt(idx, offset);
+            stmt.setLong(idx, offset);
             try (ResultSet rs = stmt.executeQuery()) {
                 while (rs.next()) {
                     entries.add(mapLedgerRecord(rs).toDto());

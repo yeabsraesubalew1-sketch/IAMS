@@ -1,8 +1,7 @@
-# IAMS — M04 Cross-Module Coordination Readiness Report
+# IAMS — M04 Cross-Module Coordination Readiness Report *(Historical Pre-M04 Snapshot + Post-M04 Reconciliation)*
 
-**Report Date:** 2026-12-14  
-**Scope:** Cross-Module Coordination Pass (M01 Authorization `OD-M04-13`, M02 Archive Guard & `V6`, M03 Split-Phase `AcquisitionRegistrationGateway`)  
-**Workspace:** `IAMS` (`main` @ `9cafaeb` + uncommitted Coordination Pass working-tree changes)
+**Original Snapshot Date:** 2026-12-14 *(Baseline at end of Cross-Module Coordination Pass prior to M04 implementation)*  
+**Current Repository Status Notice (Updated 2026-12-14):** **HISTORICAL PRE-M04 SNAPSHOT — SUPERSEDED BY COMPLETED M04 IMPLEMENTATION + CORRECTION PASS.** M04 (`V7`, individual asset registration, quantity stock receipts, scoped queries, M01/M02/M03 concrete SPIs, M05–M10 lifecycle/ledger SPIs, desktop UI, and P1/P2 correction-pass fixes) is now **implemented and awaiting owner acceptance**. See [m04-implementation-report.md](../m04-implementation-report.md) for current M04 status, implemented files, verification results, and archive details. The remainder of this document is preserved as the historical record of the Coordination Pass (`M01`, `M02`/`V6`, `M03`) that unblocked M04.
 
 ---
 
@@ -14,13 +13,12 @@
 | **M02 Archive Guard** | M02-owned `LocationInventoryReferenceQuery` SPI integrated into `LocationService.archiveLocation` + `DefaultLocationInventoryReferenceQuery` pre/post-M04 handler | **Implemented and tested** (live M04 table paths verified via test fixture `it_loc_qsb_fixture` / `it_loc_asset_fixture`; real `individual_asset`/`quantity_stock_bucket` deferred to M04) | **Tested against MySQL 8.0.44** (`M02OrganizationAndLocationsIT` `@Order(8)`: `EXPLAIN` plan + `REPEATABLE READ` snapshot regression) | **Implemented in M02; live M04-table integration deferred until `V7`; pending owner review** |
 | **M02 `V6` Migration** | `V6__location_custodian_integration.sql` + Location Custodian API (`GET`/`PUT /api/v1/locations/{id}/custodian`) + type-change conflict guard (`409`) | **Implemented and tested** | **Tested against MySQL 8.0.44** (`MySqlFoundationIT`, `M02OrganizationAndLocationsIT` `@Order(9)`) | **Pending owner review & formal acceptance** |
 | **M03 Split-Phase Gateway** | Split `AcquisitionRegistrationGateway` into Phase 1 (`lockAndConsumeRegistrableQuantity` -> `AcquisitionRegistrationConsumptionResult` with `PendingRegistrationAudit`) and Phase 2 (`appendRegistrationAudits`) | **Implemented and tested** (with M03 IT harness calling Phase 1 + Phase 2 in `TransactionManager`; live M04 caller deferred to M04) | **Tested against MySQL 8.0.44** (`M03CatalogueAndAcquisitionsIT` `@Order(10)` + `@Order(1..9)`) | **Pending owner review & formal acceptance** |
-| **M04 Design Docs** | Reconcile `docs/m04-*.md` with verified M01–M03 coordination APIs | **Documented (design only)** | N/A | **Design reconciled; M04 code NOT started** |
-| **M04 Implementation** | `V7__inventory_state_and_stock_ledger.sql`, `individual_asset`, `quantity_stock_bucket`, `quantity_stock_ledger`, M04 SPIs (`JdbcActiveCustodyQuery`, `JdbcAssetTypeInventoryReferenceQuery`, `JdbcLocationInventoryReferenceQuery`), M04 services/servlets/UI | **Not implemented** (explicitly excluded from this pass) | **Not tested** (no M04 implementation exists) | **NOT AUTHORIZED — awaits owner review/acceptance of this coordination pass** |
+| **M04 Design Docs** | Reconcile `docs/m04-*.md` with verified M01–M03 coordination APIs | **Historical:** Design only *(Current: Reconciled with M04 implementation + correction pass)* | N/A | **Historical Coordination Snapshot (M04 now implemented, awaiting owner acceptance)** |
+| **M04 Implementation** | `V7__inventory_state_and_stock_ledger.sql`, `individual_asset`, `quantity_stock_bucket`, `quantity_stock_ledger`, M04 SPIs (`JdbcActiveCustodyQuery`, `JdbcAssetTypeInventoryReferenceQuery`, `JdbcLocationInventoryReferenceQuery`), M04 services/servlets/UI | **Historical:** Not implemented at time of Coordination Pass *(Current: Implemented + correction pass complete)* | **Historical:** Not run then *(Current: Verified in [m04-implementation-report.md](../m04-implementation-report.md))* | **M04 implemented, awaiting owner acceptance** |
 
-### Verdict
-- All three technical M01/M02/M03 coordination dependencies have been **implemented and verified passing (`96/96` tests, 0 failures, 0 errors, 0 skipped)** in a clean `mvnw clean verify -Pintegration-tests` build against MySQL 8.0.44.
-- Zero M04 production code, `V7` migration, or M04 tables exist in the workspace.
-- **M04 implementation is NOT yet authorized** solely because these coordinated changes in M01, M02 (`V6` + SPI), and M03 have not yet been reviewed and explicitly accepted by the project owner/reviewer. Once accepted, M04 implementation may commence cleanly.
+### Verdict *(Historical Coordination Pass Verdict — Now Completed)*
+- **At the end of the Coordination Pass (historical snapshot):** All three technical M01/M02/M03 coordination dependencies were implemented and verified passing (`96/96` tests, 0 failures, 0 errors, 0 skipped) in `mvnw clean verify -Pintegration-tests` against MySQL 8.0.44 prior to M04 implementation.
+- **Current status:** Those coordination commits were incorporated, M04 (`V7` + production modules + desktop UI + P1/P2 correction pass) has since been implemented and verified, and **M04 is implemented, awaiting owner acceptance** (see [m04-implementation-report.md](../m04-implementation-report.md)).
 
 ---
 
@@ -201,14 +199,15 @@ Reconciled all five M04 design documents to match verified M01/M02/M03 coordinat
 
 ---
 
-## 11. M04 Implementation Authorization Statement
+## 11. Historical M04 Authorization Gate & Superseded Kickoff Note
 
-**M04 implementation is NOT authorized by this report alone.** While the M01, M02 (`V6` + archive guard), and M03 (split-phase gateway) coordination dependencies are implemented and test-verified (`96/96` passing), M04 implementation remains blocked until the project owner reviews and explicitly accepts these coordination changes and initiates M04 using `docs/prompts/M04-implementation-kickoff.md`.
+- **Historical State (2026-12-14 Coordination Pass):** M04 implementation was gated behind review of M01/M02/M03 coordination commits (`96/96` passing).
+- **Current State:** M04 has now been **implemented, verified, and updated through the M04 Correction & Finalization Pass** (`docs/m04-implementation-report.md`). The pre-M04 kickoff prompt (`docs/prompts/M04-implementation-kickoff.md`) is **superseded**. **M04 is implemented, awaiting owner acceptance.**
 
 ---
 
-## 12. Exact Next Steps
+## 12. Historical Pre-M04 Next Steps *(Superseded — Preserved for Record)*
 
-1. Independently review the coordination diff (`M01`, `M02`/`V6`, `M03` gateway, and updated `docs/m04-*.md`) and commit the accepted coordination changes cleanly.
-2. Open a fresh conversation and paste `docs/prompts/M04-implementation-kickoff.md`.
-3. In that new conversation, verify the repository state against this report, review/approve the concrete M04 implementation plan before editing code, implement Slices 1–5 with full MySQL 8.0+ and desktop verification, and package/verify the clean Linux-compatible full-project archive.
+1. Independently review the coordination diff (`M01`, `M02`/`V6`, `M03` gateway, and updated `docs/m04-*.md`) and commit the accepted coordination changes cleanly. *(Completed prior to M04.)*
+2. Open a fresh conversation and paste `docs/prompts/M04-implementation-kickoff.md`. *(Completed; prompt now superseded.)*
+3. Implement M04 Slices 1–5 with full MySQL 8.0+ and desktop verification. *(Completed + correction pass finalized; current status: **M04 implemented, awaiting owner acceptance** — see [m04-implementation-report.md](../m04-implementation-report.md).)*

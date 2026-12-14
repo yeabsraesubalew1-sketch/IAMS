@@ -1,5 +1,11 @@
-# IAMS — M04 Implementation Kickoff Prompt
+# IAMS — M04 Implementation Kickoff Prompt *(HISTORICAL / SUPERSEDED)*
 ## Inventory State & Stock Ledger (`M04`)
+
+> [!IMPORTANT]
+> **SUPERSEDED DOCUMENT — DO NOT USE AS NEXT ACTION.**  
+> M04 (`V7`, individual assets, quantity stock receipts & ledger, scoped reads, M01/M02/M03 concrete SPIs, M05–M10 SPI gateways, JavaFX UI, and the Correction & Finalization Pass) is **already implemented and awaiting owner acceptance**. See [m04-implementation-report.md](../m04-implementation-report.md) for current implementation and verification status. The original kickoff prompt text is preserved verbatim below for historical reference only.
+
+---
 
 You are starting **M04: Inventory State & Stock Ledger** of the Institutional Asset Management System (IAMS), Release 1.0, for Debre Berhan University.
 

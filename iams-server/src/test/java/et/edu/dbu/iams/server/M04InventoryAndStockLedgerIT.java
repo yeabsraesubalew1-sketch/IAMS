@@ -66,6 +66,8 @@ import et.edu.dbu.iams.server.integration.StockLedgerGateway;
 import et.edu.dbu.iams.server.inventory.JdbcActiveCustodyQuery;
 import et.edu.dbu.iams.server.inventory.JdbcAssetTypeInventoryReferenceQuery;
 import et.edu.dbu.iams.server.inventory.JdbcLocationInventoryReferenceQuery;
+import et.edu.dbu.iams.server.inventory.QuantityStockBucketRecord;
+import et.edu.dbu.iams.server.inventory.QuantityStockRepository;
 import et.edu.dbu.iams.server.json.JsonCodec;
 import et.edu.dbu.iams.server.servlet.ServletTestHarness;
 import et.edu.dbu.iams.server.servlet.acquisition.AcquisitionsServlet;
@@ -1063,6 +1065,389 @@ class M04InventoryAndStockLedgerIT {
                 JsonCodec.toJson(UpdateAssetTypeRequest.builder().inventoryMode(InventoryMode.QUANTITY_TRACKED).build()),
                 wideMgrCookie);
         assertEquals(409, modeFlipBlocked.status());
+    }
+
+    @Test
+    @Order(9)
+    void repeatableReadEarlierSnapshotReconcilesCurrentCommittedLedgerWithoutFalseMismatch() throws Exception {
+        long rrLocId = JsonCodec.mapper().readValue(dispatch("POST", "/api/v1/locations",
+                JsonCodec.toJson(new CreateLocationRequest(null, LocationType.STORAGE_AREA, "RR Reconcile Room", "RR-REC", null)),
+                adminCookie).body(), LocationDto.class).locationId();
+
+        var acqRes = dispatch("POST", "/api/v1/acquisitions", JsonCodec.toJson(new CreateAcquisitionRequest(
+                null, AcquisitionType.PURCHASE, LocalDate.of(2026, 12, 11),
+                "Repeatable Read Reconciliation", null,
+                List.of(
+                        new CreateAcquisitionLineRequest(
+                                chairTypeId, new BigDecimal("1000"), "ETB", 4, 4,
+                                LocalDate.of(2026, 12, 11), "GRN-RR-1", null, null, null),
+                        new CreateAcquisitionLineRequest(
+                                chairTypeId, new BigDecimal("1000"), "ETB", 6, 6,
+                                LocalDate.of(2026, 12, 11), "GRN-RR-2", null, null, null)
+                )
+        )), wideMgrCookie);
+        assertEquals(201, acqRes.status(), acqRes.body());
+        AcquisitionDetailDto acq = JsonCodec.mapper().readValue(acqRes.body(), AcquisitionDetailDto.class);
+        long line1Id = acq.lines().get(0).acquisitionLineId();
+        long line2Id = acq.lines().get(1).acquisitionLineId();
+
+        var initialReceipt = dispatch("POST", "/api/v1/inventory/stock-receipts", JsonCodec.toJson(
+                new RecordStockReceiptRequest(acq.acquisitionId(), line1Id, chairTypeId, rrLocId, 4)), wideMgrCookie);
+        assertEquals(201, initialReceipt.status(), initialReceipt.body());
+        long bucketId = JsonCodec.mapper().readValue(
+                initialReceipt.body(), RecordStockReceiptResponse.class).bucket().bucketId();
+
+        CountDownLatch txBSnapshotPinned = new CountDownLatch(1);
+        CountDownLatch txACommitted = new CountDownLatch(1);
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<StockLedgerEntryDto> txBFuture = pool.submit(() -> {
+                try (Connection connB = runtimeDbManager.getConnection()) {
+                    connB.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                    connB.setAutoCommit(false);
+                    try {
+                        // Establish Transaction B's REPEATABLE READ consistent-read snapshot BEFORE Transaction A writes
+                        try (PreparedStatement preLine = connB.prepareStatement(
+                                "SELECT COUNT(*) FROM acquisition_line WHERE acquisition_line_id = ?")) {
+                            preLine.setLong(1, line2Id);
+                            try (ResultSet rs = preLine.executeQuery()) {
+                                assertTrue(rs.next());
+                                assertEquals(1, rs.getInt(1));
+                            }
+                        }
+                        try (PreparedStatement preLedger = connB.prepareStatement(
+                                "SELECT COALESCE(SUM(quantity_delta), 0) FROM quantity_stock_ledger WHERE bucket_id = ?")) {
+                            preLedger.setLong(1, bucketId);
+                            try (ResultSet rs = preLedger.executeQuery()) {
+                                assertTrue(rs.next());
+                                assertEquals(4L, rs.getLong(1));
+                            }
+                        }
+
+                        txBSnapshotPinned.countDown();
+                        assertTrue(txACommitted.await(10, TimeUnit.SECONDS), "Timed out waiting for Transaction A");
+
+                        // Ordinary snapshot read in B still observes stale 4
+                        try (PreparedStatement staleLedger = connB.prepareStatement(
+                                "SELECT COALESCE(SUM(quantity_delta), 0) FROM quantity_stock_ledger WHERE bucket_id = ?")) {
+                            staleLedger.setLong(1, bucketId);
+                            try (ResultSet rs = staleLedger.executeQuery()) {
+                                assertTrue(rs.next());
+                                assertEquals(4L, rs.getLong(1));
+                            }
+                        }
+
+                        // Locking bucket + FOR UPDATE ledger reconciliation in B must observe A's committed +6 (sum=10)
+                        StockLedgerEntryDto adjustment = services.stockLedgerGateway().recordSingleBucketMovement(
+                                connB,
+                                new StockLedgerGateway.SingleBucketMovementCommand(
+                                        bucketId, StockMovementType.ADJUSTMENT, 3, 0, null,
+                                        "RR-RECON", "Adjustment after earlier snapshot", null, null,
+                                        null, null, wideMgrPrincipal, "req-rr-b-" + UUID.randomUUID(),
+                                        testClock.instant()));
+                        connB.commit();
+                        return adjustment;
+                    } catch (Throwable ex) {
+                        connB.rollback();
+                        throw ex;
+                    }
+                }
+            });
+
+            assertTrue(txBSnapshotPinned.await(10, TimeUnit.SECONDS), "Timed out waiting for Transaction B snapshot");
+
+            // Transaction A performs a concurrent stock receipt via InventoryRegistrationService and commits
+            RecordStockReceiptResponse txAResult = services.inventoryRegistrationService().recordStockReceipt(
+                    wideMgrPrincipal,
+                    new RecordStockReceiptRequest(acq.acquisitionId(), line2Id, chairTypeId, rrLocId, 6),
+                    "req-rr-a-" + UUID.randomUUID()
+            );
+            assertEquals(10, txAResult.bucket().onHandQuantity());
+            txACommitted.countDown();
+
+            StockLedgerEntryDto txBEntry = txBFuture.get(15, TimeUnit.SECONDS);
+            assertEquals(3, txBEntry.quantityDelta());
+
+            // Verify final committed bucket projection equals BIGINT ledger sums with exactly 3 ledger entries (4 + 6 + 3 = 13)
+            try (Connection verifyConn = runtimeDbManager.getConnection()) {
+                QuantityStockRepository repo = new QuantityStockRepository();
+                QuantityStockBucketRecord bucket = repo.findBucketRecordById(verifyConn, bucketId).orElseThrow();
+                assertEquals(13, bucket.onHandQuantity());
+                assertEquals(0, bucket.reservedQuantity());
+
+                try (PreparedStatement ps = verifyConn.prepareStatement(
+                        "SELECT COUNT(*), COALESCE(SUM(quantity_delta), 0), COALESCE(SUM(reserved_delta), 0) "
+                                + "FROM quantity_stock_ledger WHERE bucket_id = ?")) {
+                    ps.setLong(1, bucketId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        assertTrue(rs.next());
+                        assertEquals(3, rs.getInt(1));
+                        assertEquals(13L, rs.getLong(2));
+                        assertEquals(0L, rs.getLong(3));
+                    }
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @Order(10)
+    void activeLocationInvariantEnforcedAcrossM04SpiGatewaysWithDeterministicLockOrder() throws Exception {
+        long spiLoc1 = JsonCodec.mapper().readValue(dispatch("POST", "/api/v1/locations",
+                JsonCodec.toJson(new CreateLocationRequest(null, LocationType.STORAGE_AREA, "SPI Room 1", "SPI-1", null)),
+                adminCookie).body(), LocationDto.class).locationId();
+        long spiLoc2 = JsonCodec.mapper().readValue(dispatch("POST", "/api/v1/locations",
+                JsonCodec.toJson(new CreateLocationRequest(null, LocationType.STORAGE_AREA, "SPI Room 2", "SPI-2", null)),
+                adminCookie).body(), LocationDto.class).locationId();
+        long spiLocToArchive = JsonCodec.mapper().readValue(dispatch("POST", "/api/v1/locations",
+                JsonCodec.toJson(new CreateLocationRequest(null, LocationType.STORAGE_AREA, "SPI Room Archive", "SPI-AR", null)),
+                adminCookie).body(), LocationDto.class).locationId();
+
+        var acqRes = dispatch("POST", "/api/v1/acquisitions", JsonCodec.toJson(new CreateAcquisitionRequest(
+                null, AcquisitionType.PURCHASE, LocalDate.of(2026, 12, 11),
+                "SPI Location Guard Acquisition", null,
+                List.of(
+                        new CreateAcquisitionLineRequest(
+                                laptopTypeId, new BigDecimal("35000"), "ETB", 2, 2,
+                                LocalDate.of(2026, 12, 11), "GRN-SPI-L", null, null, null),
+                        new CreateAcquisitionLineRequest(
+                                chairTypeId, new BigDecimal("1200"), "ETB", 20, 20,
+                                LocalDate.of(2026, 12, 11), "GRN-SPI-C", null, null, null)
+                )
+        )), wideMgrCookie);
+        assertEquals(201, acqRes.status(), acqRes.body());
+        AcquisitionDetailDto acq = JsonCodec.mapper().readValue(acqRes.body(), AcquisitionDetailDto.class);
+        long laptopLineId = acq.lines().get(0).acquisitionLineId();
+        long chairLineId = acq.lines().get(1).acquisitionLineId();
+
+        // Register 2 laptops at spiLoc1
+        var regRes = dispatch("POST", "/api/v1/inventory/assets", JsonCodec.toJson(
+                new RegisterIndividualAssetsRequest(acq.acquisitionId(), laptopLineId, laptopTypeId, List.of(
+                        new RegisterIndividualAssetItemRequest("AST-SPI-1", null, spiLoc1, AssetCondition.NEW),
+                        new RegisterIndividualAssetItemRequest("AST-SPI-2", null, spiLoc1, AssetCondition.GOOD)
+                ))), wideMgrCookie);
+        assertEquals(201, regRes.status(), regRes.body());
+        RegisterIndividualAssetsResponse regAssets = JsonCodec.mapper().readValue(
+                regRes.body(), RegisterIndividualAssetsResponse.class);
+        long asset1Id = regAssets.assets().get(0).assetId();
+        long asset2Id = regAssets.assets().get(1).assetId();
+
+        // Receive 10 chairs at spiLoc1, 2 at spiLoc2, and 5 at spiLocToArchive then dispose all 5 -> 0 on hand at spiLocToArchive
+        long bucket1Id = JsonCodec.mapper().readValue(dispatch("POST", "/api/v1/inventory/stock-receipts",
+                JsonCodec.toJson(new RecordStockReceiptRequest(acq.acquisitionId(), chairLineId, chairTypeId, spiLoc1, 10)),
+                wideMgrCookie).body(), RecordStockReceiptResponse.class).bucket().bucketId();
+        long bucket2Id = JsonCodec.mapper().readValue(dispatch("POST", "/api/v1/inventory/stock-receipts",
+                JsonCodec.toJson(new RecordStockReceiptRequest(acq.acquisitionId(), chairLineId, chairTypeId, spiLoc2, 2)),
+                wideMgrCookie).body(), RecordStockReceiptResponse.class).bucket().bucketId();
+        long archivedBucketId = JsonCodec.mapper().readValue(dispatch("POST", "/api/v1/inventory/stock-receipts",
+                JsonCodec.toJson(new RecordStockReceiptRequest(acq.acquisitionId(), chairLineId, chairTypeId, spiLocToArchive, 5)),
+                wideMgrCookie).body(), RecordStockReceiptResponse.class).bucket().bucketId();
+
+        services.transactionManager().executeVoid(conn ->
+                services.stockLedgerGateway().recordSingleBucketMovement(conn,
+                        new StockLedgerGateway.SingleBucketMovementCommand(
+                                archivedBucketId, StockMovementType.DISPOSAL, -5, 0, null,
+                                null, "Clear bucket before archive", null, null,
+                                "DISPOSAL", "DSP-SPI-0", wideMgrPrincipal, "req-dsp-spi-" + UUID.randomUUID(),
+                                testClock.instant())));
+
+        // M02 archive of spiLocToArchive succeeds when 0 stock remains, while archiving spiLoc1 still fails with 409
+        assertEquals(200, dispatch("POST", "/api/v1/locations/" + spiLocToArchive + "/archive",
+                JsonCodec.toJson(new ArchiveOrganizationRequest("Zero inventory left")), adminCookie).status());
+        assertEquals(409, dispatch("POST", "/api/v1/locations/" + spiLoc1 + "/archive",
+                JsonCodec.toJson(new ArchiveOrganizationRequest("Still holds active assets & stock")), adminCookie).status());
+
+        // 1. Asset cannot be moved to an archived location through InventoryAssetLifecycleGateway
+        ApiException assetArchEx = assertThrows(ApiException.class, () ->
+                services.transactionManager().executeVoid(conn ->
+                        services.inventoryAssetLifecycleGateway().updateAssetState(conn,
+                                new InventoryAssetLifecycleGateway.AssetStateMutation(
+                                        asset1Id, OperationalState.IN_SERVICE, AssetCondition.GOOD,
+                                        AllocationState.UNALLOCATED, false, null, null, null, spiLocToArchive,
+                                        VerificationState.VERIFIED, testClock.instant(), null,
+                                        adminPrincipal.userId(), testClock.instant()))));
+        assertEquals(409, assetArchEx.getHttpStatus());
+        assertEquals(spiLoc1, services.inventoryQueryService()
+                .getIndividualAsset(wideMgrPrincipal, asset1Id, "req-chk-1").locationId());
+
+        // lockActiveLocationsAndAssetsForUpdate also rejects archived destination locations with 409
+        ApiException lockArchEx = assertThrows(ApiException.class, () ->
+                services.transactionManager().executeVoid(conn ->
+                        services.inventoryAssetLifecycleGateway().lockActiveLocationsAndAssetsForUpdate(
+                                conn, List.of(spiLocToArchive), List.of(asset1Id))));
+        assertEquals(409, lockArchEx.getHttpStatus());
+
+        // 2. Asset mutation succeeds at a valid ACTIVE location (spiLoc2)
+        var movedAsset = services.transactionManager().executeInTransaction(conn ->
+                services.inventoryAssetLifecycleGateway().updateAssetState(conn,
+                        new InventoryAssetLifecycleGateway.AssetStateMutation(
+                                asset1Id, OperationalState.IN_SERVICE, AssetCondition.GOOD,
+                                AllocationState.UNALLOCATED, false, null, null, null, spiLoc2,
+                                VerificationState.VERIFIED, testClock.instant(), null,
+                                adminPrincipal.userId(), testClock.instant())));
+        assertEquals(spiLoc2, movedAsset.locationId());
+
+        // 3. Multiple affected locations lock cleanly in ascending location_id order regardless of request order
+        ExecutorService lockPool = Executors.newFixedThreadPool(2);
+        try {
+            CountDownLatch gate = new CountDownLatch(1);
+            Future<List<Long>> fA = lockPool.submit(() -> {
+                gate.await(5, TimeUnit.SECONDS);
+                return services.transactionManager().executeInTransaction(conn ->
+                        services.inventoryAssetLifecycleGateway()
+                                .lockActiveLocationsAndAssetsForUpdate(
+                                        conn, List.of(spiLoc2, spiLoc1), List.of(asset2Id, asset1Id))
+                                .stream().map(a -> a.assetId()).toList());
+            });
+            Future<List<Long>> fB = lockPool.submit(() -> {
+                gate.await(5, TimeUnit.SECONDS);
+                return services.transactionManager().executeInTransaction(conn ->
+                        services.inventoryAssetLifecycleGateway()
+                                .lockActiveLocationsAndAssetsForUpdate(
+                                        conn, List.of(spiLoc1, spiLoc2), List.of(asset1Id, asset2Id))
+                                .stream().map(a -> a.assetId()).toList());
+            });
+            gate.countDown();
+            List<Long> expectedIds = List.of(Math.min(asset1Id, asset2Id), Math.max(asset1Id, asset2Id));
+            assertEquals(expectedIds, fA.get(10, TimeUnit.SECONDS));
+            assertEquals(expectedIds, fB.get(10, TimeUnit.SECONDS));
+        } finally {
+            lockPool.shutdownNow();
+        }
+
+        // 4. Single-bucket movement cannot increase stock at archived location spiLocToArchive (0 on hand)
+        String failedSingleReqId = "req-spi-single-fail-" + UUID.randomUUID();
+        ApiException singleArchEx = assertThrows(ApiException.class, () ->
+                services.transactionManager().executeVoid(conn ->
+                        services.stockLedgerGateway().recordSingleBucketMovement(conn,
+                                new StockLedgerGateway.SingleBucketMovementCommand(
+                                        archivedBucketId, StockMovementType.ADJUSTMENT, 4, 0, null,
+                                        "ADJ-ARCH", "Must not revive archived bucket", null, null,
+                                        null, null, wideMgrPrincipal, failedSingleReqId, testClock.instant()))));
+        assertEquals(409, singleArchEx.getHttpStatus());
+        assertZeroRows("SELECT COUNT(*) FROM quantity_stock_ledger WHERE request_id = '" + failedSingleReqId + "'");
+
+        // 5. Paired movement cannot increase stock at archived destination location, and rolls back atomically
+        String failedPairedReqId = "req-spi-paired-fail-" + UUID.randomUUID();
+        ApiException pairedArchEx = assertThrows(ApiException.class, () ->
+                services.transactionManager().executeVoid(conn ->
+                        services.stockLedgerGateway().recordPairedMovement(conn,
+                                new StockLedgerGateway.PairedMovementCommand(
+                                        bucket1Id, archivedBucketId, StockMovementType.TRANSFER, 3, null,
+                                        "TRANSFER", "TRF-ARCH-DST", null, "Move to archived destination",
+                                        wideMgrPrincipal, failedPairedReqId, testClock.instant()))));
+        assertEquals(409, pairedArchEx.getHttpStatus());
+        assertZeroRows("SELECT COUNT(*) FROM quantity_stock_ledger WHERE request_id = '" + failedPairedReqId + "'");
+
+        try (Connection verifyConn = runtimeDbManager.getConnection()) {
+            QuantityStockRepository repo = new QuantityStockRepository();
+            assertEquals(10, repo.findBucketRecordById(verifyConn, bucket1Id).orElseThrow().onHandQuantity());
+            assertEquals(0, repo.findBucketRecordById(verifyConn, archivedBucketId).orElseThrow().onHandQuantity());
+        }
+
+        // Valid paired transfer between ACTIVE spiLoc1 -> spiLoc2 succeeds and conserves stock (10 + 2 -> 7 + 5)
+        StockLedgerGateway.PairedMovementResult okPaired = services.transactionManager().executeInTransaction(conn ->
+                services.stockLedgerGateway().recordPairedMovement(conn,
+                        new StockLedgerGateway.PairedMovementCommand(
+                                bucket1Id, bucket2Id, StockMovementType.TRANSFER, 3, null,
+                                "TRANSFER", "TRF-SPI-OK", null, "Transfer between active rooms",
+                                wideMgrPrincipal, "req-spi-paired-ok-" + UUID.randomUUID(), testClock.instant())));
+        assertEquals(-3, okPaired.sourceEntry().quantityDelta());
+        assertEquals(3, okPaired.destinationEntry().quantityDelta());
+    }
+
+    @Test
+    @Order(11)
+    void paginationLargeOffsetOverflowAndBoundariesAcrossAllThreeQueryPaths() throws Exception {
+        // Ensure we have at least 2 assets, 2 buckets, and >= 2 ledger entries on centralChairBucketId
+        IndividualAssetListResponse assetsPage0 = JsonCodec.mapper().readValue(
+                dispatch("GET", "/api/v1/inventory/assets?page=0&size=1", null, wideMgrCookie).body(),
+                IndividualAssetListResponse.class);
+        assertTrue(assetsPage0.totalElements() >= 2, "Expected >= 2 assets");
+        assertEquals(1, assetsPage0.assets().size());
+        assertEquals(0, assetsPage0.page());
+        assertEquals(1, assetsPage0.size());
+
+        IndividualAssetListResponse assetsPage1 = JsonCodec.mapper().readValue(
+                dispatch("GET", "/api/v1/inventory/assets?page=1&size=1", null, wideMgrCookie).body(),
+                IndividualAssetListResponse.class);
+        assertEquals(1, assetsPage1.assets().size());
+        assertTrue(assetsPage0.assets().get(0).assetId() > assetsPage1.assets().get(0).assetId());
+
+        // Large page that previously overflowed 32-bit int multiplication (100_000_000 * 25 = 2_500_000_000 > Integer.MAX_VALUE)
+        var largeAssetsRes = dispatch("GET", "/api/v1/inventory/assets?page=100000000&size=25", null, wideMgrCookie);
+        assertEquals(200, largeAssetsRes.status(), largeAssetsRes.body());
+        IndividualAssetListResponse largeAssets = JsonCodec.mapper().readValue(
+                largeAssetsRes.body(), IndividualAssetListResponse.class);
+        assertTrue(largeAssets.assets().isEmpty());
+        assertEquals(100_000_000, largeAssets.page());
+        assertEquals(25, largeAssets.size());
+        assertTrue(largeAssets.totalElements() >= 2);
+
+        // Stock buckets: page 0, page 1, overflow-scale page, and empty filter
+        QuantityStockBucketListResponse bucketsPage0 = JsonCodec.mapper().readValue(
+                dispatch("GET", "/api/v1/inventory/stock-buckets?page=0&size=1", null, wideMgrCookie).body(),
+                QuantityStockBucketListResponse.class);
+        assertTrue(bucketsPage0.totalElements() >= 2);
+        assertEquals(1, bucketsPage0.buckets().size());
+
+        QuantityStockBucketListResponse bucketsPage1 = JsonCodec.mapper().readValue(
+                dispatch("GET", "/api/v1/inventory/stock-buckets?page=1&size=1", null, wideMgrCookie).body(),
+                QuantityStockBucketListResponse.class);
+        assertEquals(1, bucketsPage1.buckets().size());
+        assertTrue(bucketsPage0.buckets().get(0).bucketId() < bucketsPage1.buckets().get(0).bucketId());
+
+        var largeBucketsRes = dispatch("GET", "/api/v1/inventory/stock-buckets?page=100000000&size=25", null, wideMgrCookie);
+        assertEquals(200, largeBucketsRes.status(), largeBucketsRes.body());
+        QuantityStockBucketListResponse largeBuckets = JsonCodec.mapper().readValue(
+                largeBucketsRes.body(), QuantityStockBucketListResponse.class);
+        assertTrue(largeBuckets.buckets().isEmpty());
+        assertEquals(100_000_000, largeBuckets.page());
+        assertEquals(25, largeBuckets.size());
+
+        // Bucket ledger: page 0, boundary page 1, and overflow-scale page
+        StockLedgerListResponse ledgerPage0 = JsonCodec.mapper().readValue(
+                dispatch("GET", "/api/v1/inventory/stock-buckets/" + centralChairBucketId + "/ledger?page=0&size=1",
+                        null, wideMgrCookie).body(),
+                StockLedgerListResponse.class);
+        assertTrue(ledgerPage0.totalElements() >= 2);
+        assertEquals(1, ledgerPage0.entries().size());
+
+        StockLedgerListResponse ledgerPage1 = JsonCodec.mapper().readValue(
+                dispatch("GET", "/api/v1/inventory/stock-buckets/" + centralChairBucketId + "/ledger?page=1&size=1",
+                        null, wideMgrCookie).body(),
+                StockLedgerListResponse.class);
+        assertEquals(1, ledgerPage1.entries().size());
+        assertTrue(ledgerPage0.entries().get(0).ledgerEntryId() > ledgerPage1.entries().get(0).ledgerEntryId());
+
+        var largeLedgerRes = dispatch(
+                "GET", "/api/v1/inventory/stock-buckets/" + centralChairBucketId + "/ledger?page=100000000&size=25",
+                null, wideMgrCookie);
+        assertEquals(200, largeLedgerRes.status(), largeLedgerRes.body());
+        StockLedgerListResponse largeLedger = JsonCodec.mapper().readValue(
+                largeLedgerRes.body(), StockLedgerListResponse.class);
+        assertTrue(largeLedger.entries().isEmpty());
+        assertEquals(100_000_000, largeLedger.page());
+        assertEquals(25, largeLedger.size());
+
+        // Default page size (25), empty-result query, and max/negative bounds enforcement
+        IndividualAssetListResponse defaultPage = JsonCodec.mapper().readValue(
+                dispatch("GET", "/api/v1/inventory/assets?assetTag=NON-EXISTENT-TAG-XYZ", null, wideMgrCookie).body(),
+                IndividualAssetListResponse.class);
+        assertTrue(defaultPage.assets().isEmpty());
+        assertEquals(0, defaultPage.page());
+        assertEquals(25, defaultPage.size());
+        assertEquals(0, defaultPage.totalElements());
+        assertEquals(0, defaultPage.totalPages());
+
+        assertEquals(400, dispatch("GET", "/api/v1/inventory/assets?size=101", null, wideMgrCookie).status());
+        assertEquals(400, dispatch("GET", "/api/v1/inventory/stock-buckets?size=101", null, wideMgrCookie).status());
+        assertEquals(400, dispatch(
+                "GET", "/api/v1/inventory/stock-buckets/" + centralChairBucketId + "/ledger?page=-1",
+                null, wideMgrCookie).status());
     }
 
     private static void bootstrapAndProvisionActors() throws Exception {
