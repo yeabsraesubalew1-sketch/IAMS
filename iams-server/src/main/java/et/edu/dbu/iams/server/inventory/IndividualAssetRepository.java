@@ -199,6 +199,46 @@ public class IndividualAssetRepository {
      * {@code location_id} order before locking {@code individual_asset} rows. Callers MUST verify after
      * locking assets that no asset moved into an unlocked location concurrently.
      */
+    /**
+     * Non-locking lookup of current parent dependency IDs ({@code location_id},
+     * {@code responsible_department_id}, {@code individual_custodian_user_id}) for {@code assetIds},
+     * used strictly as a pre-read hint so SPI gateways can lock {@code user_account ASC},
+     * {@code location ASC}, and {@code department ASC} rows before locking {@code individual_asset}
+     * rows. Callers MUST verify after locking assets that no dependency changed concurrently to an
+     * unlocked parent row.
+     */
+    public List<AssetLockHints> findLockHintsByAssetIds(Connection connection, List<Long> assetIds) {
+        Objects.requireNonNull(connection, "connection must not be null");
+        if (assetIds == null || assetIds.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> sortedUnique = new LinkedHashSet<>(assetIds.stream().sorted().toList());
+        String placeholders = sortedUnique.stream().map(id -> "?").collect(Collectors.joining(", "));
+        String sql = "SELECT asset_id, location_id, responsible_department_id, individual_custodian_user_id "
+                + "FROM individual_asset WHERE asset_id IN ("
+                + placeholders + ") ORDER BY asset_id ASC";
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            int idx = 1;
+            for (Long id : sortedUnique) {
+                stmt.setLong(idx++, id);
+            }
+            try (ResultSet rs = stmt.executeQuery()) {
+                List<AssetLockHints> hints = new ArrayList<>();
+                while (rs.next()) {
+                    hints.add(new AssetLockHints(
+                            rs.getLong("asset_id"),
+                            rs.getLong("location_id"),
+                            rs.getObject("responsible_department_id", Long.class),
+                            rs.getObject("individual_custodian_user_id", Long.class)
+                    ));
+                }
+                return Collections.unmodifiableList(hints);
+            }
+        } catch (SQLException ex) {
+            throw InventorySqlSupport.translateException("Failed to load individual asset parent dependencies.", ex);
+        }
+    }
+
     public Map<Long, Long> findLocationsByAssetIds(Connection connection, List<Long> assetIds) {
         Objects.requireNonNull(connection, "connection must not be null");
         if (assetIds == null || assetIds.isEmpty()) {
@@ -527,6 +567,14 @@ public class IndividualAssetRepository {
                 JdbcSupport.getUtcInstant(rs, "created_at_utc"),
                 JdbcSupport.getUtcInstant(rs, "updated_at_utc")
         );
+    }
+
+    public record AssetLockHints(
+            long assetId,
+            long locationId,
+            Long responsibleDepartmentId,
+            Long individualCustodianUserId
+    ) {
     }
 
     public record SearchCriteria(

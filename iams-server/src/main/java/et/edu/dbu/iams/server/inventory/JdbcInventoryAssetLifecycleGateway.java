@@ -1,13 +1,18 @@
 package et.edu.dbu.iams.server.inventory;
 
+import et.edu.dbu.iams.contracts.AccountStatus;
 import et.edu.dbu.iams.contracts.AllocationState;
 import et.edu.dbu.iams.contracts.ApiErrorCodes;
 import et.edu.dbu.iams.contracts.OperationalState;
 import et.edu.dbu.iams.contracts.OrganizationStatus;
 import et.edu.dbu.iams.server.error.ApiException;
 import et.edu.dbu.iams.server.integration.InventoryAssetLifecycleGateway;
+import et.edu.dbu.iams.server.organization.DepartmentRecord;
+import et.edu.dbu.iams.server.organization.DepartmentRepository;
 import et.edu.dbu.iams.server.organization.LocationRecord;
 import et.edu.dbu.iams.server.organization.LocationRepository;
+import et.edu.dbu.iams.server.user.UserAccountRecord;
+import et.edu.dbu.iams.server.user.UserAccountRepository;
 
 import java.sql.Connection;
 import java.util.LinkedHashMap;
@@ -18,32 +23,61 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * Concrete M04 implementation of {@link InventoryAssetLifecycleGateway} enforcing global lock
- * hierarchy ({@code location (ASC) -> individual_asset (ASC)}), active-location invariants,
- * and all orthogonal state/pool/retirement invariants.
+ * Concrete M04 implementation of {@link InventoryAssetLifecycleGateway} enforcing the global lock
+ * hierarchy ({@code user_account (ASC) -> location (ASC) -> department (ASC) -> individual_asset (ASC)}),
+ * active user/location/department validation, pre-read-vs-locked dependency verification, and all
+ * orthogonal state/pool/retirement invariants.
  */
 public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetLifecycleGateway {
 
     private final IndividualAssetRepository individualAssetRepository;
     private final LocationRepository locationRepository;
+    private final UserAccountRepository userAccountRepository;
+    private final DepartmentRepository departmentRepository;
 
     public JdbcInventoryAssetLifecycleGateway(IndividualAssetRepository individualAssetRepository) {
-        this(individualAssetRepository, new LocationRepository());
+        this(
+                individualAssetRepository,
+                new LocationRepository(),
+                new UserAccountRepository(),
+                new DepartmentRepository()
+        );
     }
 
     public JdbcInventoryAssetLifecycleGateway(
             IndividualAssetRepository individualAssetRepository,
             LocationRepository locationRepository
     ) {
+        this(
+                individualAssetRepository,
+                locationRepository,
+                new UserAccountRepository(),
+                new DepartmentRepository()
+        );
+    }
+
+    public JdbcInventoryAssetLifecycleGateway(
+            IndividualAssetRepository individualAssetRepository,
+            LocationRepository locationRepository,
+            UserAccountRepository userAccountRepository,
+            DepartmentRepository departmentRepository
+    ) {
         this.individualAssetRepository = Objects.requireNonNull(
                 individualAssetRepository, "individualAssetRepository must not be null");
         this.locationRepository = Objects.requireNonNull(
                 locationRepository, "locationRepository must not be null");
+        this.userAccountRepository = Objects.requireNonNull(
+                userAccountRepository, "userAccountRepository must not be null");
+        this.departmentRepository = Objects.requireNonNull(
+                departmentRepository, "departmentRepository must not be null");
     }
 
     @Override
     public List<IndividualAssetRecord> lockAssetsForUpdate(Connection connection, List<Long> assetIds) {
-        return lockActiveLocationsAndAssetsForUpdate(connection, List.of(), assetIds);
+        return lockDependenciesAndAssetsForUpdate(
+                connection,
+                new AssetLockRequest(List.of(), List.of(), List.of(), List.of(), assetIds)
+        );
     }
 
     @Override
@@ -52,22 +86,60 @@ public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetL
             List<Long> targetLocationIds,
             List<Long> assetIds
     ) {
-        Objects.requireNonNull(connection, "connection must not be null");
-        List<Long> safeTargetLocations = targetLocationIds == null ? List.of() : targetLocationIds;
-        List<Long> safeAssetIds = assetIds == null ? List.of() : assetIds;
+        return lockDependenciesAndAssetsForUpdate(
+                connection,
+                new AssetLockRequest(List.of(), List.of(), targetLocationIds, List.of(), assetIds)
+        );
+    }
 
-        for (Long locationId : safeTargetLocations) {
-            if (locationId == null || locationId <= 0) {
-                throw ApiException.validation("locationId must be positive.", Map.of("field", "locationId"));
+    @Override
+    public List<IndividualAssetRecord> lockDependenciesAndAssetsForUpdate(
+            Connection connection,
+            AssetLockRequest request
+    ) {
+        Objects.requireNonNull(connection, "connection must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+
+        validatePositiveIds(request.userIds(), "userId");
+        validatePositiveIds(request.targetCustodianUserIds(), "individualCustodianUserId");
+        validatePositiveIds(request.targetLocationIds(), "locationId");
+        validatePositiveIds(request.targetDepartmentIds(), "responsibleDepartmentId");
+
+        // 1. Non-locking pre-reads only to determine all existing parent dependencies
+        List<IndividualAssetRepository.AssetLockHints> hints =
+                individualAssetRepository.findLockHintsByAssetIds(connection, request.assetIds());
+
+        Set<Long> sortedUserIds = new TreeSet<>(request.userIds());
+        sortedUserIds.addAll(request.targetCustodianUserIds());
+        Set<Long> sortedLocationIds = new TreeSet<>(request.targetLocationIds());
+        Set<Long> sortedDepartmentIds = new TreeSet<>(request.targetDepartmentIds());
+        for (IndividualAssetRepository.AssetLockHints hint : hints) {
+            if (hint.individualCustodianUserId() != null) {
+                sortedUserIds.add(hint.individualCustodianUserId());
+            }
+            sortedLocationIds.add(hint.locationId());
+            if (hint.responsibleDepartmentId() != null) {
+                sortedDepartmentIds.add(hint.responsibleDepartmentId());
             }
         }
 
-        Map<Long, Long> preReadLocations = individualAssetRepository.findLocationsByAssetIds(connection, safeAssetIds);
-        Set<Long> sortedLocationIds = new TreeSet<>(safeTargetLocations);
-        sortedLocationIds.addAll(preReadLocations.values());
+        // 2-4. Lock user_account ASC and validate target custodians are ACTIVE
+        Map<Long, UserAccountRecord> lockedUsers = lockUsersAscending(connection, sortedUserIds);
+        for (Long custodianId : request.targetCustodianUserIds()) {
+            UserAccountRecord custodian = lockedUsers.get(custodianId);
+            if (custodian.accountStatus() != AccountStatus.ACTIVE) {
+                throw new ApiException(
+                        409,
+                        ApiErrorCodes.CONFLICT,
+                        "Deactivated user account cannot be assigned as individual asset custodian.",
+                        Map.of("userId", custodianId)
+                );
+            }
+        }
 
+        // 5. Lock location ASC and validate target locations are ACTIVE
         Map<Long, LocationRecord> lockedLocations = lockLocationsAscending(connection, sortedLocationIds);
-        for (Long targetLocationId : safeTargetLocations) {
+        for (Long targetLocationId : request.targetLocationIds()) {
             LocationRecord targetLocation = lockedLocations.get(targetLocationId);
             if (targetLocation.status() != OrganizationStatus.ACTIVE) {
                 throw new ApiException(
@@ -79,17 +151,26 @@ public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetL
             }
         }
 
-        List<IndividualAssetRecord> lockedAssets = individualAssetRepository.lockByIdsForUpdate(connection, safeAssetIds);
-        for (IndividualAssetRecord asset : lockedAssets) {
-            LocationRecord currentLocation = lockedLocations.get(asset.locationId());
-            if (currentLocation == null) {
+        // 6-7. Lock department ASC and validate target departments are ACTIVE
+        Map<Long, DepartmentRecord> lockedDepartments = lockDepartmentsAscending(connection, sortedDepartmentIds);
+        for (Long targetDeptId : request.targetDepartmentIds()) {
+            DepartmentRecord targetDept = lockedDepartments.get(targetDeptId);
+            if (targetDept.status() != OrganizationStatus.ACTIVE) {
                 throw new ApiException(
                         409,
                         ApiErrorCodes.CONFLICT,
-                        "Individual asset location changed concurrently; retry transaction.",
-                        Map.of("assetId", asset.assetId(), "locationId", asset.locationId())
+                        "Archived department cannot be assigned responsible custody of an individual asset.",
+                        Map.of("departmentId", targetDeptId)
                 );
             }
+        }
+
+        // 8-9. Lock individual_asset ASC and verify pre-read dependencies still match
+        List<IndividualAssetRecord> lockedAssets = individualAssetRepository.lockByIdsForUpdate(
+                connection, request.assetIds());
+        for (IndividualAssetRecord asset : lockedAssets) {
+            verifyLockedParentDependencies(asset, lockedUsers, lockedLocations, lockedDepartments);
+            LocationRecord currentLocation = lockedLocations.get(asset.locationId());
             if (asset.operationalState() != OperationalState.RETIRED
                     && currentLocation.status() != OrganizationStatus.ACTIVE) {
                 throw new ApiException(
@@ -116,29 +197,82 @@ public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetL
         if (mutation.locationId() <= 0) {
             throw ApiException.validation("locationId must be positive.", Map.of("field", "locationId"));
         }
+        if (mutation.updatedByUserId() <= 0) {
+            throw ApiException.validation("updatedByUserId must be positive.", Map.of("field", "updatedByUserId"));
+        }
+        if (mutation.individualCustodianUserId() != null && mutation.individualCustodianUserId() <= 0) {
+            throw ApiException.validation(
+                    "individualCustodianUserId must be positive.", Map.of("field", "individualCustodianUserId"));
+        }
+        if (mutation.responsibleDepartmentId() != null && mutation.responsibleDepartmentId() <= 0) {
+            throw ApiException.validation(
+                    "responsibleDepartmentId must be positive.", Map.of("field", "responsibleDepartmentId"));
+        }
 
+        // 1. Non-locking pre-read to determine all parent dependencies before acquiring any lock
         IndividualAssetRecord preRead = individualAssetRepository.findById(connection, mutation.assetId())
                 .orElseThrow(() -> ApiException.notFound("Individual asset not found."));
+
+        Set<Long> sortedUserIds = new TreeSet<>();
+        sortedUserIds.add(mutation.updatedByUserId());
+        if (preRead.individualCustodianUserId() != null) {
+            sortedUserIds.add(preRead.individualCustodianUserId());
+        }
+        if (mutation.individualCustodianUserId() != null) {
+            sortedUserIds.add(mutation.individualCustodianUserId());
+        }
 
         Set<Long> sortedLocationIds = new TreeSet<>();
         sortedLocationIds.add(preRead.locationId());
         sortedLocationIds.add(mutation.locationId());
+
+        Set<Long> sortedDepartmentIds = new TreeSet<>();
+        if (preRead.responsibleDepartmentId() != null) {
+            sortedDepartmentIds.add(preRead.responsibleDepartmentId());
+        }
+        if (mutation.responsibleDepartmentId() != null) {
+            sortedDepartmentIds.add(mutation.responsibleDepartmentId());
+        }
+
+        // 2-4. Lock user_account rows in ascending user_id order before locations & validate custodian ACTIVE
+        Map<Long, UserAccountRecord> lockedUsers = lockUsersAscending(connection, sortedUserIds);
+        if (mutation.individualCustodianUserId() != null) {
+            UserAccountRecord targetCustodian = lockedUsers.get(mutation.individualCustodianUserId());
+            if (targetCustodian.accountStatus() != AccountStatus.ACTIVE) {
+                throw new ApiException(
+                        409,
+                        ApiErrorCodes.CONFLICT,
+                        "Deactivated user account cannot be assigned as individual asset custodian.",
+                        Map.of("userId", targetCustodian.userId(), "assetId", mutation.assetId())
+                );
+            }
+        }
+
+        // 5. Lock location rows in ascending location_id order
         Map<Long, LocationRecord> lockedLocations = lockLocationsAscending(connection, sortedLocationIds);
 
+        // 6-7. Lock department rows in ascending department_id order & validate target department ACTIVE
+        Map<Long, DepartmentRecord> lockedDepartments = lockDepartmentsAscending(connection, sortedDepartmentIds);
+        if (mutation.responsibleDepartmentId() != null) {
+            DepartmentRecord targetDepartment = lockedDepartments.get(mutation.responsibleDepartmentId());
+            if (targetDepartment.status() != OrganizationStatus.ACTIVE) {
+                throw new ApiException(
+                        409,
+                        ApiErrorCodes.CONFLICT,
+                        "Archived department cannot be assigned responsible custody of an individual asset.",
+                        Map.of("departmentId", targetDepartment.departmentId(), "assetId", mutation.assetId())
+                );
+            }
+        }
+
+        // 8-9. Lock individual_asset in ascending asset_id order and verify pre-read parent dependencies
         List<IndividualAssetRecord> locked = individualAssetRepository.lockByIdsForUpdate(
                 connection, List.of(mutation.assetId()));
         if (locked.isEmpty()) {
             throw ApiException.notFound("Individual asset not found.");
         }
         IndividualAssetRecord existing = locked.get(0);
-        if (!lockedLocations.containsKey(existing.locationId())) {
-            throw new ApiException(
-                    409,
-                    ApiErrorCodes.CONFLICT,
-                    "Individual asset location changed concurrently; retry transaction.",
-                    Map.of("assetId", existing.assetId(), "locationId", existing.locationId())
-            );
-        }
+        verifyLockedParentDependencies(existing, lockedUsers, lockedLocations, lockedDepartments);
 
         LocationRecord targetLocation = lockedLocations.get(mutation.locationId());
         if (mutation.operationalState() != OperationalState.RETIRED
@@ -217,6 +351,7 @@ public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetL
             );
         }
 
+        // 10. Apply state update with all parent locks already held
         return individualAssetRepository.updateState(
                 connection,
                 mutation.assetId(),
@@ -236,6 +371,58 @@ public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetL
         );
     }
 
+    private static void validatePositiveIds(List<Long> ids, String field) {
+        for (Long id : ids) {
+            if (id == null || id <= 0) {
+                throw ApiException.validation(field + " must be positive.", Map.of("field", field));
+            }
+        }
+    }
+
+    private static void verifyLockedParentDependencies(
+            IndividualAssetRecord lockedAsset,
+            Map<Long, UserAccountRecord> lockedUsers,
+            Map<Long, LocationRecord> lockedLocations,
+            Map<Long, DepartmentRecord> lockedDepartments
+    ) {
+        if (!lockedLocations.containsKey(lockedAsset.locationId())) {
+            throw new ApiException(
+                    409,
+                    ApiErrorCodes.CONFLICT,
+                    "Individual asset location changed concurrently; retry transaction.",
+                    Map.of("assetId", lockedAsset.assetId(), "locationId", lockedAsset.locationId())
+            );
+        }
+        if (lockedAsset.individualCustodianUserId() != null
+                && !lockedUsers.containsKey(lockedAsset.individualCustodianUserId())) {
+            throw new ApiException(
+                    409,
+                    ApiErrorCodes.CONFLICT,
+                    "Individual asset custodian changed concurrently; retry transaction.",
+                    Map.of("assetId", lockedAsset.assetId(), "userId", lockedAsset.individualCustodianUserId())
+            );
+        }
+        if (lockedAsset.responsibleDepartmentId() != null
+                && !lockedDepartments.containsKey(lockedAsset.responsibleDepartmentId())) {
+            throw new ApiException(
+                    409,
+                    ApiErrorCodes.CONFLICT,
+                    "Individual asset responsible department changed concurrently; retry transaction.",
+                    Map.of("assetId", lockedAsset.assetId(), "departmentId", lockedAsset.responsibleDepartmentId())
+            );
+        }
+    }
+
+    private Map<Long, UserAccountRecord> lockUsersAscending(Connection connection, Set<Long> sortedUserIds) {
+        Map<Long, UserAccountRecord> lockedUsers = new LinkedHashMap<>();
+        for (Long userId : sortedUserIds) {
+            UserAccountRecord locked = userAccountRepository.lockByIdForUpdate(connection, userId)
+                    .orElseThrow(() -> ApiException.notFound("User account not found."));
+            lockedUsers.put(userId, locked);
+        }
+        return lockedUsers;
+    }
+
     private Map<Long, LocationRecord> lockLocationsAscending(Connection connection, Set<Long> sortedLocationIds) {
         Map<Long, LocationRecord> lockedLocations = new LinkedHashMap<>();
         for (Long locationId : sortedLocationIds) {
@@ -244,5 +431,15 @@ public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetL
             lockedLocations.put(locationId, locked);
         }
         return lockedLocations;
+    }
+
+    private Map<Long, DepartmentRecord> lockDepartmentsAscending(Connection connection, Set<Long> sortedDepartmentIds) {
+        Map<Long, DepartmentRecord> lockedDepartments = new LinkedHashMap<>();
+        for (Long departmentId : sortedDepartmentIds) {
+            DepartmentRecord locked = departmentRepository.lockByIdForUpdate(connection, departmentId)
+                    .orElseThrow(() -> ApiException.notFound("Department not found."));
+            lockedDepartments.put(departmentId, locked);
+        }
+        return lockedDepartments;
     }
 }

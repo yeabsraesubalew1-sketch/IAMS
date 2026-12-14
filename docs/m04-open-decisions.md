@@ -73,8 +73,8 @@
 - **Decision:** `iams_runtime` receives `SELECT, INSERT, UPDATE` (no `DELETE`) on `individual_asset` and `quantity_stock_bucket`, and `SELECT, INSERT` only (no `UPDATE`, no `DELETE`) on `quantity_stock_ledger`.
 
 ### `OD-M04-15`: Consolidated Remaining Open Items & Authorization Gate
-- **Status:** **M04 Prerequisites & Implementation Complete (Correction Pass Finalized) — Awaiting Owner Acceptance**
+- **Status:** **M04 Prerequisites & Implementation Complete (Final Lock-Order Correction Finalized) — Awaiting Owner Acceptance**
 - **Reconciled Status:**
   1. Pre-M04 cross-module coordination in M01 (`OD-M04-13`), M02 (`LocationInventoryReferenceQuery` + `V6`), and M03 (split-phase `AcquisitionRegistrationGateway`) was completed and verified.
-  2. M04 implementation (`V7__inventory_state_and_stock_ledger.sql`, concrete M01/M02/M03 SPIs, `InventoryAssetLifecycleGateway`, `StockLedgerGateway`, `InventoryRegistrationService`, `InventoryQueryService`, servlets, desktop `InventoryViewPane`, and full MySQL + desktop tests) and the Correction & Finalization Pass (P1 ledger reconciliation current-read fix, P1 active-location SPI invariant, P2 `long` pagination offset fix) are complete (`docs/m04-implementation-report.md`).
+  2. M04 implementation (`V7__inventory_state_and_stock_ledger.sql`, concrete M01/M02/M03 SPIs, `InventoryAssetLifecycleGateway`, `StockLedgerGateway`, `InventoryRegistrationService`, `InventoryQueryService`, servlets, desktop `InventoryViewPane`, and full MySQL + desktop tests) and the Correction & Finalization Passes (P1 `FOR SHARE` ledger reconciliation, P1 active-location SPI invariant, P1 M01/M04 `user_account ASC -> location ASC -> department ASC -> individual_asset ASC` lock ordering + `lockDependenciesAndAssetsForUpdate`, and P2 `long` pagination offset fix) are complete (`docs/m04-implementation-report.md`).
   3. **Only remaining gate:** Formal owner review and acceptance of M04 (plus live Tomcat deployment / native Linux build verification if required beyond embedded servlet/MySQL ITs). M05+ work remains unstarted pending M04 acceptance.

@@ -1,6 +1,8 @@
 package et.edu.dbu.iams.server;
 
+import et.edu.dbu.iams.contracts.AccountStatus;
 import et.edu.dbu.iams.contracts.AcquisitionDetailDto;
+import et.edu.dbu.iams.contracts.DeactivateUserResponse;
 import et.edu.dbu.iams.contracts.AcquisitionType;
 import et.edu.dbu.iams.contracts.AffiliationCode;
 import et.edu.dbu.iams.contracts.AllocationEligibility;
@@ -111,6 +113,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -1138,7 +1141,7 @@ class M04InventoryAndStockLedgerIT {
                             }
                         }
 
-                        // Locking bucket + FOR UPDATE ledger reconciliation in B must observe A's committed +6 (sum=10)
+                        // Locking bucket + FOR SHARE ledger reconciliation in B must observe A's committed +6 (sum=10)
                         StockLedgerEntryDto adjustment = services.stockLedgerGateway().recordSingleBucketMovement(
                                 connB,
                                 new StockLedgerGateway.SingleBucketMovementCommand(
@@ -1448,6 +1451,301 @@ class M04InventoryAndStockLedgerIT {
         assertEquals(400, dispatch(
                 "GET", "/api/v1/inventory/stock-buckets/" + centralChairBucketId + "/ledger?page=-1",
                 null, wideMgrCookie).status());
+    }
+
+    @Test
+    @Order(12)
+    void m01AccountDeactivationAndM04AssetMutationSerializeInCanonicalOrderWithoutDeadlockAndValidateLifecycle()
+            throws Exception {
+        // Provision dedicated active location, second active department, and an archived department
+        long testLoc2Id = JsonCodec.mapper().readValue(dispatch("POST", "/api/v1/locations",
+                JsonCodec.toJson(new CreateLocationRequest(null, LocationType.STORAGE_AREA, "M01-M04 Room", "M14-R", null)),
+                adminCookie).body(), LocationDto.class).locationId();
+        long deptActiveHighId = JsonCodec.mapper().readValue(dispatch("POST", "/api/v1/departments",
+                JsonCodec.toJson(new CreateDepartmentRequest("BIO", "Biology")), adminCookie).body(),
+                DepartmentDto.class).departmentId();
+        long deptToArchiveId = JsonCodec.mapper().readValue(dispatch("POST", "/api/v1/departments",
+                JsonCodec.toJson(new CreateDepartmentRequest("ARC", "Archived Dept")), adminCookie).body(),
+                DepartmentDto.class).departmentId();
+        assertEquals(200, dispatch("POST", "/api/v1/departments/" + deptToArchiveId + "/archive",
+                JsonCodec.toJson(new ArchiveOrganizationRequest("Decommission department")), adminCookie).status());
+
+        // Provision acquisition & register dedicated test assets
+        var acqRes = dispatch("POST", "/api/v1/acquisitions", JsonCodec.toJson(new CreateAcquisitionRequest(
+                null, AcquisitionType.PURCHASE, LocalDate.of(2026, 12, 12),
+                "M01-M04 Serialization Acquisition", null,
+                List.of(new CreateAcquisitionLineRequest(
+                        laptopTypeId, new BigDecimal("42000"), "ETB", 10, 10,
+                        LocalDate.of(2026, 12, 12), "GRN-M14", null, null, null))
+        )), wideMgrCookie);
+        assertEquals(201, acqRes.status(), acqRes.body());
+        AcquisitionDetailDto acq = JsonCodec.mapper().readValue(acqRes.body(), AcquisitionDetailDto.class);
+        long acqLineId = acq.lines().get(0).acquisitionLineId();
+
+        List<RegisterIndividualAssetItemRequest> regItems = new ArrayList<>();
+        for (int i = 0; i < 9; i++) {
+            regItems.add(new RegisterIndividualAssetItemRequest("AST-M14-" + i, null, loc1Id, AssetCondition.NEW));
+        }
+        var regRes = dispatch("POST", "/api/v1/inventory/assets", JsonCodec.toJson(
+                new RegisterIndividualAssetsRequest(acq.acquisitionId(), acqLineId, laptopTypeId, regItems)
+        ), wideMgrCookie);
+        assertEquals(201, regRes.status(), regRes.body());
+        RegisterIndividualAssetsResponse regBody = JsonCodec.mapper().readValue(
+                regRes.body(), RegisterIndividualAssetsResponse.class);
+        List<Long> assetIds = regBody.assets().stream().map(IndividualAssetDto::assetId).toList();
+
+        // 1. Deterministic latch interleaving A: M01 locks user_account first -> M04 waits on user_account -> M01 commits DEACTIVATED -> M04 fails 409 & rolls back
+        long custDetAId = JsonCodec.mapper().readValue(dispatch("POST", "/api/v1/users", JsonCodec.toJson(
+                new CreateUserRequest(
+                        "DBU-M14-A", "custm14a", "custm14a@dbu.edu.et", "Cust M14 A", "CustM14Secret#1",
+                        Set.of(AffiliationCode.EMPLOYEE), Set.of(OperationalRoleCode.ASSET_CUSTODIAN),
+                        Set.of(deptAId), null)),
+                adminCookie).body(), UserSummaryDto.class).userId();
+        long assetDetAId = assetIds.get(0);
+
+        CountDownLatch m01HoldsUserLock = new CountDownLatch(1);
+        CountDownLatch m04ProceedingToLock = new CountDownLatch(1);
+        JdbcActiveCustodyQuery realCustodyQuery = new JdbcActiveCustodyQuery();
+        ServerServices instrumentedM01Services = ServerServices.create(
+                runtimeConfig,
+                runtimeDbManager,
+                new JdbcDepartmentDirectory(),
+                new JdbcAssetCategoryDirectory(),
+                (conn, uid) -> {
+                    m01HoldsUserLock.countDown();
+                    try {
+                        assertTrue(m04ProceedingToLock.await(10, TimeUnit.SECONDS),
+                                "Timed out waiting for M04 thread to start");
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException(ex);
+                    }
+                    return realCustodyQuery.findAndLockActiveCustodyTags(conn, uid);
+                },
+                new FailClosedOpenWorkflowAssignmentGateway(),
+                new FailClosedEscalationQueueGateway(),
+                new JdbcAssetTypeInventoryReferenceQuery(),
+                new FailClosedProvisionRequestLineDirectory(),
+                new JdbcLocationInventoryReferenceQuery(),
+                testClock
+        );
+
+        ExecutorService pairPool = Executors.newFixedThreadPool(2);
+        try {
+            Future<DeactivateUserResponse> m01Future = pairPool.submit(() ->
+                    instrumentedM01Services.accountLifecycleService().deactivateUser(
+                            adminPrincipal, custDetAId, "Deactivate before M04 custody assignment",
+                            "req-m14-m01-" + UUID.randomUUID()));
+
+            assertTrue(m01HoldsUserLock.await(10, TimeUnit.SECONDS), "Timed out waiting for M01 user lock");
+
+            Future<ApiException> m04Future = pairPool.submit(() -> {
+                m04ProceedingToLock.countDown();
+                return assertThrows(ApiException.class, () ->
+                        services.transactionManager().executeVoid(conn ->
+                                services.inventoryAssetLifecycleGateway().updateAssetState(conn,
+                                        new InventoryAssetLifecycleGateway.AssetStateMutation(
+                                                assetDetAId, OperationalState.IN_SERVICE, AssetCondition.GOOD,
+                                                AllocationState.ALLOCATED, false, null, deptAId, custDetAId, loc1Id,
+                                                VerificationState.VERIFIED, testClock.instant(), null,
+                                                adminPrincipal.userId(), testClock.instant()))));
+            });
+
+            DeactivateUserResponse deactRes = m01Future.get(15, TimeUnit.SECONDS);
+            assertEquals(AccountStatus.DEACTIVATED, deactRes.user().accountStatus());
+            ApiException m04RejectEx = m04Future.get(15, TimeUnit.SECONDS);
+            assertEquals(409, m04RejectEx.getHttpStatus());
+
+            IndividualAssetDto afterFailedAssign = services.inventoryQueryService()
+                    .getIndividualAsset(wideMgrPrincipal, assetDetAId, "req-chk-m14a");
+            assertNull(afterFailedAssign.individualCustodianUserId());
+            assertEquals(AllocationState.UNALLOCATED, afterFailedAssign.allocationState());
+            assertNull(afterFailedAssign.responsibleDepartmentId());
+
+            // 2. Deterministic latch interleaving B: M04 pre-locks user_account first -> M01 waits on user_account -> M04 commits custody -> M01 detects custody & returns 409
+            long custDetBId = JsonCodec.mapper().readValue(dispatch("POST", "/api/v1/users", JsonCodec.toJson(
+                    new CreateUserRequest(
+                            "DBU-M14-B", "custm14b", "custm14b@dbu.edu.et", "Cust M14 B", "CustM14Secret#2",
+                            Set.of(AffiliationCode.EMPLOYEE), Set.of(OperationalRoleCode.ASSET_CUSTODIAN),
+                            Set.of(deptAId), null)),
+                    adminCookie).body(), UserSummaryDto.class).userId();
+            long assetDetBId = assetIds.get(1);
+
+            CountDownLatch m04LockedUser = new CountDownLatch(1);
+            CountDownLatch m01Dispatched = new CountDownLatch(1);
+            Future<Void> m04CommitFuture = pairPool.submit(() -> {
+                services.transactionManager().executeVoid(conn -> {
+                    services.inventoryAssetLifecycleGateway().lockDependenciesAndAssetsForUpdate(
+                            conn,
+                            new InventoryAssetLifecycleGateway.AssetLockRequest(
+                                    List.of(adminPrincipal.userId()),
+                                    List.of(custDetBId),
+                                    List.of(loc1Id),
+                                    List.of(deptAId),
+                                    List.of(assetDetBId)));
+                    m04LockedUser.countDown();
+                    try {
+                        assertTrue(m01Dispatched.await(10, TimeUnit.SECONDS));
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException(ex);
+                    }
+                    services.inventoryAssetLifecycleGateway().updateAssetState(
+                            conn,
+                            new InventoryAssetLifecycleGateway.AssetStateMutation(
+                                    assetDetBId, OperationalState.IN_SERVICE, AssetCondition.GOOD,
+                                    AllocationState.ALLOCATED, false, null, deptAId, custDetBId, loc1Id,
+                                    VerificationState.VERIFIED, testClock.instant(), null,
+                                    adminPrincipal.userId(), testClock.instant()));
+                });
+                return null;
+            });
+
+            assertTrue(m04LockedUser.await(10, TimeUnit.SECONDS));
+            Future<ApiException> m01BlockedThenConflict = pairPool.submit(() -> {
+                m01Dispatched.countDown();
+                return assertThrows(ApiException.class, () ->
+                        services.accountLifecycleService().deactivateUser(
+                                adminPrincipal, custDetBId, "Should block then fail 409 custody active",
+                                "req-m14-m01b-" + UUID.randomUUID()));
+            });
+
+            m04CommitFuture.get(15, TimeUnit.SECONDS);
+            ApiException m01Conflict = m01BlockedThenConflict.get(15, TimeUnit.SECONDS);
+            assertEquals(409, m01Conflict.getHttpStatus());
+            assertTrue(m01Conflict.getMessage().contains("custody")
+                    || m01Conflict.getDetails().toString().contains("AST-M14-1"));
+
+            // 3. Concurrent CyclicBarrier race across 5 iterations using real M01 & M04 paths (0 deadlocks, serializable mutual exclusion)
+            for (int k = 0; k < 5; k++) {
+                long raceCustId = JsonCodec.mapper().readValue(dispatch("POST", "/api/v1/users", JsonCodec.toJson(
+                        new CreateUserRequest(
+                                "DBU-M14-R" + k, "custrace" + k, "custrace" + k + "@dbu.edu.et",
+                                "Cust Race " + k, "CustRaceSecret#" + k,
+                                Set.of(AffiliationCode.EMPLOYEE), Set.of(OperationalRoleCode.ASSET_CUSTODIAN),
+                                Set.of(deptAId), null)),
+                        adminCookie).body(), UserSummaryDto.class).userId();
+                long raceAssetId = assetIds.get(2 + k);
+                CyclicBarrier raceBarrier = new CyclicBarrier(2);
+
+                Future<Boolean> m01Outcome = pairPool.submit(() -> {
+                    raceBarrier.await(10, TimeUnit.SECONDS);
+                    try {
+                        services.accountLifecycleService().deactivateUser(
+                                adminPrincipal, raceCustId, "Concurrent race " + raceAssetId,
+                                "req-race-m01-" + UUID.randomUUID());
+                        return true; // deactivated
+                    } catch (ApiException ex) {
+                        assertEquals(409, ex.getHttpStatus(), ex.getMessage());
+                        return false; // blocked because custodian now active
+                    }
+                });
+
+                Future<Boolean> m04Outcome = pairPool.submit(() -> {
+                    raceBarrier.await(10, TimeUnit.SECONDS);
+                    try {
+                        services.transactionManager().executeVoid(conn ->
+                                services.inventoryAssetLifecycleGateway().updateAssetState(conn,
+                                        new InventoryAssetLifecycleGateway.AssetStateMutation(
+                                                raceAssetId, OperationalState.IN_SERVICE, AssetCondition.GOOD,
+                                                AllocationState.ALLOCATED, false, null, deptAId, raceCustId, loc1Id,
+                                                VerificationState.VERIFIED, testClock.instant(), null,
+                                                adminPrincipal.userId(), testClock.instant())));
+                        return true; // assigned
+                    } catch (ApiException ex) {
+                        assertEquals(409, ex.getHttpStatus(), ex.getMessage());
+                        return false; // rejected because user deactivated
+                    }
+                });
+
+                boolean deactivated = m01Outcome.get(15, TimeUnit.SECONDS);
+                boolean assigned = m04Outcome.get(15, TimeUnit.SECONDS);
+                assertTrue(deactivated ^ assigned,
+                        "Expected strict mutual exclusion (exactly one succeeds) on race " + k
+                                + ", got deactivated=" + deactivated + " assigned=" + assigned);
+
+                IndividualAssetDto finalAsset = services.inventoryQueryService()
+                        .getIndividualAsset(wideMgrPrincipal, raceAssetId, "req-chk-race-" + k);
+                if (assigned) {
+                    assertEquals(raceCustId, finalAsset.individualCustodianUserId());
+                } else {
+                    assertNull(finalAsset.individualCustodianUserId());
+                    assertEquals(AllocationState.UNALLOCATED, finalAsset.allocationState());
+                }
+            }
+
+            // 4. Direct deactivated custodian rejection & archived department rejection + atomic rollback
+            long probeAssetId = assetIds.get(7);
+            ApiException deactivatedCustEx = assertThrows(ApiException.class, () ->
+                    services.transactionManager().executeVoid(conn ->
+                            services.inventoryAssetLifecycleGateway().updateAssetState(conn,
+                                    new InventoryAssetLifecycleGateway.AssetStateMutation(
+                                            probeAssetId, OperationalState.IN_SERVICE, AssetCondition.GOOD,
+                                            AllocationState.ALLOCATED, false, null, deptAId, custDetAId, loc1Id,
+                                            VerificationState.VERIFIED, testClock.instant(), null,
+                                            adminPrincipal.userId(), testClock.instant()))));
+            assertEquals(409, deactivatedCustEx.getHttpStatus());
+
+            ApiException archivedDeptEx = assertThrows(ApiException.class, () ->
+                    services.transactionManager().executeVoid(conn ->
+                            services.inventoryAssetLifecycleGateway().updateAssetState(conn,
+                                    new InventoryAssetLifecycleGateway.AssetStateMutation(
+                                            probeAssetId, OperationalState.IN_SERVICE, AssetCondition.GOOD,
+                                            AllocationState.ALLOCATED, false, null, deptToArchiveId, null, loc1Id,
+                                            VerificationState.VERIFIED, testClock.instant(), null,
+                                            adminPrincipal.userId(), testClock.instant()))));
+            assertEquals(409, archivedDeptEx.getHttpStatus());
+
+            IndividualAssetDto untouchedProbe = services.inventoryQueryService()
+                    .getIndividualAsset(wideMgrPrincipal, probeAssetId, "req-chk-probe");
+            assertNull(untouchedProbe.responsibleDepartmentId());
+            assertNull(untouchedProbe.individualCustodianUserId());
+            assertEquals(AllocationState.UNALLOCATED, untouchedProbe.allocationState());
+
+            // 5. Reversed user-ID, location-ID, department-ID, and asset-ID ordering behind barrier serializes cleanly
+            long orderAssetLow = Math.min(assetIds.get(7), assetIds.get(8));
+            long orderAssetHigh = Math.max(assetIds.get(7), assetIds.get(8));
+            long userLow = Math.min(adminPrincipal.userId(), wideMgrPrincipal.userId());
+            long userHigh = Math.max(adminPrincipal.userId(), wideMgrPrincipal.userId());
+            long locLow = Math.min(loc1Id, testLoc2Id);
+            long locHigh = Math.max(loc1Id, testLoc2Id);
+            long deptLow = Math.min(deptAId, deptActiveHighId);
+            long deptHigh = Math.max(deptAId, deptActiveHighId);
+
+            CyclicBarrier revBarrier = new CyclicBarrier(2);
+            Future<List<Long>> fwdLocks = pairPool.submit(() -> {
+                revBarrier.await(10, TimeUnit.SECONDS);
+                return services.transactionManager().executeInTransaction(conn ->
+                        services.inventoryAssetLifecycleGateway().lockDependenciesAndAssetsForUpdate(
+                                conn,
+                                new InventoryAssetLifecycleGateway.AssetLockRequest(
+                                        List.of(userLow, userHigh),
+                                        List.of(custDetBId),
+                                        List.of(locLow, locHigh),
+                                        List.of(deptLow, deptHigh),
+                                        List.of(orderAssetLow, orderAssetHigh)))
+                                .stream().map(a -> a.assetId()).toList());
+            });
+            Future<List<Long>> revLocks = pairPool.submit(() -> {
+                revBarrier.await(10, TimeUnit.SECONDS);
+                return services.transactionManager().executeInTransaction(conn ->
+                        services.inventoryAssetLifecycleGateway().lockDependenciesAndAssetsForUpdate(
+                                conn,
+                                new InventoryAssetLifecycleGateway.AssetLockRequest(
+                                        List.of(userHigh, userLow),
+                                        List.of(custDetBId),
+                                        List.of(locHigh, locLow),
+                                        List.of(deptHigh, deptLow),
+                                        List.of(orderAssetHigh, orderAssetLow)))
+                                .stream().map(a -> a.assetId()).toList());
+            });
+
+            List<Long> expectedOrder = List.of(orderAssetLow, orderAssetHigh);
+            assertEquals(expectedOrder, fwdLocks.get(15, TimeUnit.SECONDS));
+            assertEquals(expectedOrder, revLocks.get(15, TimeUnit.SECONDS));
+        } finally {
+            pairPool.shutdownNow();
+        }
     }
 
     private static void bootstrapAndProvisionActors() throws Exception {

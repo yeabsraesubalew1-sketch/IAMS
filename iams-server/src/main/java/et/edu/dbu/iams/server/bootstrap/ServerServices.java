@@ -205,7 +205,11 @@ public record ServerServices(
                 acquisitionService,
                 acquisitionRegistrationGateway,
                 correctionAdjustmentService,
-                new JdbcInventoryAssetLifecycleGateway(new IndividualAssetRepository(), new LocationRepository()),
+                new JdbcInventoryAssetLifecycleGateway(
+                        new IndividualAssetRepository(),
+                        new LocationRepository(),
+                        new UserAccountRepository(),
+                        new DepartmentRepository()),
                 new JdbcStockLedgerGateway(new QuantityStockRepository(), new LocationRepository()),
                 new InventoryRegistrationService(
                         transactionManager, new AcquisitionRepository(), new LocationRepository(),
@@ -474,8 +478,13 @@ public record ServerServices(
         IndividualAssetRepository individualAssetRepository = new IndividualAssetRepository();
         QuantityStockRepository quantityStockRepository = new QuantityStockRepository();
         InventoryAssetLifecycleGateway inventoryAssetLifecycleGateway =
-                new JdbcInventoryAssetLifecycleGateway(individualAssetRepository);
-        StockLedgerGateway stockLedgerGateway = new JdbcStockLedgerGateway(quantityStockRepository);
+                new JdbcInventoryAssetLifecycleGateway(
+                        individualAssetRepository,
+                        locationRepository,
+                        accountRepository,
+                        departmentRepository);
+        StockLedgerGateway stockLedgerGateway =
+                new JdbcStockLedgerGateway(quantityStockRepository, locationRepository);
         InventoryRegistrationService inventoryRegistrationService = new InventoryRegistrationService(
                 txManager,
                 acquisitionRepository,
