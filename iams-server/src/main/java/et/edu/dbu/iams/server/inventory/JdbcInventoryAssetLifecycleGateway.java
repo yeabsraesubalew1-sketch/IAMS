@@ -25,7 +25,8 @@ import java.util.TreeSet;
 /**
  * Concrete M04 implementation of {@link InventoryAssetLifecycleGateway} enforcing the global lock
  * hierarchy ({@code user_account (ASC) -> location (ASC) -> department (ASC) -> individual_asset (ASC)}),
- * active user/location/department validation, pre-read-vs-locked dependency verification, and all
+ * active acting-user ({@code 403 FORBIDDEN}), target-custodian ({@code 409 CONFLICT}), location, and
+ * department validation under row locks, pre-read-vs-locked dependency verification, and all
  * orthogonal state/pool/retirement invariants.
  */
 public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetLifecycleGateway {
@@ -100,6 +101,7 @@ public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetL
         Objects.requireNonNull(connection, "connection must not be null");
         Objects.requireNonNull(request, "request must not be null");
 
+        validatePositiveIds(request.actingUserIds(), "actingUserId");
         validatePositiveIds(request.userIds(), "userId");
         validatePositiveIds(request.targetCustodianUserIds(), "individualCustodianUserId");
         validatePositiveIds(request.targetLocationIds(), "locationId");
@@ -109,7 +111,8 @@ public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetL
         List<IndividualAssetRepository.AssetLockHints> hints =
                 individualAssetRepository.findLockHintsByAssetIds(connection, request.assetIds());
 
-        Set<Long> sortedUserIds = new TreeSet<>(request.userIds());
+        Set<Long> sortedUserIds = new TreeSet<>(request.actingUserIds());
+        sortedUserIds.addAll(request.userIds());
         sortedUserIds.addAll(request.targetCustodianUserIds());
         Set<Long> sortedLocationIds = new TreeSet<>(request.targetLocationIds());
         Set<Long> sortedDepartmentIds = new TreeSet<>(request.targetDepartmentIds());
@@ -123,8 +126,19 @@ public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetL
             }
         }
 
-        // 2-4. Lock user_account ASC and validate target custodians are ACTIVE
+        // 2-4. Lock user_account ASC, validate acting users are ACTIVE (403), then validate target custodians are ACTIVE (409)
         Map<Long, UserAccountRecord> lockedUsers = lockUsersAscending(connection, sortedUserIds);
+        for (Long actingUserId : request.actingUserIds()) {
+            UserAccountRecord actingUser = lockedUsers.get(actingUserId);
+            if (actingUser.accountStatus() != AccountStatus.ACTIVE) {
+                throw new ApiException(
+                        403,
+                        ApiErrorCodes.FORBIDDEN,
+                        "Acting user account is deactivated and is not permitted to mutate inventory.",
+                        Map.of("userId", actingUserId)
+                );
+            }
+        }
         for (Long custodianId : request.targetCustodianUserIds()) {
             UserAccountRecord custodian = lockedUsers.get(custodianId);
             if (custodian.accountStatus() != AccountStatus.ACTIVE) {
@@ -234,8 +248,17 @@ public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetL
             sortedDepartmentIds.add(mutation.responsibleDepartmentId());
         }
 
-        // 2-4. Lock user_account rows in ascending user_id order before locations & validate custodian ACTIVE
+        // 2-4. Lock user_account rows in ascending user_id order before locations, validate acting user ACTIVE (403) & custodian ACTIVE (409)
         Map<Long, UserAccountRecord> lockedUsers = lockUsersAscending(connection, sortedUserIds);
+        UserAccountRecord actingUser = lockedUsers.get(mutation.updatedByUserId());
+        if (actingUser.accountStatus() != AccountStatus.ACTIVE) {
+            throw new ApiException(
+                    403,
+                    ApiErrorCodes.FORBIDDEN,
+                    "Acting user account is deactivated and is not permitted to mutate inventory.",
+                    Map.of("userId", actingUser.userId(), "assetId", mutation.assetId())
+            );
+        }
         if (mutation.individualCustodianUserId() != null) {
             UserAccountRecord targetCustodian = lockedUsers.get(mutation.individualCustodianUserId());
             if (targetCustodian.accountStatus() != AccountStatus.ACTIVE) {

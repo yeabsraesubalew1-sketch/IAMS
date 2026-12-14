@@ -1748,6 +1748,219 @@ class M04InventoryAndStockLedgerIT {
         }
     }
 
+    @Test
+    @Order(13)
+    void inactiveActorRejectedUnderRowLocksAcrossUpdateAndPreLockPathsWithDeterministicM01Race() throws Exception {
+        // Provision acquisition & 3 fresh Central Pool assets
+        var acqRes = dispatch("POST", "/api/v1/acquisitions", JsonCodec.toJson(new CreateAcquisitionRequest(
+                null, AcquisitionType.PURCHASE, LocalDate.of(2026, 12, 13),
+                "Actor Validation Acquisition", null,
+                List.of(new CreateAcquisitionLineRequest(
+                        laptopTypeId, new BigDecimal("45000"), "ETB", 3, 3,
+                        LocalDate.of(2026, 12, 13), "GRN-ACT", null, null, null))
+        )), wideMgrCookie);
+        assertEquals(201, acqRes.status(), acqRes.body());
+        AcquisitionDetailDto acq = JsonCodec.mapper().readValue(acqRes.body(), AcquisitionDetailDto.class);
+        long acqLineId = acq.lines().get(0).acquisitionLineId();
+
+        var regRes = dispatch("POST", "/api/v1/inventory/assets", JsonCodec.toJson(
+                new RegisterIndividualAssetsRequest(acq.acquisitionId(), acqLineId, laptopTypeId, List.of(
+                        new RegisterIndividualAssetItemRequest("AST-ACT-1", null, loc1Id, AssetCondition.NEW),
+                        new RegisterIndividualAssetItemRequest("AST-ACT-2", null, loc1Id, AssetCondition.NEW),
+                        new RegisterIndividualAssetItemRequest("AST-ACT-3", null, loc1Id, AssetCondition.NEW)
+                ))
+        ), wideMgrCookie);
+        assertEquals(201, regRes.status(), regRes.body());
+        RegisterIndividualAssetsResponse regBody = JsonCodec.mapper().readValue(
+                regRes.body(), RegisterIndividualAssetsResponse.class);
+        long asset1Id = regBody.assets().get(0).assetId();
+        long asset2Id = regBody.assets().get(1).assetId();
+        long asset3Id = regBody.assets().get(2).assetId();
+
+        // Provision 2 active acting users and authenticate both BEFORE any deactivation
+        long actor1Id = JsonCodec.mapper().readValue(dispatch("POST", "/api/v1/users", JsonCodec.toJson(
+                new CreateUserRequest(
+                        "DBU-ACT-1", "actorrace1", "actorrace1@dbu.edu.et", "Actor Race 1", "ActorSecret#1",
+                        Set.of(AffiliationCode.EMPLOYEE),
+                        Set.of(OperationalRoleCode.ASSET_MANAGER, OperationalRoleCode.ASSET_CUSTODIAN),
+                        Set.of(deptAId), InventoryScopeDto.institutionWide())),
+                adminCookie).body(), UserSummaryDto.class).userId();
+        String actor1Cookie = login("actorrace1", "ActorSecret#1");
+        AuthenticatedPrincipal preAuthActor1 = services.sessionService().authenticateToken(
+                actor1Cookie.substring((SessionCookieWriter.COOKIE_NAME + "=").length())).orElseThrow();
+
+        long actor2Id = JsonCodec.mapper().readValue(dispatch("POST", "/api/v1/users", JsonCodec.toJson(
+                new CreateUserRequest(
+                        "DBU-ACT-2", "actorrace2", "actorrace2@dbu.edu.et", "Actor Race 2", "ActorSecret#2",
+                        Set.of(AffiliationCode.EMPLOYEE),
+                        Set.of(OperationalRoleCode.ASSET_MANAGER),
+                        Set.of(deptAId), InventoryScopeDto.institutionWide())),
+                adminCookie).body(), UserSummaryDto.class).userId();
+        String actor2Cookie = login("actorrace2", "ActorSecret#2");
+        AuthenticatedPrincipal preAuthActor2 = services.sessionService().authenticateToken(
+                actor2Cookie.substring((SessionCookieWriter.COOKIE_NAME + "=").length())).orElseThrow();
+
+        // 1. M01 deactivation wins: M04 already authenticated actor1, pauses before actor lock; M01 locks actor1 and deactivates;
+        //    M04 resumes, acquires actor1 lock after M01 commits DEACTIVATED, rejects with 403 FORBIDDEN, and leaves asset1 unchanged.
+        CountDownLatch m04Authenticated = new CountDownLatch(1);
+        CountDownLatch m01HoldingActorLock = new CountDownLatch(1);
+        CountDownLatch m04EnteringActorLock = new CountDownLatch(1);
+
+        JdbcActiveCustodyQuery realCustodyQuery = new JdbcActiveCustodyQuery();
+        ServerServices instrumentedM01Services = ServerServices.create(
+                runtimeConfig,
+                runtimeDbManager,
+                new JdbcDepartmentDirectory(),
+                new JdbcAssetCategoryDirectory(),
+                (conn, uid) -> {
+                    try {
+                        assertTrue(m04Authenticated.await(10, TimeUnit.SECONDS),
+                                "Timed out waiting for M04 pre-authentication");
+                        m01HoldingActorLock.countDown();
+                        assertTrue(m04EnteringActorLock.await(10, TimeUnit.SECONDS),
+                                "Timed out waiting for M04 to proceed to actor lock");
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException(ex);
+                    }
+                    return realCustodyQuery.findAndLockActiveCustodyTags(conn, uid);
+                },
+                new FailClosedOpenWorkflowAssignmentGateway(),
+                new FailClosedEscalationQueueGateway(),
+                new JdbcAssetTypeInventoryReferenceQuery(),
+                new FailClosedProvisionRequestLineDirectory(),
+                new JdbcLocationInventoryReferenceQuery(),
+                testClock
+        );
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<ApiException> m04PausedThenRejected = pool.submit(() -> {
+                // Pre-authenticated principal captured before M01 deactivation
+                assertEquals(actor1Id, preAuthActor1.userId());
+                m04Authenticated.countDown();
+                assertTrue(m01HoldingActorLock.await(10, TimeUnit.SECONDS),
+                        "Timed out waiting for M01 to acquire actor lock");
+                m04EnteringActorLock.countDown();
+
+                return assertThrows(ApiException.class, () ->
+                        services.transactionManager().executeVoid(conn ->
+                                services.inventoryAssetLifecycleGateway().updateAssetState(conn,
+                                        new InventoryAssetLifecycleGateway.AssetStateMutation(
+                                                asset1Id, OperationalState.IN_SERVICE, AssetCondition.GOOD,
+                                                AllocationState.ALLOCATED, false, null, deptAId, null, loc1Id,
+                                                VerificationState.VERIFIED, testClock.instant(), null,
+                                                preAuthActor1.userId(), testClock.instant()))));
+            });
+
+            Future<DeactivateUserResponse> m01DeactivatesActor1 = pool.submit(() ->
+                    instrumentedM01Services.accountLifecycleService().deactivateUser(
+                            adminPrincipal, actor1Id, "Deactivate actor while M04 request paused",
+                            "req-act-m01-wins-" + UUID.randomUUID()));
+
+            DeactivateUserResponse actor1Deact = m01DeactivatesActor1.get(15, TimeUnit.SECONDS);
+            assertEquals(AccountStatus.DEACTIVATED, actor1Deact.user().accountStatus());
+
+            ApiException actorRejected = m04PausedThenRejected.get(15, TimeUnit.SECONDS);
+            assertEquals(403, actorRejected.getHttpStatus());
+            assertEquals(ApiErrorCodes.FORBIDDEN, actorRejected.getErrorCode());
+
+            IndividualAssetDto asset1After = services.inventoryQueryService()
+                    .getIndividualAsset(wideMgrPrincipal, asset1Id, "req-chk-act1");
+            assertEquals(AssetCondition.NEW, asset1After.condition());
+            assertEquals(AllocationState.UNALLOCATED, asset1After.allocationState());
+            assertNull(asset1After.responsibleDepartmentId());
+            assertEquals(wideMgrPrincipal.userId(), asset1After.updatedByUserId());
+
+            // 2. M04 mutation wins: M04 locks active actor2 first; M01 deactivation waits; M04 commits; M01 then deactivates actor2.
+            CountDownLatch m04LockedActor2 = new CountDownLatch(1);
+            CountDownLatch m01StartingDeact2 = new CountDownLatch(1);
+
+            Future<Void> m04WinsFuture = pool.submit(() -> {
+                services.transactionManager().executeVoid(conn -> {
+                    services.inventoryAssetLifecycleGateway().lockDependenciesAndAssetsForUpdate(
+                            conn,
+                            new InventoryAssetLifecycleGateway.AssetLockRequest(
+                                    List.of(preAuthActor2.userId()),
+                                    List.of(),
+                                    List.of(loc1Id),
+                                    List.of(deptAId),
+                                    List.of(asset2Id)));
+                    m04LockedActor2.countDown();
+                    try {
+                        assertTrue(m01StartingDeact2.await(10, TimeUnit.SECONDS));
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException(ex);
+                    }
+                    services.inventoryAssetLifecycleGateway().updateAssetState(
+                            conn,
+                            new InventoryAssetLifecycleGateway.AssetStateMutation(
+                                    asset2Id, OperationalState.IN_SERVICE, AssetCondition.GOOD,
+                                    AllocationState.ALLOCATED, false, null, deptAId, null, loc1Id,
+                                    VerificationState.VERIFIED, testClock.instant(), null,
+                                    preAuthActor2.userId(), testClock.instant()));
+                });
+                return null;
+            });
+
+            assertTrue(m04LockedActor2.await(10, TimeUnit.SECONDS));
+            Future<DeactivateUserResponse> m01AfterM04Future = pool.submit(() -> {
+                m01StartingDeact2.countDown();
+                return services.accountLifecycleService().deactivateUser(
+                        adminPrincipal, actor2Id, "Deactivate actor2 after M04 mutation",
+                        "req-act-m04-wins-" + UUID.randomUUID());
+            });
+
+            m04WinsFuture.get(15, TimeUnit.SECONDS);
+            DeactivateUserResponse actor2Deact = m01AfterM04Future.get(15, TimeUnit.SECONDS);
+            assertEquals(AccountStatus.DEACTIVATED, actor2Deact.user().accountStatus());
+
+            IndividualAssetDto asset2After = services.inventoryQueryService()
+                    .getIndividualAsset(wideMgrPrincipal, asset2Id, "req-chk-act2");
+            assertEquals(AssetCondition.GOOD, asset2After.condition());
+            assertEquals(AllocationState.ALLOCATED, asset2After.allocationState());
+            assertEquals(deptAId, asset2After.responsibleDepartmentId());
+            assertEquals(actor2Id, asset2After.updatedByUserId());
+
+            // 3. Inactive actor supplied directly to updateAssetState -> 403 FORBIDDEN & atomic rollback
+            ApiException directInactiveEx = assertThrows(ApiException.class, () ->
+                    services.transactionManager().executeVoid(conn ->
+                            services.inventoryAssetLifecycleGateway().updateAssetState(conn,
+                                    new InventoryAssetLifecycleGateway.AssetStateMutation(
+                                            asset3Id, OperationalState.IN_SERVICE, AssetCondition.FAIR,
+                                            AllocationState.ALLOCATED, false, null, deptAId, null, loc1Id,
+                                            VerificationState.VERIFIED, testClock.instant(), null,
+                                            actor1Id, testClock.instant()))));
+            assertEquals(403, directInactiveEx.getHttpStatus());
+            assertEquals(ApiErrorCodes.FORBIDDEN, directInactiveEx.getErrorCode());
+
+            // 4. SPI pre-lock path: deactivated acting user in AssetLockRequest rejected with 403 FORBIDDEN
+            //    BEFORE downstream locations/departments/assets are checked or locked (even if downstream IDs don't exist)
+            ApiException preLockInactiveEx = assertThrows(ApiException.class, () ->
+                    services.transactionManager().executeVoid(conn ->
+                            services.inventoryAssetLifecycleGateway().lockDependenciesAndAssetsForUpdate(
+                                    conn,
+                                    new InventoryAssetLifecycleGateway.AssetLockRequest(
+                                            List.of(actor1Id),
+                                            List.of(),
+                                            List.of(999_999L),
+                                            List.of(999_999L),
+                                            List.of(asset3Id)))));
+            assertEquals(403, preLockInactiveEx.getHttpStatus());
+            assertEquals(ApiErrorCodes.FORBIDDEN, preLockInactiveEx.getErrorCode());
+
+            IndividualAssetDto asset3After = services.inventoryQueryService()
+                    .getIndividualAsset(wideMgrPrincipal, asset3Id, "req-chk-act3");
+            assertEquals(AssetCondition.NEW, asset3After.condition());
+            assertEquals(AllocationState.UNALLOCATED, asset3After.allocationState());
+            assertNull(asset3After.responsibleDepartmentId());
+            assertEquals(wideMgrPrincipal.userId(), asset3After.updatedByUserId());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     private static void bootstrapAndProvisionActors() throws Exception {
         String challenge = services.bootstrapService().issueChallenge().rawChallenge();
         assertEquals(201, dispatchNoCookie("POST", "/api/v1/bootstrap",

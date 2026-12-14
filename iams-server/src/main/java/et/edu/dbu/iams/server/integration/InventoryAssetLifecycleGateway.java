@@ -26,10 +26,12 @@ import java.util.List;
  *   a transaction without prior {@code individual_asset} locks get full automatic canonical parent-to-child
  *   locking inside {@code updateAssetState}.</li>
  *   <li>Callers that pre-lock assets before inspecting and mutating them MUST pre-lock all planned
- *   parent dependencies ({@code userIds} including {@code updatedByUserId}, {@code targetCustodianUserIds},
- *   {@code targetLocationIds}, and {@code targetDepartmentIds}) together with {@code assetIds} via
+ *   parent dependencies ({@code actingUserIds} for the mutating actor such as {@code updatedByUserId},
+ *   optional additional {@code userIds}, {@code targetCustodianUserIds}, {@code targetLocationIds},
+ *   and {@code targetDepartmentIds}) together with {@code assetIds} via
  *   {@link #lockDependenciesAndAssetsForUpdate(Connection, AssetLockRequest)} so every parent lock
- *   is acquired strictly before any {@code individual_asset} lock.</li>
+ *   is acquired strictly before any {@code individual_asset} lock and actor authorization is
+ *   re-verified under row locks.</li>
  * </ul>
  */
 public interface InventoryAssetLifecycleGateway {
@@ -39,7 +41,9 @@ public interface InventoryAssetLifecycleGateway {
      * department assignments: locks each asset's current custodian ({@code user_account ASC}), current
      * location ({@code location ASC}, verified {@code ACTIVE} for non-retired assets), and current
      * responsible department ({@code department ASC}), then locks {@code assetIds} in ascending
-     * {@code asset_id ASC} order using {@code FOR UPDATE}.
+     * {@code asset_id ASC} order using {@code FOR UPDATE}. Callers that subsequently mutate assets must
+     * use {@link #lockDependenciesAndAssetsForUpdate(Connection, AssetLockRequest)} with explicit
+     * {@code actingUserIds}.
      */
     List<IndividualAssetRecord> lockAssetsForUpdate(Connection connection, List<Long> assetIds);
 
@@ -47,7 +51,7 @@ public interface InventoryAssetLifecycleGateway {
      * Convenience pre-lock adding destination {@code targetLocationIds} (validated {@code ACTIVE})
      * alongside existing asset custodian, location, and department dependencies in canonical
      * {@code user_account ASC -> location ASC -> department ASC -> individual_asset ASC} order.
-     * Callers that also introduce a new acting user ({@code updatedByUserId}), new custodian, or new
+     * Callers that also introduce an acting user ({@code updatedByUserId}), new custodian, or new
      * department must use {@link #lockDependenciesAndAssetsForUpdate(Connection, AssetLockRequest)}.
      */
     List<IndividualAssetRecord> lockActiveLocationsAndAssetsForUpdate(
@@ -60,9 +64,11 @@ public interface InventoryAssetLifecycleGateway {
      * Pre-locks all caller-supplied and pre-existing parent dependencies together with {@code assetIds}
      * in canonical global lock order:
      * {@code user_account (ASC) -> location (ASC) -> department (ASC) -> individual_asset (ASC)},
-     * validating that every target custodian is {@code ACTIVE} and every target location, non-retired
-     * current location, and target department is {@code ACTIVE} (throwing {@code 409 CONFLICT} on
-     * inactive/archived dependencies or concurrent parent shifts before any asset update occurs).
+     * validating after acquiring row locks that every user in {@code actingUserIds} is
+     * {@code ACTIVE} (throwing {@code 403 FORBIDDEN} before locking downstream tables if deactivated),
+     * every target custodian is {@code ACTIVE} (throwing {@code 409 CONFLICT} if deactivated), and
+     * every target location, non-retired current location, and target department is {@code ACTIVE}
+     * (throwing {@code 409 CONFLICT} on archived dependencies or concurrent parent shifts).
      */
     List<IndividualAssetRecord> lockDependenciesAndAssetsForUpdate(
             Connection connection,
@@ -73,12 +79,15 @@ public interface InventoryAssetLifecycleGateway {
      * Validates and applies a state mutation to an individual asset on the caller's transaction
      * connection, executing non-locking pre-reads first, then locking affected
      * {@code user_account (ASC) -> location (ASC) -> department (ASC) -> individual_asset (ASC)},
-     * verifying pre-read dependencies against the locked asset row, validating active custodian,
-     * location, and department rules, and updating {@code individual_asset}.
+     * validating that the locked {@code updatedByUserId} actor is still {@code ACTIVE}
+     * ({@code 403 FORBIDDEN} if deactivated), verifying pre-read dependencies against the locked
+     * asset row, validating active custodian, location, and department rules, and updating
+     * {@code individual_asset}.
      */
     IndividualAssetRecord updateAssetState(Connection connection, AssetStateMutation mutation);
 
     record AssetLockRequest(
+            List<Long> actingUserIds,
             List<Long> userIds,
             List<Long> targetCustodianUserIds,
             List<Long> targetLocationIds,
@@ -86,11 +95,22 @@ public interface InventoryAssetLifecycleGateway {
             List<Long> assetIds
     ) {
         public AssetLockRequest {
+            actingUserIds = actingUserIds == null ? List.of() : List.copyOf(actingUserIds);
             userIds = userIds == null ? List.of() : List.copyOf(userIds);
             targetCustodianUserIds = targetCustodianUserIds == null ? List.of() : List.copyOf(targetCustodianUserIds);
             targetLocationIds = targetLocationIds == null ? List.of() : List.copyOf(targetLocationIds);
             targetDepartmentIds = targetDepartmentIds == null ? List.of() : List.copyOf(targetDepartmentIds);
             assetIds = assetIds == null ? List.of() : List.copyOf(assetIds);
+        }
+
+        public AssetLockRequest(
+                List<Long> actingUserIds,
+                List<Long> targetCustodianUserIds,
+                List<Long> targetLocationIds,
+                List<Long> targetDepartmentIds,
+                List<Long> assetIds
+        ) {
+            this(actingUserIds, List.of(), targetCustodianUserIds, targetLocationIds, targetDepartmentIds, assetIds);
         }
     }
 
