@@ -35,6 +35,10 @@ GRANT SELECT, INSERT, UPDATE ON iams.acquisition_line TO 'iams_runtime'@'localho
 GRANT SELECT, INSERT ON iams.acquisition_delivery TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT, UPDATE ON iams.acquisition_correction_note TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT, DELETE ON iams.asset_manager_scope_category TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+-- M04 Inventory State & Stock Ledger runtime access (no DELETE on assets/buckets; append-only SELECT, INSERT on ledger)
+GRANT SELECT, INSERT, UPDATE ON iams.individual_asset TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams.quantity_stock_bucket TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT ON iams.quantity_stock_ledger TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 
 -- Integration test schema (iams_test): audit_log remains strictly SELECT + INSERT (no UPDATE, DELETE, or DDL)
 GRANT SELECT ON iams_test.flyway_schema_history TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
@@ -62,6 +66,9 @@ GRANT SELECT, INSERT, UPDATE ON iams_test.acquisition_line TO 'iams_runtime'@'lo
 GRANT SELECT, INSERT ON iams_test.acquisition_delivery TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT, UPDATE ON iams_test.acquisition_correction_note TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT, DELETE ON iams_test.asset_manager_scope_category TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams_test.individual_asset TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams_test.quantity_stock_bucket TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT ON iams_test.quantity_stock_ledger TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 
 -- M00 MySqlFoundationIT temporary transaction probe table (iams_test only; least-privilege SELECT, INSERT)
 CREATE TABLE IF NOT EXISTS iams_test.it_tx_probe (

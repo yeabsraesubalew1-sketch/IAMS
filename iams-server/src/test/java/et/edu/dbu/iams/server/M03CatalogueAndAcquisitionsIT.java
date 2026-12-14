@@ -163,8 +163,8 @@ class M03CatalogueAndAcquisitionsIT {
         }
 
         MigrateResult migrateResult = MigrationRunner.migrate(dbUrl, migrationUser, migrationPassword);
-        assertEquals(6, migrateResult.migrationsExecuted,
-                "Expected V1 -> V2 -> V3 -> V4 -> V5 -> V6 migrations to execute");
+        assertEquals(7, migrateResult.migrationsExecuted,
+                "Expected V1 -> V2 -> V3 -> V4 -> V5 -> V6 -> V7 migrations to execute");
 
         runtimeConfig = ServerConfig.fromSources(
                 Map.of(
@@ -1511,6 +1511,9 @@ class M03CatalogueAndAcquisitionsIT {
     }
 
     private static void dropAllTestTables(Statement stmt) throws SQLException {
+        stmt.execute("DROP TABLE IF EXISTS quantity_stock_ledger");
+        stmt.execute("DROP TABLE IF EXISTS quantity_stock_bucket");
+        stmt.execute("DROP TABLE IF EXISTS individual_asset");
         stmt.execute("DROP TABLE IF EXISTS asset_manager_scope_category");
         stmt.execute("DROP TABLE IF EXISTS acquisition_correction_note");
         stmt.execute("DROP TABLE IF EXISTS acquisition_delivery");

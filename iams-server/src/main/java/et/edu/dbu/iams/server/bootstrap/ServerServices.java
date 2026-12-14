@@ -33,14 +33,25 @@ import et.edu.dbu.iams.server.integration.DefaultAssetTypeInventoryReferenceQuer
 import et.edu.dbu.iams.server.integration.DefaultLocationInventoryReferenceQuery;
 import et.edu.dbu.iams.server.integration.DepartmentDirectory;
 import et.edu.dbu.iams.server.integration.EscalationQueueGateway;
-import et.edu.dbu.iams.server.integration.FailClosedActiveCustodyQuery;
 import et.edu.dbu.iams.server.integration.FailClosedEscalationQueueGateway;
 import et.edu.dbu.iams.server.integration.FailClosedOpenWorkflowAssignmentGateway;
 import et.edu.dbu.iams.server.integration.FailClosedProvisionRequestLineDirectory;
+import et.edu.dbu.iams.server.integration.InventoryAssetLifecycleGateway;
 import et.edu.dbu.iams.server.integration.JdbcAssetCategoryDirectory;
 import et.edu.dbu.iams.server.integration.JdbcDepartmentDirectory;
+import et.edu.dbu.iams.server.integration.LocationInventoryReferenceQuery;
 import et.edu.dbu.iams.server.integration.OpenWorkflowAssignmentGateway;
 import et.edu.dbu.iams.server.integration.ProvisionRequestLineDirectory;
+import et.edu.dbu.iams.server.integration.StockLedgerGateway;
+import et.edu.dbu.iams.server.inventory.IndividualAssetRepository;
+import et.edu.dbu.iams.server.inventory.InventoryQueryService;
+import et.edu.dbu.iams.server.inventory.InventoryRegistrationService;
+import et.edu.dbu.iams.server.inventory.JdbcActiveCustodyQuery;
+import et.edu.dbu.iams.server.inventory.JdbcAssetTypeInventoryReferenceQuery;
+import et.edu.dbu.iams.server.inventory.JdbcInventoryAssetLifecycleGateway;
+import et.edu.dbu.iams.server.inventory.JdbcLocationInventoryReferenceQuery;
+import et.edu.dbu.iams.server.inventory.JdbcStockLedgerGateway;
+import et.edu.dbu.iams.server.inventory.QuantityStockRepository;
 import et.edu.dbu.iams.server.organization.DepartmentRepository;
 import et.edu.dbu.iams.server.organization.DepartmentService;
 import et.edu.dbu.iams.server.organization.LocationRepository;
@@ -77,7 +88,11 @@ public record ServerServices(
         AssetTypeService assetTypeService,
         AcquisitionService acquisitionService,
         AcquisitionRegistrationGateway acquisitionRegistrationGateway,
-        CorrectionAdjustmentService correctionAdjustmentService
+        CorrectionAdjustmentService correctionAdjustmentService,
+        InventoryAssetLifecycleGateway inventoryAssetLifecycleGateway,
+        StockLedgerGateway stockLedgerGateway,
+        InventoryRegistrationService inventoryRegistrationService,
+        InventoryQueryService inventoryQueryService
 ) {
     public ServerServices(
             TransactionManager transactionManager,
@@ -153,15 +168,67 @@ public record ServerServices(
         );
     }
 
+    public ServerServices(
+            TransactionManager transactionManager,
+            AuditWriter auditWriter,
+            AuthorizationDenialRecorder denialRecorder,
+            AuthorizationService authorizationService,
+            SessionService sessionService,
+            AuthenticationService authenticationService,
+            BootstrapService bootstrapService,
+            SystemPolicyRepository policyRepository,
+            UserAccountService userAccountService,
+            AccountLifecycleService accountLifecycleService,
+            DepartmentService departmentService,
+            LocationService locationService,
+            AssetCategoryService assetCategoryService,
+            AssetTypeService assetTypeService,
+            AcquisitionService acquisitionService,
+            AcquisitionRegistrationGateway acquisitionRegistrationGateway,
+            CorrectionAdjustmentService correctionAdjustmentService
+    ) {
+        this(
+                transactionManager,
+                auditWriter,
+                denialRecorder,
+                authorizationService,
+                sessionService,
+                authenticationService,
+                bootstrapService,
+                policyRepository,
+                userAccountService,
+                accountLifecycleService,
+                departmentService,
+                locationService,
+                assetCategoryService,
+                assetTypeService,
+                acquisitionService,
+                acquisitionRegistrationGateway,
+                correctionAdjustmentService,
+                new JdbcInventoryAssetLifecycleGateway(new IndividualAssetRepository()),
+                new JdbcStockLedgerGateway(new QuantityStockRepository()),
+                new InventoryRegistrationService(
+                        transactionManager, new AcquisitionRepository(), new LocationRepository(),
+                        new IndividualAssetRepository(), new QuantityStockRepository(),
+                        acquisitionRegistrationGateway, authorizationService, auditWriter, Clock.systemUTC()),
+                new InventoryQueryService(
+                        transactionManager, new IndividualAssetRepository(),
+                        new QuantityStockRepository(), authorizationService)
+        );
+    }
+
     public static ServerServices createDefault(ServerConfig config, DatabaseManager dbManager) {
         return create(
                 config,
                 dbManager,
                 new JdbcDepartmentDirectory(),
                 new JdbcAssetCategoryDirectory(),
-                new FailClosedActiveCustodyQuery(),
+                new JdbcActiveCustodyQuery(),
                 new FailClosedOpenWorkflowAssignmentGateway(),
                 new FailClosedEscalationQueueGateway(),
+                new JdbcAssetTypeInventoryReferenceQuery(),
+                new FailClosedProvisionRequestLineDirectory(),
+                new JdbcLocationInventoryReferenceQuery(),
                 Clock.systemUTC()
         );
     }
@@ -186,6 +253,7 @@ public record ServerServices(
                 escalationQueueGateway,
                 new DefaultAssetTypeInventoryReferenceQuery(),
                 new FailClosedProvisionRequestLineDirectory(),
+                new DefaultLocationInventoryReferenceQuery(),
                 clock
         );
     }
@@ -200,6 +268,34 @@ public record ServerServices(
             EscalationQueueGateway escalationQueueGateway,
             AssetTypeInventoryReferenceQuery assetTypeInventoryReferenceQuery,
             ProvisionRequestLineDirectory provisionRequestLineDirectory,
+            Clock clock
+    ) {
+        return create(
+                config,
+                dbManager,
+                departmentDirectory,
+                categoryDirectory,
+                activeCustodyQuery,
+                openWorkflowAssignmentGateway,
+                escalationQueueGateway,
+                assetTypeInventoryReferenceQuery,
+                provisionRequestLineDirectory,
+                new DefaultLocationInventoryReferenceQuery(),
+                clock
+        );
+    }
+
+    public static ServerServices create(
+            ServerConfig config,
+            DatabaseManager dbManager,
+            DepartmentDirectory departmentDirectory,
+            AssetCategoryDirectory categoryDirectory,
+            ActiveCustodyQuery activeCustodyQuery,
+            OpenWorkflowAssignmentGateway openWorkflowAssignmentGateway,
+            EscalationQueueGateway escalationQueueGateway,
+            AssetTypeInventoryReferenceQuery assetTypeInventoryReferenceQuery,
+            ProvisionRequestLineDirectory provisionRequestLineDirectory,
+            LocationInventoryReferenceQuery locationInventoryReferenceQuery,
             Clock clock
     ) {
         TransactionManager txManager = new TransactionManager(dbManager.getDataSource());
@@ -319,7 +415,7 @@ public record ServerServices(
         LocationService locationService = new LocationService(
                 txManager,
                 locationRepository,
-                new DefaultLocationInventoryReferenceQuery(),
+                locationInventoryReferenceQuery,
                 accountRepository,
                 roleRepository,
                 authorizationService,
@@ -375,6 +471,29 @@ public record ServerServices(
                 config.institutionalTimezone()
         );
 
+        IndividualAssetRepository individualAssetRepository = new IndividualAssetRepository();
+        QuantityStockRepository quantityStockRepository = new QuantityStockRepository();
+        InventoryAssetLifecycleGateway inventoryAssetLifecycleGateway =
+                new JdbcInventoryAssetLifecycleGateway(individualAssetRepository);
+        StockLedgerGateway stockLedgerGateway = new JdbcStockLedgerGateway(quantityStockRepository);
+        InventoryRegistrationService inventoryRegistrationService = new InventoryRegistrationService(
+                txManager,
+                acquisitionRepository,
+                locationRepository,
+                individualAssetRepository,
+                quantityStockRepository,
+                acquisitionRegistrationGateway,
+                authorizationService,
+                auditWriter,
+                clock
+        );
+        InventoryQueryService inventoryQueryService = new InventoryQueryService(
+                txManager,
+                individualAssetRepository,
+                quantityStockRepository,
+                authorizationService
+        );
+
         return new ServerServices(
                 txManager,
                 auditWriter,
@@ -392,7 +511,11 @@ public record ServerServices(
                 assetTypeService,
                 acquisitionService,
                 acquisitionRegistrationGateway,
-                correctionAdjustmentService
+                correctionAdjustmentService,
+                inventoryAssetLifecycleGateway,
+                stockLedgerGateway,
+                inventoryRegistrationService,
+                inventoryQueryService
         );
     }
 }

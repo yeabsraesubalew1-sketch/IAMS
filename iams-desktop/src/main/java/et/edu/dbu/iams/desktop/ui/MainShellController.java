@@ -62,6 +62,7 @@ public class MainShellController {
     public static final String NAV_LOCATIONS_ID = "org-locations";
     public static final String NAV_CATALOGUE_ID = "asset-catalogue";
     public static final String NAV_ACQUISITIONS_ID = "acquisitions";
+    public static final String NAV_INVENTORY_ID = "inventory-ledger";
 
     private static final Logger log = LoggerFactory.getLogger(MainShellController.class);
     private static final DateTimeFormatter TIME_FMT =
@@ -147,6 +148,9 @@ public class MainShellController {
     private CatalogueViewPane catalogueViewPane;
     private AcquisitionsViewPane acquisitionsViewPane;
 
+    // M04 Inventory State & Stock Ledger view
+    private InventoryViewPane inventoryViewPane;
+
     public void initializeContext(DesktopConfig config, IamsHttpClient httpClient) {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.httpClient = Objects.requireNonNull(httpClient, "httpClient must not be null");
@@ -174,6 +178,9 @@ public class MainShellController {
         if (acquisitionsViewPane != null) {
             acquisitionsViewPane.setHttpClient(httpClient);
         }
+        if (inventoryViewPane != null) {
+            inventoryViewPane.setHttpClient(httpClient);
+        }
     }
 
     @FXML
@@ -189,11 +196,13 @@ public class MainShellController {
         locationsViewPane = new LocationsViewPane(this::beginLoading, this::endLoading);
         catalogueViewPane = new CatalogueViewPane(this::beginLoading, this::endLoading);
         acquisitionsViewPane = new AcquisitionsViewPane(this::beginLoading, this::endLoading);
+        inventoryViewPane = new InventoryViewPane(this::beginLoading, this::endLoading);
         if (httpClient != null) {
             departmentsViewPane.setHttpClient(httpClient);
             locationsViewPane.setHttpClient(httpClient);
             catalogueViewPane.setHttpClient(httpClient);
             acquisitionsViewPane.setHttpClient(httpClient);
+            inventoryViewPane.setHttpClient(httpClient);
         }
         configureNavigation();
 
@@ -474,6 +483,10 @@ public class MainShellController {
         return acquisitionsViewPane;
     }
 
+    public InventoryViewPane getInventoryViewPane() {
+        return inventoryViewPane;
+    }
+
     private void applyAuthenticatedSession(SessionInfoResponse session) {
         this.currentSession = session;
         if (sessionUserLabel != null) {
@@ -508,6 +521,9 @@ public class MainShellController {
             acquisitionsViewPane.setApproveCostCorrectionsEnabled(
                     session.capabilities().contains(CapabilityCode.ACQUISITION_COST_CORRECTION_APPROVE));
         }
+        if (inventoryViewPane != null) {
+            inventoryViewPane.setRegisterEnabled(session.capabilities().contains(CapabilityCode.ASSET_CATALOGUE_MANAGE));
+        }
         rebuildNavigationForSession(session);
         selectNavigationItem(NAV_SESSION_ID);
     }
@@ -540,6 +556,9 @@ public class MainShellController {
         if (acquisitionsViewPane != null) {
             acquisitionsViewPane.setManageEnabled(false);
             acquisitionsViewPane.setApproveCostCorrectionsEnabled(false);
+        }
+        if (inventoryViewPane != null) {
+            inventoryViewPane.setRegisterEnabled(false);
         }
         rebuildNavigationForSession(null);
         selectNavigationItem(NAV_ACCESS_ID);
@@ -605,6 +624,16 @@ public class MainShellController {
                     () -> acquisitionsViewPane.getView()
             ));
         }
+        if (caps.contains(CapabilityCode.ALLOCATION_READ)
+                || caps.contains(CapabilityCode.ASSET_CATALOGUE_MANAGE)) {
+            boolean canRegister = caps.contains(CapabilityCode.ASSET_CATALOGUE_MANAGE);
+            navigationItems.add(new NavigationItem(
+                    NAV_INVENTORY_ID,
+                    "Inventory & Stock",
+                    canRegister ? "Register Assets, Stock & Ledger" : "Scoped Inventory & Ledger",
+                    () -> inventoryViewPane.getView()
+            ));
+        }
         if (caps.contains(CapabilityCode.USER_ACCOUNT_READ) || caps.contains(CapabilityCode.USER_ACCOUNT_MANAGE)) {
             navigationItems.add(new NavigationItem(
                     NAV_USERS_ID,
@@ -648,6 +677,8 @@ public class MainShellController {
                     catalogueViewPane.refreshAllAsync();
                 } else if (NAV_ACQUISITIONS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
                     acquisitionsViewPane.refreshAllAsync();
+                } else if (NAV_INVENTORY_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
+                    inventoryViewPane.refreshAllAsync();
                 }
             }
         });

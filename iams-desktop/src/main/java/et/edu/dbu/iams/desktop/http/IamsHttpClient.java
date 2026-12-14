@@ -10,12 +10,14 @@ import et.edu.dbu.iams.contracts.AcquisitionDetailDto;
 import et.edu.dbu.iams.contracts.AcquisitionLineDto;
 import et.edu.dbu.iams.contracts.AcquisitionSummaryListResponse;
 import et.edu.dbu.iams.contracts.AcquisitionType;
+import et.edu.dbu.iams.contracts.AllocationState;
 import et.edu.dbu.iams.contracts.ApiError;
 import et.edu.dbu.iams.contracts.ApiErrorResponse;
 import et.edu.dbu.iams.contracts.ApproveCorrectionRequest;
 import et.edu.dbu.iams.contracts.ArchiveOrganizationRequest;
 import et.edu.dbu.iams.contracts.AssetCategoryDto;
 import et.edu.dbu.iams.contracts.AssetCategoryListResponse;
+import et.edu.dbu.iams.contracts.AssetCondition;
 import et.edu.dbu.iams.contracts.AssetTypeDto;
 import et.edu.dbu.iams.contracts.AssetTypeListResponse;
 import et.edu.dbu.iams.contracts.AuthPolicyResponse;
@@ -38,20 +40,30 @@ import et.edu.dbu.iams.contracts.CredentialResetRequest;
 import et.edu.dbu.iams.contracts.DeactivateUserResponse;
 import et.edu.dbu.iams.contracts.DepartmentDto;
 import et.edu.dbu.iams.contracts.DepartmentListResponse;
+import et.edu.dbu.iams.contracts.IndividualAssetDto;
+import et.edu.dbu.iams.contracts.IndividualAssetListResponse;
 import et.edu.dbu.iams.contracts.InventoryMode;
 import et.edu.dbu.iams.contracts.LiveHealthResponse;
 import et.edu.dbu.iams.contracts.LocationDto;
 import et.edu.dbu.iams.contracts.LocationListResponse;
 import et.edu.dbu.iams.contracts.LocationType;
 import et.edu.dbu.iams.contracts.LoginRequest;
+import et.edu.dbu.iams.contracts.OperationalState;
 import et.edu.dbu.iams.contracts.OrganizationStatus;
 import et.edu.dbu.iams.contracts.PasswordChangeRequest;
 import et.edu.dbu.iams.contracts.PatchAcquisitionLineRequest;
 import et.edu.dbu.iams.contracts.PatchAcquisitionRequest;
+import et.edu.dbu.iams.contracts.QuantityStockBucketListResponse;
 import et.edu.dbu.iams.contracts.ReadyHealthResponse;
 import et.edu.dbu.iams.contracts.RecordDeliveryRequest;
+import et.edu.dbu.iams.contracts.RecordStockReceiptRequest;
+import et.edu.dbu.iams.contracts.RecordStockReceiptResponse;
+import et.edu.dbu.iams.contracts.RegisterIndividualAssetsRequest;
+import et.edu.dbu.iams.contracts.RegisterIndividualAssetsResponse;
 import et.edu.dbu.iams.contracts.RejectCorrectionRequest;
 import et.edu.dbu.iams.contracts.SessionInfoResponse;
+import et.edu.dbu.iams.contracts.StockLedgerListResponse;
+import et.edu.dbu.iams.contracts.StockMovementType;
 import et.edu.dbu.iams.contracts.TransportHeaders;
 import et.edu.dbu.iams.contracts.UpdateAssetCategoryRequest;
 import et.edu.dbu.iams.contracts.UpdateAssetTypeRequest;
@@ -59,6 +71,7 @@ import et.edu.dbu.iams.contracts.UpdateDepartmentRequest;
 import et.edu.dbu.iams.contracts.UpdateLocationRequest;
 import et.edu.dbu.iams.contracts.UserListResponse;
 import et.edu.dbu.iams.contracts.UserSummaryDto;
+import et.edu.dbu.iams.contracts.VerificationState;
 import et.edu.dbu.iams.desktop.config.DesktopConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -483,6 +496,169 @@ public final class IamsHttpClient {
     public CompletableFuture<CorrectionNoteDto> cancelCostCorrection(long noteId, String reason) {
         return sendAsync("POST", "/api/v1/acquisition-corrections/" + noteId + "/cancel",
                 new ArchiveOrganizationRequest(reason), CorrectionNoteDto.class);
+    }
+
+    public CompletableFuture<IndividualAssetListResponse> listIndividualAssets(
+            Long departmentId,
+            Long categoryId,
+            Long assetTypeId,
+            Long locationId,
+            boolean centralPoolOnly,
+            OperationalState operationalState,
+            AssetCondition condition,
+            AllocationState allocationState,
+            VerificationState verificationState,
+            String assetTag,
+            String serialNumber,
+            Integer page,
+            Integer size
+    ) {
+        StringBuilder path = new StringBuilder("/api/v1/inventory/assets");
+        String sep = "?";
+        if (departmentId != null) {
+            path.append(sep).append("departmentId=").append(departmentId);
+            sep = "&";
+        }
+        if (categoryId != null) {
+            path.append(sep).append("categoryId=").append(categoryId);
+            sep = "&";
+        }
+        if (assetTypeId != null) {
+            path.append(sep).append("assetTypeId=").append(assetTypeId);
+            sep = "&";
+        }
+        if (locationId != null) {
+            path.append(sep).append("locationId=").append(locationId);
+            sep = "&";
+        }
+        if (centralPoolOnly) {
+            path.append(sep).append("centralPoolOnly=true");
+            sep = "&";
+        }
+        if (operationalState != null) {
+            path.append(sep).append("operationalState=").append(operationalState.name());
+            sep = "&";
+        }
+        if (condition != null) {
+            path.append(sep).append("condition=").append(condition.name());
+            sep = "&";
+        }
+        if (allocationState != null) {
+            path.append(sep).append("allocationState=").append(allocationState.name());
+            sep = "&";
+        }
+        if (verificationState != null) {
+            path.append(sep).append("verificationState=").append(verificationState.name());
+            sep = "&";
+        }
+        if (assetTag != null && !assetTag.isBlank()) {
+            path.append(sep).append("assetTag=").append(URLEncoder.encode(assetTag.trim(), StandardCharsets.UTF_8));
+            sep = "&";
+        }
+        if (serialNumber != null && !serialNumber.isBlank()) {
+            path.append(sep).append("serialNumber=").append(URLEncoder.encode(serialNumber.trim(), StandardCharsets.UTF_8));
+            sep = "&";
+        }
+        if (page != null) {
+            path.append(sep).append("page=").append(page);
+            sep = "&";
+        }
+        if (size != null) {
+            path.append(sep).append("size=").append(size);
+        }
+        return sendAsync("GET", path.toString(), null, IndividualAssetListResponse.class);
+    }
+
+    public CompletableFuture<IndividualAssetDto> getIndividualAsset(long assetId) {
+        return sendAsync("GET", "/api/v1/inventory/assets/" + assetId, null, IndividualAssetDto.class);
+    }
+
+    public CompletableFuture<RegisterIndividualAssetsResponse> registerIndividualAssets(
+            RegisterIndividualAssetsRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/inventory/assets", request, RegisterIndividualAssetsResponse.class);
+    }
+
+    public CompletableFuture<QuantityStockBucketListResponse> listStockBuckets(
+            Long departmentId,
+            Long categoryId,
+            Long assetTypeId,
+            Long locationId,
+            boolean centralPoolOnly,
+            VerificationState verificationState,
+            boolean nonZeroOnly,
+            Integer page,
+            Integer size
+    ) {
+        StringBuilder path = new StringBuilder("/api/v1/inventory/stock-buckets");
+        String sep = "?";
+        if (departmentId != null) {
+            path.append(sep).append("departmentId=").append(departmentId);
+            sep = "&";
+        }
+        if (categoryId != null) {
+            path.append(sep).append("categoryId=").append(categoryId);
+            sep = "&";
+        }
+        if (assetTypeId != null) {
+            path.append(sep).append("assetTypeId=").append(assetTypeId);
+            sep = "&";
+        }
+        if (locationId != null) {
+            path.append(sep).append("locationId=").append(locationId);
+            sep = "&";
+        }
+        if (centralPoolOnly) {
+            path.append(sep).append("centralPoolOnly=true");
+            sep = "&";
+        }
+        if (verificationState != null) {
+            path.append(sep).append("verificationState=").append(verificationState.name());
+            sep = "&";
+        }
+        if (nonZeroOnly) {
+            path.append(sep).append("nonZeroOnly=true");
+            sep = "&";
+        }
+        if (page != null) {
+            path.append(sep).append("page=").append(page);
+            sep = "&";
+        }
+        if (size != null) {
+            path.append(sep).append("size=").append(size);
+        }
+        return sendAsync("GET", path.toString(), null, QuantityStockBucketListResponse.class);
+    }
+
+    public CompletableFuture<StockLedgerListResponse> getBucketLedger(
+            long bucketId,
+            StockMovementType movementType,
+            String sortDir,
+            Integer page,
+            Integer size
+    ) {
+        StringBuilder path = new StringBuilder("/api/v1/inventory/stock-buckets/" + bucketId + "/ledger");
+        String sep = "?";
+        if (movementType != null) {
+            path.append(sep).append("movementType=").append(movementType.name());
+            sep = "&";
+        }
+        if (sortDir != null && !sortDir.isBlank()) {
+            path.append(sep).append("sortDir=").append(sortDir.trim());
+            sep = "&";
+        }
+        if (page != null) {
+            path.append(sep).append("page=").append(page);
+            sep = "&";
+        }
+        if (size != null) {
+            path.append(sep).append("size=").append(size);
+        }
+        return sendAsync("GET", path.toString(), null, StockLedgerListResponse.class);
+    }
+
+    public CompletableFuture<RecordStockReceiptResponse> recordStockReceipt(RecordStockReceiptRequest request) {
+        return sendAsync("POST", "/api/v1/inventory/stock-receipts", request, RecordStockReceiptResponse.class);
     }
 
     public <T> CompletableFuture<T> sendAsync(

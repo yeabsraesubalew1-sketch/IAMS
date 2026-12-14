@@ -169,6 +169,42 @@
         <url-pattern>/api/v1/acquisition-corrections/*</url-pattern>
     </servlet-mapping>
 
+    <!-- M04 Inventory State & Stock Ledger Servlets -->
+    <servlet>
+        <servlet-name>InventoryAssetsServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.inventory.InventoryAssetsServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>InventoryAssetsServlet</servlet-name>
+        <url-pattern>/api/v1/inventory/assets</url-pattern>
+    </servlet-mapping>
+    <servlet-mapping>
+        <servlet-name>InventoryAssetsServlet</servlet-name>
+        <url-pattern>/api/v1/inventory/assets/*</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
+        <servlet-name>StockBucketsServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.inventory.StockBucketsServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>StockBucketsServlet</servlet-name>
+        <url-pattern>/api/v1/inventory/stock-buckets</url-pattern>
+    </servlet-mapping>
+    <servlet-mapping>
+        <servlet-name>StockBucketsServlet</servlet-name>
+        <url-pattern>/api/v1/inventory/stock-buckets/*</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
+        <servlet-name>StockReceiptsServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.inventory.StockReceiptsServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>StockReceiptsServlet</servlet-name>
+        <url-pattern>/api/v1/inventory/stock-receipts</url-pattern>
+    </servlet-mapping>
+
     <servlet>
         <servlet-name>ApiNotFoundServlet</servlet-name>
         <servlet-class>et.edu.dbu.iams.server.servlet.ApiNotFoundServlet</servlet-class>

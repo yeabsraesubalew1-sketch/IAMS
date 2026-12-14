@@ -1197,6 +1197,9 @@ class M01SecurityAndGovernanceIT {
 
     private static void dropAllTestTables(Statement stmt) throws SQLException {
         stmt.execute("DROP TABLE IF EXISTS it_scope_fixture");
+        stmt.execute("DROP TABLE IF EXISTS quantity_stock_ledger");
+        stmt.execute("DROP TABLE IF EXISTS quantity_stock_bucket");
+        stmt.execute("DROP TABLE IF EXISTS individual_asset");
         stmt.execute("DROP TABLE IF EXISTS asset_manager_scope_category");
         stmt.execute("DROP TABLE IF EXISTS acquisition_correction_note");
         stmt.execute("DROP TABLE IF EXISTS acquisition_delivery");
