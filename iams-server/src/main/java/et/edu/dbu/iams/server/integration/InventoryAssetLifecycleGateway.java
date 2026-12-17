@@ -4,11 +4,17 @@ import et.edu.dbu.iams.contracts.AllocationState;
 import et.edu.dbu.iams.contracts.AssetCondition;
 import et.edu.dbu.iams.contracts.OperationalState;
 import et.edu.dbu.iams.contracts.VerificationState;
+import et.edu.dbu.iams.server.catalogue.AssetCategoryRecord;
+import et.edu.dbu.iams.server.catalogue.AssetTypeRecord;
 import et.edu.dbu.iams.server.inventory.IndividualAssetRecord;
+import et.edu.dbu.iams.server.organization.DepartmentRecord;
+import et.edu.dbu.iams.server.organization.LocationRecord;
+import et.edu.dbu.iams.server.user.UserAccountRecord;
 
 import java.sql.Connection;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 /**
  * M04-owned transactional SPI boundary through which future modules (M05–M10) mutate
@@ -76,6 +82,17 @@ public interface InventoryAssetLifecycleGateway {
     );
 
     /**
+     * Additive typed pre-lock for M05 workflows enforcing canonical
+     * {@code user_account ASC (2) -> asset_category ASC (3) -> asset_type ASC (4) -> location ASC (10)
+     * -> department ASC (11) -> individual_asset ASC (13)} ordering, non-locking pre-reads before any locks,
+     * and strict pre-read-vs-locked drift checks with zero late lower-level locks.
+     */
+    TypedAssetLockResult lockDependenciesAndTypesForUpdate(
+            Connection connection,
+            TypedAssetLockRequest request
+    );
+
+    /**
      * Validates and applies a state mutation to an individual asset on the caller's transaction
      * connection, executing non-locking pre-reads first, then locking affected
      * {@code user_account (ASC) -> location (ASC) -> department (ASC) -> individual_asset (ASC)},
@@ -111,6 +128,46 @@ public interface InventoryAssetLifecycleGateway {
                 List<Long> assetIds
         ) {
             this(actingUserIds, List.of(), targetCustodianUserIds, targetLocationIds, targetDepartmentIds, assetIds);
+        }
+    }
+
+    record TypedAssetLockRequest(
+            List<Long> actingUserIds,
+            List<Long> userIds,
+            List<Long> targetCustodianUserIds,
+            List<Long> categoryIds,
+            List<Long> assetTypeIds,
+            List<Long> targetLocationIds,
+            List<Long> targetDepartmentIds,
+            List<Long> assetIds
+    ) {
+        public TypedAssetLockRequest {
+            actingUserIds = actingUserIds == null ? List.of() : List.copyOf(actingUserIds);
+            userIds = userIds == null ? List.of() : List.copyOf(userIds);
+            targetCustodianUserIds = targetCustodianUserIds == null ? List.of() : List.copyOf(targetCustodianUserIds);
+            categoryIds = categoryIds == null ? List.of() : List.copyOf(categoryIds);
+            assetTypeIds = assetTypeIds == null ? List.of() : List.copyOf(assetTypeIds);
+            targetLocationIds = targetLocationIds == null ? List.of() : List.copyOf(targetLocationIds);
+            targetDepartmentIds = targetDepartmentIds == null ? List.of() : List.copyOf(targetDepartmentIds);
+            assetIds = assetIds == null ? List.of() : List.copyOf(assetIds);
+        }
+    }
+
+    record TypedAssetLockResult(
+            List<IndividualAssetRecord> assets,
+            Map<Long, AssetCategoryRecord> categories,
+            Map<Long, AssetTypeRecord> assetTypes,
+            Map<Long, UserAccountRecord> users,
+            Map<Long, LocationRecord> locations,
+            Map<Long, DepartmentRecord> departments
+    ) {
+        public TypedAssetLockResult {
+            assets = assets == null ? List.of() : List.copyOf(assets);
+            categories = categories == null ? Map.of() : Map.copyOf(categories);
+            assetTypes = assetTypes == null ? Map.of() : Map.copyOf(assetTypes);
+            users = users == null ? Map.of() : Map.copyOf(users);
+            locations = locations == null ? Map.of() : Map.copyOf(locations);
+            departments = departments == null ? Map.of() : Map.copyOf(departments);
         }
     }
 

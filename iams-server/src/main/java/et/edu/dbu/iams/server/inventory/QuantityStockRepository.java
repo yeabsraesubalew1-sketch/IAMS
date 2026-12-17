@@ -130,6 +130,32 @@ public class QuantityStockRepository {
     }
 
     /**
+     * Non-locking lookup of a quantity stock bucket by its natural identity key, used as a pre-read hint
+     * before acquiring {@code location ASC -> department ASC -> bucket ASC} locks.
+     */
+    public Optional<QuantityStockBucketRecord> findBucketByIdentity(
+            Connection connection,
+            long assetTypeId,
+            long locationId,
+            Long responsibleDepartmentId
+    ) {
+        Objects.requireNonNull(connection, "connection must not be null");
+        long scopeKey = responsibleDepartmentId != null ? responsibleDepartmentId : 0L;
+        String sql = "SELECT " + BUCKET_COLUMNS
+                + " FROM quantity_stock_bucket WHERE asset_type_id = ? AND location_id = ? AND department_scope_key = ?";
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            stmt.setLong(1, assetTypeId);
+            stmt.setLong(2, locationId);
+            stmt.setLong(3, scopeKey);
+            try (ResultSet rs = stmt.executeQuery()) {
+                return rs.next() ? Optional.of(mapBucketRecord(rs)) : Optional.empty();
+            }
+        } catch (SQLException ex) {
+            throw InventorySqlSupport.translateException("Failed to load quantity stock bucket by identity.", ex);
+        }
+    }
+
+    /**
      * Non-locking lookup of a quantity stock bucket by ID, used strictly as a pre-read hint to
      * determine affected {@code location_id}s before acquiring locks in global hierarchy order
      * ({@code location ASC -> quantity_stock_bucket ASC}). Callers MUST re-verify {@code locationId}

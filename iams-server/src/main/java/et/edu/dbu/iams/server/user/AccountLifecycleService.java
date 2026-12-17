@@ -21,9 +21,13 @@ import et.edu.dbu.iams.server.authorization.SeparationOfDutiesContext;
 import et.edu.dbu.iams.server.db.TransactionManager;
 import et.edu.dbu.iams.server.error.ApiException;
 import et.edu.dbu.iams.server.integration.ActiveCustodyQuery;
+import et.edu.dbu.iams.server.integration.DeactivationTransferGuard;
+import et.edu.dbu.iams.server.integration.DefaultDispatchedTransferCustodyQuery;
 import et.edu.dbu.iams.server.integration.DepartmentDirectory;
 import et.edu.dbu.iams.server.integration.EscalationQueueGateway;
+import et.edu.dbu.iams.server.integration.FailClosedOpenWorkflowAssignmentGateway;
 import et.edu.dbu.iams.server.integration.OpenWorkflowAssignmentGateway;
+import et.edu.dbu.iams.server.integration.PreM05DeactivationTransferGuard;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -40,7 +44,6 @@ import java.util.Set;
 public class AccountLifecycleService {
 
     private static final Set<OperationalRoleCode> ESCALATED_WORKFLOW_ROLES = EnumSet.of(
-            OperationalRoleCode.DEPARTMENT_SUPERVISOR,
             OperationalRoleCode.TECHNICIAN,
             OperationalRoleCode.INSPECTOR
     );
@@ -54,6 +57,7 @@ public class AccountLifecycleService {
     private final UserAccountService userAccountService;
     private final DepartmentDirectory departmentDirectory;
     private final ActiveCustodyQuery activeCustodyQuery;
+    private final DeactivationTransferGuard deactivationTransferGuard;
     private final OpenWorkflowAssignmentGateway openWorkflowAssignmentGateway;
     private final EscalationQueueGateway escalationQueueGateway;
     private final SessionService sessionService;
@@ -82,6 +86,50 @@ public class AccountLifecycleService {
             AuditWriter auditWriter,
             Clock clock
     ) {
+        this(
+                transactionManager,
+                accountRepository,
+                credentialRepository,
+                affiliationRepository,
+                roleRepository,
+                membershipRepository,
+                userAccountService,
+                departmentDirectory,
+                activeCustodyQuery,
+                new PreM05DeactivationTransferGuard(
+                        new DefaultDispatchedTransferCustodyQuery(),
+                        openWorkflowAssignmentGateway instanceof FailClosedOpenWorkflowAssignmentGateway),
+                openWorkflowAssignmentGateway,
+                escalationQueueGateway,
+                sessionService,
+                passwordHasher,
+                passwordPolicyValidator,
+                authorizationService,
+                auditWriter,
+                clock
+        );
+    }
+
+    public AccountLifecycleService(
+            TransactionManager transactionManager,
+            UserAccountRepository accountRepository,
+            UserCredentialRepository credentialRepository,
+            UserAffiliationRepository affiliationRepository,
+            UserRoleRepository roleRepository,
+            UserMembershipRepository membershipRepository,
+            UserAccountService userAccountService,
+            DepartmentDirectory departmentDirectory,
+            ActiveCustodyQuery activeCustodyQuery,
+            DeactivationTransferGuard deactivationTransferGuard,
+            OpenWorkflowAssignmentGateway openWorkflowAssignmentGateway,
+            EscalationQueueGateway escalationQueueGateway,
+            SessionService sessionService,
+            PasswordHasher passwordHasher,
+            PasswordPolicyValidator passwordPolicyValidator,
+            AuthorizationService authorizationService,
+            AuditWriter auditWriter,
+            Clock clock
+    ) {
         this.transactionManager = Objects.requireNonNull(transactionManager);
         this.accountRepository = Objects.requireNonNull(accountRepository);
         this.credentialRepository = Objects.requireNonNull(credentialRepository);
@@ -91,6 +139,7 @@ public class AccountLifecycleService {
         this.userAccountService = Objects.requireNonNull(userAccountService);
         this.departmentDirectory = Objects.requireNonNull(departmentDirectory);
         this.activeCustodyQuery = Objects.requireNonNull(activeCustodyQuery);
+        this.deactivationTransferGuard = Objects.requireNonNull(deactivationTransferGuard);
         this.openWorkflowAssignmentGateway = Objects.requireNonNull(openWorkflowAssignmentGateway);
         this.escalationQueueGateway = Objects.requireNonNull(escalationQueueGateway);
         this.sessionService = Objects.requireNonNull(sessionService);
@@ -139,8 +188,10 @@ public class AccountLifecycleService {
                 }
             }
 
-            // 3. Active custody guard on the same JDBC transaction connection
-            if (activeRoles.contains(OperationalRoleCode.ASSET_CUSTODIAN)) {
+            // 3. Active custody guard (Level 13) before any Level 14 asset_transfer locks
+            boolean checkDispatchedCustodian = activeRoles.contains(OperationalRoleCode.ASSET_CUSTODIAN);
+            boolean checkSupervisor = activeRoles.contains(OperationalRoleCode.DEPARTMENT_SUPERVISOR);
+            if (checkDispatchedCustodian) {
                 List<String> custodyTags = activeCustodyQuery.findAndLockActiveCustodyTags(connection, targetUserId);
                 if (custodyTags != null && !custodyTags.isEmpty()) {
                     throw new ApiException(
@@ -152,7 +203,42 @@ public class AccountLifecycleService {
                 }
             }
 
-            // 4. Workflow reassignment / escalation in the same transaction
+            // 4. Unified Level 14 guard: lock all dispatched-custodian and supervisor pending-party
+            // asset_transfer rows in one globally ascending transfer_id ASC order before evaluating either check
+            if (checkDispatchedCustodian || checkSupervisor) {
+                Set<Long> targetDepartments = checkSupervisor
+                        ? membershipRepository.findActiveDepartmentIds(connection, targetUserId)
+                        : Set.of();
+                DeactivationTransferGuard.DeactivationTransferBlocks transferBlocks =
+                        deactivationTransferGuard.lockAndEvaluateTransferBlocks(
+                                connection,
+                                new DeactivationTransferGuard.DeactivationTransferCheck(
+                                        targetUserId,
+                                        target.institutionalPersonIdCanonical(),
+                                        checkDispatchedCustodian,
+                                        checkSupervisor,
+                                        targetDepartments
+                                )
+                        );
+                if (!transferBlocks.dispatchedTransferCodes().isEmpty()) {
+                    throw new ApiException(
+                            409,
+                            ApiErrorCodes.CONFLICT,
+                            "Cannot deactivate user designated as destination custodian on a dispatched transfer.",
+                            Map.of("transferCodes", transferBlocks.dispatchedTransferCodes())
+                    );
+                }
+                if (!transferBlocks.blockingSupervisorTransferCodes().isEmpty()) {
+                    throw new ApiException(
+                            409,
+                            ApiErrorCodes.CONFLICT,
+                            "Cannot deactivate Department Supervisor with unresolved exclusive transfer approval responsibilities.",
+                            Map.of("transferCodes", transferBlocks.blockingSupervisorTransferCodes())
+                    );
+                }
+            }
+
+            // 5. Technician / Inspector workflow reassignment / escalation in the same transaction
             int escalatedCount = 0;
             EnumSet<OperationalRoleCode> workflowRoles = EnumSet.noneOf(OperationalRoleCode.class);
             for (OperationalRoleCode role : activeRoles) {

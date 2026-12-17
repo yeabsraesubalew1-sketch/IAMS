@@ -207,6 +207,174 @@ public class AuthorizationService {
     }
 
     /**
+     * Authorizes M05 dual-boundary mutations where Central Pool source/destination requires authorized
+     * category scope and departmental endpoints require authorized department scope (OD-M05-01).
+     * Category permissions never imply unrestricted Central Pool withdrawals, and department-only scopes
+     * never imply Central Pool withdrawal permission.
+     */
+    public void authorizeDualBoundaryMutation(
+            AuthenticatedPrincipal principal,
+            Permission requiredPermission,
+            Long sourceDepartmentId,
+            Long sourceCategoryId,
+            Long destinationDepartmentId,
+            SeparationOfDutiesContext sodContext,
+            String targetEntityType,
+            String targetEntityId,
+            String requestId
+    ) {
+        Objects.requireNonNull(requiredPermission, "requiredPermission must not be null");
+        if (principal == null) {
+            denialRecorder.recordAnonymousDenial(
+                    et.edu.dbu.iams.server.audit.AuditCategory.AUTHORIZATION_DENIAL,
+                    "AUTHENTICATION_DENIED",
+                    targetEntityType,
+                    targetEntityId,
+                    Map.of("reasonCode", "UNAUTHENTICATED", "permission", requiredPermission.name()),
+                    "Authentication is required.",
+                    requestId
+            );
+            throw ApiException.unauthorized("Authentication is required.");
+        }
+        SeparationOfDutiesContext effectiveSod = sodContext != null ? sodContext : SeparationOfDutiesContext.none();
+        if (effectiveSod.forbidSameUserId()
+                && effectiveSod.targetUserId() != null
+                && SeparationOfDuties.isSelfTarget(principal, effectiveSod.targetUserId())) {
+            denialRecorder.recordAuthorizationDenial(
+                    principal,
+                    "SELF_ROLE_GRANT_DENIED",
+                    targetEntityType,
+                    targetEntityId,
+                    "SELF_ROLE_GRANT_FORBIDDEN",
+                    "Users cannot execute this action on their own account.",
+                    requestId
+            );
+            throw ApiException.forbidden("Users cannot execute this action on their own account.");
+        }
+        if (SeparationOfDuties.conflictsWithAnyActor(principal, effectiveSod)) {
+            denialRecorder.recordAuthorizationDenial(
+                    principal,
+                    "AUTHORIZATION_DENIED",
+                    targetEntityType,
+                    targetEntityId,
+                    "SEPARATION_OF_DUTIES_VIOLATION",
+                    "Separation of duties prevents this actor from completing the operation.",
+                    requestId
+            );
+            throw ApiException.forbidden("Separation of duties prevents this actor from completing the operation.");
+        }
+        Set<OperationalRoleCode> roles = principal.roles();
+        if (roles.isEmpty()) {
+            denialRecorder.recordAuthorizationDenial(
+                    principal,
+                    "AUTHORIZATION_DENIED",
+                    targetEntityType,
+                    targetEntityId,
+                    "NO_OPERATIONAL_ROLES",
+                    "Account holds no operational roles granting this permission.",
+                    requestId
+            );
+            throw ApiException.forbidden("Account holds no operational roles granting this permission.");
+        }
+
+        boolean permissionGranted = false;
+        boolean scopeSatisfied = false;
+        for (OperationalRoleCode role : roles) {
+            RolePermissionCatalog.ScopeConstraint constraint = RolePermissionCatalog.scopeFor(role, requiredPermission);
+            if (constraint == null) {
+                continue;
+            }
+            permissionGranted = true;
+            boolean roleAllowed = switch (constraint) {
+                case GLOBAL -> true;
+                case OWN_DEPARTMENT -> isOwnDepartmentDualBoundarySatisfied(
+                        principal.departmentIds(), requiredPermission, sourceDepartmentId, destinationDepartmentId);
+                case INVENTORY_SCOPE -> isDualBoundaryInventoryScopeSatisfied(
+                        principal.inventoryScope(), sourceDepartmentId, sourceCategoryId, destinationDepartmentId);
+                case ASSIGNED_USER -> false;
+            };
+            if (roleAllowed) {
+                scopeSatisfied = true;
+                break;
+            }
+        }
+
+        if (!permissionGranted) {
+            denialRecorder.recordAuthorizationDenial(
+                    principal,
+                    "AUTHORIZATION_DENIED",
+                    targetEntityType,
+                    targetEntityId,
+                    "INSUFFICIENT_ROLE_PERMISSION",
+                    "Insufficient permissions for " + requiredPermission.name() + ".",
+                    requestId
+            );
+            throw ApiException.forbidden("Insufficient permissions for " + requiredPermission.name() + ".");
+        }
+        if (!scopeSatisfied) {
+            denialRecorder.recordAuthorizationDenial(
+                    principal,
+                    "AUTHORIZATION_DENIED",
+                    targetEntityType,
+                    targetEntityId,
+                    "OUT_OF_SCOPE",
+                    "Target resource is outside your authorized dual-boundary department or category scope.",
+                    requestId
+            );
+            throw ApiException.forbidden(
+                    "Target resource is outside your authorized dual-boundary department or category scope.");
+        }
+    }
+
+    private static boolean isOwnDepartmentDualBoundarySatisfied(
+            Set<Long> principalDepts,
+            Permission requiredPermission,
+            Long sourceDepartmentId,
+            Long destinationDepartmentId
+    ) {
+        if (principalDepts.isEmpty() || sourceDepartmentId == null || destinationDepartmentId == null) {
+            return false;
+        }
+        if (requiredPermission == Permission.ASSET_MOVEMENT_MANAGE
+                || requiredPermission == Permission.INDIVIDUAL_CUSTODY_MANAGE) {
+            return sourceDepartmentId.equals(destinationDepartmentId) && principalDepts.contains(sourceDepartmentId);
+        }
+        return principalDepts.contains(sourceDepartmentId);
+    }
+
+    private static boolean isDualBoundaryInventoryScopeSatisfied(
+            InventoryScopeDto scope,
+            Long sourceDepartmentId,
+            Long sourceCategoryId,
+            Long destinationDepartmentId
+    ) {
+        if (scope == null || scope.mode() == null) {
+            return false;
+        }
+        if (isInstitutionWideValid(scope)) {
+            return true;
+        }
+        if (!isRestrictedScopeValid(scope)) {
+            return false;
+        }
+        Set<Long> allowedDepts = scope.departmentIds();
+        Set<Long> allowedCats = scope.categoryIds();
+        boolean involvesCentralPool = sourceDepartmentId == null || destinationDepartmentId == null;
+        if (involvesCentralPool || !allowedCats.isEmpty()) {
+            if (sourceCategoryId == null || !allowedCats.contains(sourceCategoryId)) {
+                return false;
+            }
+        }
+        if (sourceDepartmentId != null && !allowedDepts.contains(sourceDepartmentId)) {
+            return false;
+        }
+        if (destinationDepartmentId != null && !allowedDepts.contains(destinationDepartmentId)) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
      * Resolves an authoritative SQL filtering contract for inventory/stock collection queries under
      * {@link Permission#ALLOCATION_READ}. Never relies on an unconditional {@code collectionQuery() == true}
      * shortcut: explicit filter parameters outside caller scope fail with HTTP 403 and returned scopes must be

@@ -94,7 +94,10 @@ public final class RolePermissionCatalog {
         assetMgr.put(Permission.ASSET_CATALOGUE_READ, ScopeConstraint.GLOBAL);
         assetMgr.put(Permission.ALLOCATION_MANAGE, ScopeConstraint.INVENTORY_SCOPE);
         assetMgr.put(Permission.ALLOCATION_READ, ScopeConstraint.INVENTORY_SCOPE);
+        assetMgr.put(Permission.ASSET_MOVEMENT_MANAGE, ScopeConstraint.INVENTORY_SCOPE);
+        assetMgr.put(Permission.INDIVIDUAL_CUSTODY_MANAGE, ScopeConstraint.INVENTORY_SCOPE);
         assetMgr.put(Permission.LOCATION_CUSTODIAN_CHANGE, ScopeConstraint.INVENTORY_SCOPE);
+        assetMgr.put(Permission.TRANSFER_REQUEST, ScopeConstraint.INVENTORY_SCOPE);
         assetMgr.put(Permission.TRANSFER_APPROVE, ScopeConstraint.INVENTORY_SCOPE);
         assetMgr.put(Permission.PROVISION_STAGE2_APPROVE, ScopeConstraint.INVENTORY_SCOPE);
         assetMgr.put(Permission.PROVISION_READ, ScopeConstraint.INVENTORY_SCOPE);
@@ -118,7 +121,10 @@ public final class RolePermissionCatalog {
         deptSup.put(Permission.USER_ACCOUNT_READ, ScopeConstraint.OWN_DEPARTMENT);
         deptSup.put(Permission.ASSET_CATALOGUE_READ, ScopeConstraint.GLOBAL);
         deptSup.put(Permission.ALLOCATION_READ, ScopeConstraint.OWN_DEPARTMENT);
+        deptSup.put(Permission.ASSET_MOVEMENT_MANAGE, ScopeConstraint.OWN_DEPARTMENT);
+        deptSup.put(Permission.INDIVIDUAL_CUSTODY_MANAGE, ScopeConstraint.OWN_DEPARTMENT);
         deptSup.put(Permission.LOCATION_CUSTODIAN_CHANGE, ScopeConstraint.OWN_DEPARTMENT);
+        deptSup.put(Permission.TRANSFER_REQUEST, ScopeConstraint.OWN_DEPARTMENT);
         deptSup.put(Permission.TRANSFER_APPROVE, ScopeConstraint.OWN_DEPARTMENT);
         deptSup.put(Permission.PROVISION_STAGE1_APPROVE, ScopeConstraint.OWN_DEPARTMENT);
         deptSup.put(Permission.PROVISION_READ, ScopeConstraint.OWN_DEPARTMENT);
@@ -138,6 +144,7 @@ public final class RolePermissionCatalog {
         custodian.put(Permission.ORG_POLICY_READ, ScopeConstraint.GLOBAL);
         custodian.put(Permission.ASSET_CATALOGUE_READ, ScopeConstraint.GLOBAL);
         custodian.put(Permission.ALLOCATION_READ, ScopeConstraint.ASSIGNED_USER);
+        custodian.put(Permission.TRANSFER_REQUEST, ScopeConstraint.OWN_DEPARTMENT);
         custodian.put(Permission.TRANSFER_HANDOVER, ScopeConstraint.ASSIGNED_USER);
         custodian.put(Permission.PROVISION_READ, ScopeConstraint.OWN_DEPARTMENT);
         custodian.put(Permission.BORROWING_HANDOVER, ScopeConstraint.ASSIGNED_USER);

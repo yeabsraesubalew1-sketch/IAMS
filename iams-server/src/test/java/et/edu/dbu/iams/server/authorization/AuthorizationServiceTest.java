@@ -58,6 +58,18 @@ class AuthorizationServiceTest {
         assertFalse(RolePermissionCatalog.permissionsFor(OperationalRoleCode.TECHNICIAN).contains(Permission.PROVISION_STAGE1_APPROVE));
         assertFalse(RolePermissionCatalog.permissionsFor(OperationalRoleCode.INSPECTOR).contains(Permission.ALLOCATION_MANAGE));
         assertTrue(RolePermissionCatalog.permissionsFor(OperationalRoleCode.INSPECTOR).contains(Permission.VERIFICATION_EXECUTE));
+
+        // M05 permission separation (OD-M05-02 / OD-M05-03): never overload LOCATION_CUSTODIAN_CHANGE
+        assertTrue(RolePermissionCatalog.permissionsFor(OperationalRoleCode.ASSET_MANAGER)
+                .containsAll(Set.of(Permission.ASSET_MOVEMENT_MANAGE, Permission.INDIVIDUAL_CUSTODY_MANAGE, Permission.TRANSFER_REQUEST)));
+        assertTrue(RolePermissionCatalog.permissionsFor(OperationalRoleCode.DEPARTMENT_SUPERVISOR)
+                .containsAll(Set.of(Permission.ASSET_MOVEMENT_MANAGE, Permission.INDIVIDUAL_CUSTODY_MANAGE, Permission.TRANSFER_REQUEST)));
+        assertTrue(RolePermissionCatalog.permissionsFor(OperationalRoleCode.ASSET_CUSTODIAN)
+                .contains(Permission.TRANSFER_REQUEST));
+        assertFalse(RolePermissionCatalog.permissionsFor(OperationalRoleCode.ASSET_CUSTODIAN)
+                .contains(Permission.LOCATION_CUSTODIAN_CHANGE));
+        assertFalse(RolePermissionCatalog.permissionsFor(OperationalRoleCode.INSTITUTIONAL_ADMINISTRATOR)
+                .contains(Permission.ASSET_MOVEMENT_MANAGE));
     }
 
     @Test
@@ -345,6 +357,79 @@ class AuthorizationServiceTest {
         assertEquals("(a.custodian_id = ?)",
                 custScope.appendSqlPredicate("a.responsible_department_id", "t.category_id", "a.custodian_id", custParams));
         assertEquals(List.of(207L), custParams);
+    }
+
+    @Test
+    void dualBoundaryMutationEnforcesCategoryAndDepartmentBoundariesWithoutLeakingCentralPool() {
+        List<AuditEvent> recorded = new ArrayList<>();
+        AuthorizationService authService = newAuthorizationService(recorded);
+
+        AuthenticatedPrincipal catOnlyMgr = principal(
+                301L, "DBU-301", Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(),
+                new InventoryScopeDto(InventoryScopeMode.RESTRICTED, Set.of(), Set.of(1L))
+        );
+        AuthenticatedPrincipal deptOnlyMgr = principal(
+                302L, "DBU-302", Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(),
+                new InventoryScopeDto(InventoryScopeMode.RESTRICTED, Set.of(10L), Set.of())
+        );
+        AuthenticatedPrincipal dualScopedMgr = principal(
+                303L, "DBU-303", Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(),
+                new InventoryScopeDto(InventoryScopeMode.RESTRICTED, Set.of(10L, 20L), Set.of(1L))
+        );
+        AuthenticatedPrincipal wideMgr = principal(
+                304L, "DBU-304", Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(),
+                InventoryScopeDto.institutionWide()
+        );
+        AuthenticatedPrincipal deptSup = principal(
+                305L, "DBU-305", Set.of(OperationalRoleCode.DEPARTMENT_SUPERVISOR), Set.of(10L), null
+        );
+        AuthenticatedPrincipal custodianDept10 = principal(
+                306L, "DBU-306", Set.of(OperationalRoleCode.ASSET_CUSTODIAN), Set.of(10L), null
+        );
+        AuthenticatedPrincipal custodianNoDept = principal(
+                307L, "DBU-307", Set.of(OperationalRoleCode.ASSET_CUSTODIAN), Set.of(), null
+        );
+
+        // Category-only or department-only Asset Managers cannot bridge Central Pool -> Dept 10
+        assertThrows(ApiException.class, () -> authService.authorizeDualBoundaryMutation(
+                catOnlyMgr, Permission.ALLOCATION_MANAGE, null, 1L, 10L,
+                SeparationOfDutiesContext.none(), "BATCH", "B-1", "req-db-1"));
+        assertThrows(ApiException.class, () -> authService.authorizeDualBoundaryMutation(
+                deptOnlyMgr, Permission.ALLOCATION_MANAGE, null, 1L, 10L,
+                SeparationOfDutiesContext.none(), "BATCH", "B-2", "req-db-2"));
+
+        // Dual-scoped manager succeeds ONLY when BOTH category & destination department match
+        authService.authorizeDualBoundaryMutation(
+                dualScopedMgr, Permission.ALLOCATION_MANAGE, null, 1L, 10L,
+                SeparationOfDutiesContext.none(), "BATCH", "B-3", "req-db-3");
+        assertThrows(ApiException.class, () -> authService.authorizeDualBoundaryMutation(
+                dualScopedMgr, Permission.ALLOCATION_MANAGE, null, 2L, 10L,
+                SeparationOfDutiesContext.none(), "BATCH", "B-4", "req-db-4"));
+        assertThrows(ApiException.class, () -> authService.authorizeDualBoundaryMutation(
+                dualScopedMgr, Permission.ALLOCATION_MANAGE, null, 1L, 99L,
+                SeparationOfDutiesContext.none(), "BATCH", "B-5", "req-db-5"));
+
+        // Dept Supervisor cannot touch Central Pool; succeeds on own-department move
+        assertThrows(ApiException.class, () -> authService.authorizeDualBoundaryMutation(
+                deptSup, Permission.ASSET_MOVEMENT_MANAGE, null, 1L, 10L,
+                SeparationOfDutiesContext.none(), "ASSET", "1", "req-db-6"));
+        authService.authorizeDualBoundaryMutation(
+                deptSup, Permission.ASSET_MOVEMENT_MANAGE, 10L, 1L, 10L,
+                SeparationOfDutiesContext.none(), "ASSET", "1", "req-db-7");
+
+        // Asset Custodian with Dept 10 membership can request transfer from Dept 10; custodian without dept cannot
+        authService.authorizeDualBoundaryMutation(
+                custodianDept10, Permission.TRANSFER_REQUEST, 10L, 1L, 20L,
+                SeparationOfDutiesContext.none(), "TRANSFER", "1", "req-db-8");
+        assertThrows(ApiException.class, () -> authService.authorizeDualBoundaryMutation(
+                custodianNoDept, Permission.TRANSFER_REQUEST, 10L, 1L, 20L,
+                SeparationOfDutiesContext.none(), "TRANSFER", "2", "req-db-9"));
+
+        // SoD conflict still rejects institution-wide manager
+        assertThrows(ApiException.class, () -> authService.authorizeDualBoundaryMutation(
+                wideMgr, Permission.ALLOCATION_MANAGE, null, 1L, 10L,
+                SeparationOfDutiesContext.distinctFromActors(Set.of(), Set.of("DBU-304")),
+                "BATCH", "B-6", "req-db-10"));
     }
 
     private static AuthorizationService newAuthorizationService(List<AuditEvent> recorded) {

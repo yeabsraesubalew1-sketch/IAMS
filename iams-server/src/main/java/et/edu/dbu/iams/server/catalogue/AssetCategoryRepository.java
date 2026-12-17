@@ -13,9 +13,15 @@ import java.sql.Statement;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 /**
  * Parameterized JDBC repository for M03's {@code asset_category} table.
@@ -142,6 +148,69 @@ public class AssetCategoryRepository {
             }
         } catch (SQLException ex) {
             throw new DatabaseException("Failed to lock asset category row.", ex);
+        }
+    }
+
+    /**
+     * Locks {@code asset_category} rows strictly in ascending {@code category_id} order without
+     * querying downstream {@code asset_type} rows so Level 3 precedes Level 4 cleanly.
+     */
+    public Map<Long, AssetCategoryRecord> lockByIdsAscendingForUpdate(
+            Connection connection,
+            Collection<Long> categoryIds
+    ) {
+        Objects.requireNonNull(connection, "connection must not be null");
+        if (categoryIds == null || categoryIds.isEmpty()) {
+            return Map.of();
+        }
+        TreeSet<Long> sortedUnique = new TreeSet<>(categoryIds);
+        String placeholders = sortedUnique.stream().map(id -> "?").collect(Collectors.joining(", "));
+        String sql = """
+                SELECT category_id,
+                       category_code,
+                       category_code_canonical,
+                       category_name,
+                       category_name_canonical,
+                       description,
+                       active_status,
+                       created_by_user_id,
+                       updated_by_user_id,
+                       created_at_utc,
+                       updated_at_utc
+                FROM asset_category
+                WHERE category_id IN (%s)
+                ORDER BY category_id ASC
+                FOR UPDATE
+                """.formatted(placeholders);
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            int idx = 1;
+            for (Long id : sortedUnique) {
+                stmt.setLong(idx++, id);
+            }
+            Map<Long, AssetCategoryRecord> locked = new LinkedHashMap<>();
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    long catId = rs.getLong("category_id");
+                    locked.put(catId, new AssetCategoryRecord(
+                            catId,
+                            rs.getString("category_code"),
+                            rs.getString("category_code_canonical"),
+                            rs.getString("category_name"),
+                            rs.getString("category_name_canonical"),
+                            rs.getString("description"),
+                            OrganizationStatus.valueOf(rs.getString("active_status")),
+                            0,
+                            0,
+                            rs.getLong("created_by_user_id"),
+                            rs.getLong("updated_by_user_id"),
+                            JdbcSupport.getUtcInstant(rs, "created_at_utc"),
+                            JdbcSupport.getUtcInstant(rs, "updated_at_utc")
+                    ));
+                }
+            }
+            return Collections.unmodifiableMap(locked);
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to lock asset category rows.", ex);
         }
     }
 

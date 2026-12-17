@@ -15,6 +15,8 @@ import et.edu.dbu.iams.server.authorization.ResourceScope;
 import et.edu.dbu.iams.server.authorization.SeparationOfDutiesContext;
 import et.edu.dbu.iams.server.db.TransactionManager;
 import et.edu.dbu.iams.server.error.ApiException;
+import et.edu.dbu.iams.server.integration.DefaultDepartmentInventoryReferenceQuery;
+import et.edu.dbu.iams.server.integration.DepartmentInventoryReferenceQuery;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -32,6 +34,7 @@ public class DepartmentService {
 
     private final TransactionManager transactionManager;
     private final DepartmentRepository departmentRepository;
+    private final DepartmentInventoryReferenceQuery inventoryReferenceQuery;
     private final AuthorizationService authorizationService;
     private final AuditWriter auditWriter;
     private final Clock clock;
@@ -43,8 +46,27 @@ public class DepartmentService {
             AuditWriter auditWriter,
             Clock clock
     ) {
+        this(
+                transactionManager,
+                departmentRepository,
+                new DefaultDepartmentInventoryReferenceQuery(),
+                authorizationService,
+                auditWriter,
+                clock
+        );
+    }
+
+    public DepartmentService(
+            TransactionManager transactionManager,
+            DepartmentRepository departmentRepository,
+            DepartmentInventoryReferenceQuery inventoryReferenceQuery,
+            AuthorizationService authorizationService,
+            AuditWriter auditWriter,
+            Clock clock
+    ) {
         this.transactionManager = Objects.requireNonNull(transactionManager, "transactionManager must not be null");
         this.departmentRepository = Objects.requireNonNull(departmentRepository, "departmentRepository must not be null");
+        this.inventoryReferenceQuery = Objects.requireNonNull(inventoryReferenceQuery, "inventoryReferenceQuery must not be null");
         this.authorizationService = Objects.requireNonNull(authorizationService, "authorizationService must not be null");
         this.auditWriter = Objects.requireNonNull(auditWriter, "auditWriter must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
@@ -223,6 +245,10 @@ public class DepartmentService {
                     .orElseThrow(() -> ApiException.notFound("Department not found."));
             if (existing.status() == OrganizationStatus.ARCHIVED) {
                 throw ApiException.conflict("Department is already archived.");
+            }
+            if (inventoryReferenceQuery.hasActiveInventoryOrOpenWorkflows(connection, departmentId)) {
+                throw ApiException.conflict(
+                        "Cannot archive department while active inventory or open transfer workflows reference it.");
             }
 
             DepartmentRecord archived = departmentRepository.archive(connection, departmentId, now);

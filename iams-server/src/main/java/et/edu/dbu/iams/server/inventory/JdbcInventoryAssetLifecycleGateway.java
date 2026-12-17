@@ -5,6 +5,10 @@ import et.edu.dbu.iams.contracts.AllocationState;
 import et.edu.dbu.iams.contracts.ApiErrorCodes;
 import et.edu.dbu.iams.contracts.OperationalState;
 import et.edu.dbu.iams.contracts.OrganizationStatus;
+import et.edu.dbu.iams.server.catalogue.AssetCategoryRecord;
+import et.edu.dbu.iams.server.catalogue.AssetCategoryRepository;
+import et.edu.dbu.iams.server.catalogue.AssetTypeRecord;
+import et.edu.dbu.iams.server.catalogue.AssetTypeRepository;
 import et.edu.dbu.iams.server.error.ApiException;
 import et.edu.dbu.iams.server.integration.InventoryAssetLifecycleGateway;
 import et.edu.dbu.iams.server.organization.DepartmentRecord;
@@ -35,13 +39,17 @@ public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetL
     private final LocationRepository locationRepository;
     private final UserAccountRepository userAccountRepository;
     private final DepartmentRepository departmentRepository;
+    private final AssetCategoryRepository assetCategoryRepository;
+    private final AssetTypeRepository assetTypeRepository;
 
     public JdbcInventoryAssetLifecycleGateway(IndividualAssetRepository individualAssetRepository) {
         this(
                 individualAssetRepository,
                 new LocationRepository(),
                 new UserAccountRepository(),
-                new DepartmentRepository()
+                new DepartmentRepository(),
+                new AssetCategoryRepository(),
+                new AssetTypeRepository()
         );
     }
 
@@ -53,7 +61,9 @@ public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetL
                 individualAssetRepository,
                 locationRepository,
                 new UserAccountRepository(),
-                new DepartmentRepository()
+                new DepartmentRepository(),
+                new AssetCategoryRepository(),
+                new AssetTypeRepository()
         );
     }
 
@@ -63,6 +73,24 @@ public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetL
             UserAccountRepository userAccountRepository,
             DepartmentRepository departmentRepository
     ) {
+        this(
+                individualAssetRepository,
+                locationRepository,
+                userAccountRepository,
+                departmentRepository,
+                new AssetCategoryRepository(),
+                new AssetTypeRepository()
+        );
+    }
+
+    public JdbcInventoryAssetLifecycleGateway(
+            IndividualAssetRepository individualAssetRepository,
+            LocationRepository locationRepository,
+            UserAccountRepository userAccountRepository,
+            DepartmentRepository departmentRepository,
+            AssetCategoryRepository assetCategoryRepository,
+            AssetTypeRepository assetTypeRepository
+    ) {
         this.individualAssetRepository = Objects.requireNonNull(
                 individualAssetRepository, "individualAssetRepository must not be null");
         this.locationRepository = Objects.requireNonNull(
@@ -71,6 +99,10 @@ public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetL
                 userAccountRepository, "userAccountRepository must not be null");
         this.departmentRepository = Objects.requireNonNull(
                 departmentRepository, "departmentRepository must not be null");
+        this.assetCategoryRepository = Objects.requireNonNull(
+                assetCategoryRepository, "assetCategoryRepository must not be null");
+        this.assetTypeRepository = Objects.requireNonNull(
+                assetTypeRepository, "assetTypeRepository must not be null");
     }
 
     @Override
@@ -196,6 +228,192 @@ public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetL
             }
         }
         return lockedAssets;
+    }
+
+    @Override
+    public TypedAssetLockResult lockDependenciesAndTypesForUpdate(
+            Connection connection,
+            TypedAssetLockRequest request
+    ) {
+        Objects.requireNonNull(connection, "connection must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+
+        validatePositiveIds(request.actingUserIds(), "actingUserId");
+        validatePositiveIds(request.userIds(), "userId");
+        validatePositiveIds(request.targetCustodianUserIds(), "individualCustodianUserId");
+        validatePositiveIds(request.categoryIds(), "categoryId");
+        validatePositiveIds(request.assetTypeIds(), "assetTypeId");
+        validatePositiveIds(request.targetLocationIds(), "locationId");
+        validatePositiveIds(request.targetDepartmentIds(), "responsibleDepartmentId");
+        validatePositiveIds(request.assetIds(), "assetId");
+
+        // 1. Non-locking pre-reads ONLY to resolve parent category/type/user/location/department hints
+        List<IndividualAssetRepository.TypedAssetLockHints> hints =
+                individualAssetRepository.findTypedLockHintsByAssetIds(connection, request.assetIds());
+        Map<Long, IndividualAssetRepository.TypedAssetLockHints> hintsByAssetId = new LinkedHashMap<>();
+        for (IndividualAssetRepository.TypedAssetLockHints hint : hints) {
+            hintsByAssetId.put(hint.assetId(), hint);
+        }
+        Set<Long> requestedDistinctAssetIds = new TreeSet<>(request.assetIds());
+        if (hintsByAssetId.size() < requestedDistinctAssetIds.size()) {
+            throw ApiException.notFound("Individual asset not found.");
+        }
+
+        Map<Long, Long> requestedTypeCategories = assetTypeRepository.findCategoryIdsByTypeIds(
+                connection, request.assetTypeIds());
+
+        Set<Long> sortedUserIds = new TreeSet<>(request.actingUserIds());
+        sortedUserIds.addAll(request.userIds());
+        sortedUserIds.addAll(request.targetCustodianUserIds());
+
+        Set<Long> sortedCategoryIds = new TreeSet<>(request.categoryIds());
+        sortedCategoryIds.addAll(requestedTypeCategories.values());
+
+        Set<Long> sortedAssetTypeIds = new TreeSet<>(request.assetTypeIds());
+        Set<Long> sortedLocationIds = new TreeSet<>(request.targetLocationIds());
+        Set<Long> sortedDepartmentIds = new TreeSet<>(request.targetDepartmentIds());
+
+        for (IndividualAssetRepository.TypedAssetLockHints hint : hints) {
+            if (hint.individualCustodianUserId() != null) {
+                sortedUserIds.add(hint.individualCustodianUserId());
+            }
+            sortedCategoryIds.add(hint.categoryId());
+            sortedAssetTypeIds.add(hint.assetTypeId());
+            sortedLocationIds.add(hint.locationId());
+            if (hint.responsibleDepartmentId() != null) {
+                sortedDepartmentIds.add(hint.responsibleDepartmentId());
+            }
+        }
+
+        // 2. Lock user_account ASC (Level 2) and validate active acting users (403) & target custodians (409)
+        Map<Long, UserAccountRecord> lockedUsers = lockUsersAscending(connection, sortedUserIds);
+        for (Long actingUserId : request.actingUserIds()) {
+            UserAccountRecord actingUser = lockedUsers.get(actingUserId);
+            if (actingUser.accountStatus() != AccountStatus.ACTIVE) {
+                throw new ApiException(
+                        403,
+                        ApiErrorCodes.FORBIDDEN,
+                        "Acting user account is deactivated and is not permitted to mutate inventory.",
+                        Map.of("userId", actingUserId)
+                );
+            }
+        }
+        for (Long custodianId : request.targetCustodianUserIds()) {
+            UserAccountRecord custodian = lockedUsers.get(custodianId);
+            if (custodian.accountStatus() != AccountStatus.ACTIVE) {
+                throw new ApiException(
+                        409,
+                        ApiErrorCodes.CONFLICT,
+                        "Deactivated user account cannot be assigned as individual asset custodian.",
+                        Map.of("userId", custodianId)
+                );
+            }
+        }
+
+        // 3. Lock asset_category ASC (Level 3)
+        Map<Long, AssetCategoryRecord> lockedCategories =
+                assetCategoryRepository.lockByIdsAscendingForUpdate(connection, sortedCategoryIds);
+        if (lockedCategories.size() < sortedCategoryIds.size()) {
+            throw ApiException.notFound("Asset category not found.");
+        }
+
+        // 4. Lock asset_type ASC (Level 4) and verify category_id matches locked Level-3 categories
+        Map<Long, AssetTypeRecord> lockedAssetTypes =
+                assetTypeRepository.lockByIdsAscendingForUpdate(connection, sortedAssetTypeIds);
+        if (lockedAssetTypes.size() < sortedAssetTypeIds.size()) {
+            throw ApiException.notFound("Asset type not found.");
+        }
+        for (AssetTypeRecord lockedType : lockedAssetTypes.values()) {
+            Long hintedCat = requestedTypeCategories.get(lockedType.assetTypeId());
+            if ((hintedCat != null && hintedCat.longValue() != lockedType.categoryId())
+                    || !lockedCategories.containsKey(lockedType.categoryId())) {
+                throw new ApiException(
+                        409,
+                        ApiErrorCodes.CONFLICT,
+                        "Asset type category changed concurrently; retry transaction.",
+                        Map.of("assetTypeId", lockedType.assetTypeId(), "categoryId", lockedType.categoryId())
+                );
+            }
+        }
+
+        // 5. Lock location ASC (Level 10) and validate target locations ACTIVE
+        Map<Long, LocationRecord> lockedLocations = lockLocationsAscending(connection, sortedLocationIds);
+        for (Long targetLocationId : request.targetLocationIds()) {
+            LocationRecord targetLocation = lockedLocations.get(targetLocationId);
+            if (targetLocation.status() != OrganizationStatus.ACTIVE) {
+                throw new ApiException(
+                        409,
+                        ApiErrorCodes.CONFLICT,
+                        "Physical location is archived and cannot receive or retain active individual assets.",
+                        Map.of("locationId", targetLocationId)
+                );
+            }
+        }
+
+        // 6. Lock department ASC (Level 11) and validate target departments ACTIVE
+        Map<Long, DepartmentRecord> lockedDepartments = lockDepartmentsAscending(connection, sortedDepartmentIds);
+        for (Long targetDeptId : request.targetDepartmentIds()) {
+            DepartmentRecord targetDept = lockedDepartments.get(targetDeptId);
+            if (targetDept.status() != OrganizationStatus.ACTIVE) {
+                throw new ApiException(
+                        409,
+                        ApiErrorCodes.CONFLICT,
+                        "Archived department cannot be assigned responsible custody of an individual asset.",
+                        Map.of("departmentId", targetDeptId)
+                );
+            }
+        }
+
+        // 7. Lock individual_asset ASC (Level 13) and compare strictly against pre-read hints (no late locks)
+        List<IndividualAssetRecord> lockedAssets = individualAssetRepository.lockByIdsForUpdate(
+                connection, request.assetIds());
+        if (lockedAssets.size() < requestedDistinctAssetIds.size()) {
+            throw ApiException.notFound("Individual asset not found.");
+        }
+        for (IndividualAssetRecord asset : lockedAssets) {
+            IndividualAssetRepository.TypedAssetLockHints hint = hintsByAssetId.get(asset.assetId());
+            if (hint == null
+                    || asset.assetTypeId() != hint.assetTypeId()
+                    || !lockedAssetTypes.containsKey(asset.assetTypeId())
+                    || !lockedCategories.containsKey(lockedAssetTypes.get(asset.assetTypeId()).categoryId())) {
+                throw new ApiException(
+                        409,
+                        ApiErrorCodes.CONFLICT,
+                        "Individual asset type changed concurrently; retry transaction.",
+                        Map.of("assetId", asset.assetId(), "assetTypeId", asset.assetTypeId())
+                );
+            }
+            if (asset.locationId() != hint.locationId()
+                    || !Objects.equals(asset.responsibleDepartmentId(), hint.responsibleDepartmentId())
+                    || !Objects.equals(asset.individualCustodianUserId(), hint.individualCustodianUserId())) {
+                throw new ApiException(
+                        409,
+                        ApiErrorCodes.CONFLICT,
+                        "Individual asset parent dependencies changed concurrently; retry transaction.",
+                        Map.of("assetId", asset.assetId())
+                );
+            }
+            verifyLockedParentDependencies(asset, lockedUsers, lockedLocations, lockedDepartments);
+            LocationRecord currentLocation = lockedLocations.get(asset.locationId());
+            if (asset.operationalState() != OperationalState.RETIRED
+                    && currentLocation.status() != OrganizationStatus.ACTIVE) {
+                throw new ApiException(
+                        409,
+                        ApiErrorCodes.CONFLICT,
+                        "Physical location is archived and cannot retain active individual assets.",
+                        Map.of("assetId", asset.assetId(), "locationId", asset.locationId())
+                );
+            }
+        }
+
+        return new TypedAssetLockResult(
+                lockedAssets,
+                lockedCategories,
+                lockedAssetTypes,
+                lockedUsers,
+                lockedLocations,
+                lockedDepartments
+        );
     }
 
     @Override

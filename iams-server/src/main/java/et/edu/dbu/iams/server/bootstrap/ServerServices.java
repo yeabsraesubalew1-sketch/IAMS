@@ -29,9 +29,17 @@ import et.edu.dbu.iams.server.integration.AcquisitionRegistrationGateway;
 import et.edu.dbu.iams.server.integration.ActiveCustodyQuery;
 import et.edu.dbu.iams.server.integration.AssetCategoryDirectory;
 import et.edu.dbu.iams.server.integration.AssetTypeInventoryReferenceQuery;
+import et.edu.dbu.iams.server.integration.DeactivationTransferGuard;
 import et.edu.dbu.iams.server.integration.DefaultAssetTypeInventoryReferenceQuery;
+import et.edu.dbu.iams.server.integration.DefaultDepartmentCustodyReferenceQuery;
+import et.edu.dbu.iams.server.integration.DefaultDepartmentInventoryReferenceQuery;
+import et.edu.dbu.iams.server.integration.DefaultDispatchedTransferCustodyQuery;
 import et.edu.dbu.iams.server.integration.DefaultLocationInventoryReferenceQuery;
+import et.edu.dbu.iams.server.integration.DefaultMandatoryCustodianChangeGuardQuery;
+import et.edu.dbu.iams.server.integration.DepartmentCustodyReferenceQuery;
 import et.edu.dbu.iams.server.integration.DepartmentDirectory;
+import et.edu.dbu.iams.server.integration.DepartmentInventoryReferenceQuery;
+import et.edu.dbu.iams.server.integration.DispatchedTransferCustodyQuery;
 import et.edu.dbu.iams.server.integration.EscalationQueueGateway;
 import et.edu.dbu.iams.server.integration.FailClosedEscalationQueueGateway;
 import et.edu.dbu.iams.server.integration.FailClosedOpenWorkflowAssignmentGateway;
@@ -40,7 +48,9 @@ import et.edu.dbu.iams.server.integration.InventoryAssetLifecycleGateway;
 import et.edu.dbu.iams.server.integration.JdbcAssetCategoryDirectory;
 import et.edu.dbu.iams.server.integration.JdbcDepartmentDirectory;
 import et.edu.dbu.iams.server.integration.LocationInventoryReferenceQuery;
+import et.edu.dbu.iams.server.integration.MandatoryCustodianChangeGuardQuery;
 import et.edu.dbu.iams.server.integration.OpenWorkflowAssignmentGateway;
+import et.edu.dbu.iams.server.integration.PreM05DeactivationTransferGuard;
 import et.edu.dbu.iams.server.integration.ProvisionRequestLineDirectory;
 import et.edu.dbu.iams.server.integration.StockLedgerGateway;
 import et.edu.dbu.iams.server.inventory.IndividualAssetRepository;
@@ -222,17 +232,23 @@ public record ServerServices(
     }
 
     public static ServerServices createDefault(ServerConfig config, DatabaseManager dbManager) {
+        DefaultDispatchedTransferCustodyQuery defaultDispatchedQuery = new DefaultDispatchedTransferCustodyQuery();
         return create(
                 config,
                 dbManager,
                 new JdbcDepartmentDirectory(),
                 new JdbcAssetCategoryDirectory(),
                 new JdbcActiveCustodyQuery(),
+                new DefaultDepartmentCustodyReferenceQuery(),
+                defaultDispatchedQuery,
+                new PreM05DeactivationTransferGuard(defaultDispatchedQuery, true),
                 new FailClosedOpenWorkflowAssignmentGateway(),
                 new FailClosedEscalationQueueGateway(),
                 new JdbcAssetTypeInventoryReferenceQuery(),
                 new FailClosedProvisionRequestLineDirectory(),
                 new JdbcLocationInventoryReferenceQuery(),
+                new DefaultDepartmentInventoryReferenceQuery(),
+                new DefaultMandatoryCustodianChangeGuardQuery(),
                 Clock.systemUTC()
         );
     }
@@ -300,6 +316,47 @@ public record ServerServices(
             AssetTypeInventoryReferenceQuery assetTypeInventoryReferenceQuery,
             ProvisionRequestLineDirectory provisionRequestLineDirectory,
             LocationInventoryReferenceQuery locationInventoryReferenceQuery,
+            Clock clock
+    ) {
+        DefaultDispatchedTransferCustodyQuery defaultDispatchedQuery = new DefaultDispatchedTransferCustodyQuery();
+        return create(
+                config,
+                dbManager,
+                departmentDirectory,
+                categoryDirectory,
+                activeCustodyQuery,
+                new DefaultDepartmentCustodyReferenceQuery(),
+                defaultDispatchedQuery,
+                new PreM05DeactivationTransferGuard(
+                        defaultDispatchedQuery,
+                        openWorkflowAssignmentGateway instanceof FailClosedOpenWorkflowAssignmentGateway),
+                openWorkflowAssignmentGateway,
+                escalationQueueGateway,
+                assetTypeInventoryReferenceQuery,
+                provisionRequestLineDirectory,
+                locationInventoryReferenceQuery,
+                new DefaultDepartmentInventoryReferenceQuery(),
+                new DefaultMandatoryCustodianChangeGuardQuery(),
+                clock
+        );
+    }
+
+    public static ServerServices create(
+            ServerConfig config,
+            DatabaseManager dbManager,
+            DepartmentDirectory departmentDirectory,
+            AssetCategoryDirectory categoryDirectory,
+            ActiveCustodyQuery activeCustodyQuery,
+            DepartmentCustodyReferenceQuery departmentCustodyReferenceQuery,
+            DispatchedTransferCustodyQuery dispatchedTransferCustodyQuery,
+            DeactivationTransferGuard deactivationTransferGuard,
+            OpenWorkflowAssignmentGateway openWorkflowAssignmentGateway,
+            EscalationQueueGateway escalationQueueGateway,
+            AssetTypeInventoryReferenceQuery assetTypeInventoryReferenceQuery,
+            ProvisionRequestLineDirectory provisionRequestLineDirectory,
+            LocationInventoryReferenceQuery locationInventoryReferenceQuery,
+            DepartmentInventoryReferenceQuery departmentInventoryReferenceQuery,
+            MandatoryCustodianChangeGuardQuery mandatoryCustodianChangeGuardQuery,
             Clock clock
     ) {
         TransactionManager txManager = new TransactionManager(dbManager.getDataSource());
@@ -380,6 +437,8 @@ public record ServerServices(
                 departmentDirectory,
                 categoryDirectory,
                 activeCustodyQuery,
+                departmentCustodyReferenceQuery,
+                dispatchedTransferCustodyQuery,
                 passwordHasher,
                 passwordPolicyValidator,
                 authorizationService,
@@ -397,6 +456,7 @@ public record ServerServices(
                 userAccountService,
                 departmentDirectory,
                 activeCustodyQuery,
+                deactivationTransferGuard,
                 openWorkflowAssignmentGateway,
                 escalationQueueGateway,
                 sessionService,
@@ -412,6 +472,7 @@ public record ServerServices(
         DepartmentService departmentService = new DepartmentService(
                 txManager,
                 departmentRepository,
+                departmentInventoryReferenceQuery,
                 authorizationService,
                 auditWriter,
                 clock
@@ -441,6 +502,7 @@ public record ServerServices(
                 assetCategoryRepository,
                 assetTypeRepository,
                 assetTypeInventoryReferenceQuery,
+                mandatoryCustodianChangeGuardQuery,
                 authorizationService,
                 auditWriter,
                 clock
@@ -482,9 +544,17 @@ public record ServerServices(
                         individualAssetRepository,
                         locationRepository,
                         accountRepository,
-                        departmentRepository);
+                        departmentRepository,
+                        assetCategoryRepository,
+                        assetTypeRepository);
         StockLedgerGateway stockLedgerGateway =
-                new JdbcStockLedgerGateway(quantityStockRepository, locationRepository);
+                new JdbcStockLedgerGateway(
+                        quantityStockRepository,
+                        locationRepository,
+                        accountRepository,
+                        assetCategoryRepository,
+                        assetTypeRepository,
+                        departmentRepository);
         InventoryRegistrationService inventoryRegistrationService = new InventoryRegistrationService(
                 txManager,
                 acquisitionRepository,

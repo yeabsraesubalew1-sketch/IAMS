@@ -28,7 +28,11 @@ import et.edu.dbu.iams.server.db.TransactionManager;
 import et.edu.dbu.iams.server.error.ApiException;
 import et.edu.dbu.iams.server.integration.ActiveCustodyQuery;
 import et.edu.dbu.iams.server.integration.AssetCategoryDirectory;
+import et.edu.dbu.iams.server.integration.DefaultDepartmentCustodyReferenceQuery;
+import et.edu.dbu.iams.server.integration.DefaultDispatchedTransferCustodyQuery;
+import et.edu.dbu.iams.server.integration.DepartmentCustodyReferenceQuery;
 import et.edu.dbu.iams.server.integration.DepartmentDirectory;
+import et.edu.dbu.iams.server.integration.DispatchedTransferCustodyQuery;
 
 import java.sql.Connection;
 import java.time.Clock;
@@ -57,6 +61,8 @@ public class UserAccountService {
     private final DepartmentDirectory departmentDirectory;
     private final AssetCategoryDirectory categoryDirectory;
     private final ActiveCustodyQuery activeCustodyQuery;
+    private final DepartmentCustodyReferenceQuery departmentCustodyReferenceQuery;
+    private final DispatchedTransferCustodyQuery dispatchedTransferCustodyQuery;
     private final PasswordHasher passwordHasher;
     private final PasswordPolicyValidator passwordPolicyValidator;
     private final AuthorizationService authorizationService;
@@ -80,6 +86,46 @@ public class UserAccountService {
             AuditWriter auditWriter,
             Clock clock
     ) {
+        this(
+                transactionManager,
+                accountRepository,
+                credentialRepository,
+                affiliationRepository,
+                roleRepository,
+                membershipRepository,
+                scopeRepository,
+                departmentDirectory,
+                categoryDirectory,
+                activeCustodyQuery,
+                new DefaultDepartmentCustodyReferenceQuery(),
+                new DefaultDispatchedTransferCustodyQuery(),
+                passwordHasher,
+                passwordPolicyValidator,
+                authorizationService,
+                auditWriter,
+                clock
+        );
+    }
+
+    public UserAccountService(
+            TransactionManager transactionManager,
+            UserAccountRepository accountRepository,
+            UserCredentialRepository credentialRepository,
+            UserAffiliationRepository affiliationRepository,
+            UserRoleRepository roleRepository,
+            UserMembershipRepository membershipRepository,
+            UserInventoryScopeRepository scopeRepository,
+            DepartmentDirectory departmentDirectory,
+            AssetCategoryDirectory categoryDirectory,
+            ActiveCustodyQuery activeCustodyQuery,
+            DepartmentCustodyReferenceQuery departmentCustodyReferenceQuery,
+            DispatchedTransferCustodyQuery dispatchedTransferCustodyQuery,
+            PasswordHasher passwordHasher,
+            PasswordPolicyValidator passwordPolicyValidator,
+            AuthorizationService authorizationService,
+            AuditWriter auditWriter,
+            Clock clock
+    ) {
         this.transactionManager = Objects.requireNonNull(transactionManager);
         this.accountRepository = Objects.requireNonNull(accountRepository);
         this.credentialRepository = Objects.requireNonNull(credentialRepository);
@@ -90,6 +136,8 @@ public class UserAccountService {
         this.departmentDirectory = Objects.requireNonNull(departmentDirectory);
         this.categoryDirectory = Objects.requireNonNull(categoryDirectory);
         this.activeCustodyQuery = Objects.requireNonNull(activeCustodyQuery);
+        this.departmentCustodyReferenceQuery = Objects.requireNonNull(departmentCustodyReferenceQuery);
+        this.dispatchedTransferCustodyQuery = Objects.requireNonNull(dispatchedTransferCustodyQuery);
         this.passwordHasher = Objects.requireNonNull(passwordHasher);
         this.passwordPolicyValidator = Objects.requireNonNull(passwordPolicyValidator);
         this.authorizationService = Objects.requireNonNull(authorizationService);
@@ -641,6 +689,7 @@ public class UserAccountService {
         Instant now = clock.instant();
 
         return transactionManager.executeInTransaction(connection -> {
+            accountRepository.lockGovernanceSingleton(connection);
             UserAccountRecord target = accountRepository.lockByIdForUpdate(connection, targetUserId)
                     .orElseThrow(() -> ApiException.notFound("User account not found."));
             Set<OperationalRoleCode> activeRoles = roleRepository.findActiveRoles(connection, targetUserId);
@@ -648,6 +697,27 @@ public class UserAccountService {
             validateDepartmentsExistAndActive(connection, departmentIds, "departmentIds");
 
             Set<Long> previous = membershipRepository.findActiveDepartmentIds(connection, targetUserId);
+            Set<Long> removedDepartmentIds = previous.stream()
+                    .filter(existingId -> !departmentIds.contains(existingId))
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+            if (!removedDepartmentIds.isEmpty()) {
+                DepartmentCustodyReferenceQuery.DepartmentCustodyReferences refs =
+                        departmentCustodyReferenceQuery.findAndLockBlockingReferences(
+                                connection, targetUserId, removedDepartmentIds);
+                if (refs != null && !refs.isEmpty()) {
+                    throw new ApiException(
+                            409,
+                            et.edu.dbu.iams.contracts.ApiErrorCodes.CONFLICT,
+                            "Cannot remove department membership while active or in-transit custody depends on it.",
+                            Map.of(
+                                    "currentCustodyTags", refs.currentIndividualCustodyTags(),
+                                    "restoredCustodyTags", refs.restoredCustodyTags(),
+                                    "dispatchedTransferCodes", refs.dispatchedDestinationTransferCodes(),
+                                    "activeTransferCodes", refs.activeTemporaryDestinationTransferCodes()
+                            )
+                    );
+                }
+            }
             membershipRepository.replaceMemberships(connection, targetUserId, departmentIds, principal.userId(), now);
 
             auditWriter.append(connection, AuditEvent.builder()
@@ -781,6 +851,16 @@ public class UserAccountService {
                         et.edu.dbu.iams.contracts.ApiErrorCodes.CONFLICT,
                         "Cannot remove ASSET_CUSTODIAN role while active individual custody remains.",
                         Map.of("assetTags", tags)
+                );
+            }
+            List<String> dispatchedTransferCodes = dispatchedTransferCustodyQuery
+                    .findAndLockDispatchedDestinationTransferCodes(connection, target.userId());
+            if (dispatchedTransferCodes != null && !dispatchedTransferCodes.isEmpty()) {
+                throw new ApiException(
+                        409,
+                        et.edu.dbu.iams.contracts.ApiErrorCodes.CONFLICT,
+                        "Cannot remove ASSET_CUSTODIAN role while designated as destination custodian on a dispatched transfer.",
+                        Map.of("transferCodes", dispatchedTransferCodes)
                 );
             }
         }

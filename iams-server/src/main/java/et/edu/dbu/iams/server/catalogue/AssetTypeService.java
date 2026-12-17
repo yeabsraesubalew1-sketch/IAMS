@@ -17,6 +17,8 @@ import et.edu.dbu.iams.server.authorization.SeparationOfDutiesContext;
 import et.edu.dbu.iams.server.db.TransactionManager;
 import et.edu.dbu.iams.server.error.ApiException;
 import et.edu.dbu.iams.server.integration.AssetTypeInventoryReferenceQuery;
+import et.edu.dbu.iams.server.integration.DefaultMandatoryCustodianChangeGuardQuery;
+import et.edu.dbu.iams.server.integration.MandatoryCustodianChangeGuardQuery;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -38,6 +40,7 @@ public class AssetTypeService {
     private final AssetCategoryRepository categoryRepository;
     private final AssetTypeRepository assetTypeRepository;
     private final AssetTypeInventoryReferenceQuery inventoryReferenceQuery;
+    private final MandatoryCustodianChangeGuardQuery mandatoryCustodianChangeGuardQuery;
     private final AuthorizationService authorizationService;
     private final AuditWriter auditWriter;
     private final Clock clock;
@@ -51,10 +54,34 @@ public class AssetTypeService {
             AuditWriter auditWriter,
             Clock clock
     ) {
+        this(
+                transactionManager,
+                categoryRepository,
+                assetTypeRepository,
+                inventoryReferenceQuery,
+                new DefaultMandatoryCustodianChangeGuardQuery(),
+                authorizationService,
+                auditWriter,
+                clock
+        );
+    }
+
+    public AssetTypeService(
+            TransactionManager transactionManager,
+            AssetCategoryRepository categoryRepository,
+            AssetTypeRepository assetTypeRepository,
+            AssetTypeInventoryReferenceQuery inventoryReferenceQuery,
+            MandatoryCustodianChangeGuardQuery mandatoryCustodianChangeGuardQuery,
+            AuthorizationService authorizationService,
+            AuditWriter auditWriter,
+            Clock clock
+    ) {
         this.transactionManager = Objects.requireNonNull(transactionManager, "transactionManager must not be null");
         this.categoryRepository = Objects.requireNonNull(categoryRepository, "categoryRepository must not be null");
         this.assetTypeRepository = Objects.requireNonNull(assetTypeRepository, "assetTypeRepository must not be null");
         this.inventoryReferenceQuery = Objects.requireNonNull(inventoryReferenceQuery, "inventoryReferenceQuery must not be null");
+        this.mandatoryCustodianChangeGuardQuery = Objects.requireNonNull(
+                mandatoryCustodianChangeGuardQuery, "mandatoryCustodianChangeGuardQuery must not be null");
         this.authorizationService = Objects.requireNonNull(authorizationService, "authorizationService must not be null");
         this.auditWriter = Objects.requireNonNull(auditWriter, "auditWriter must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
@@ -341,6 +368,13 @@ public class AssetTypeService {
                     throw ApiException.conflict(
                             "Inventory mode is permanently locked after inventory registration has occurred.");
                 }
+            }
+
+            if (!existing.mandatoryCustodian() && targetCustodian
+                    && mandatoryCustodianChangeGuardQuery.hasUncustodiedActiveInventoryOrOpenTransfers(
+                    connection, assetTypeId)) {
+                throw ApiException.conflict(
+                        "Cannot enable mandatory_custodian while uncustodied active assets or open NULL-custodian transfers exist.");
             }
 
             if (existing.categoryId() == requestedCategoryId

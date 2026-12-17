@@ -14,9 +14,15 @@ import java.sql.Statement;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 /**
  * Parameterized JDBC repository for M03's {@code asset_type} table.
@@ -193,6 +199,121 @@ public class AssetTypeRepository {
             }
         } catch (SQLException ex) {
             throw new DatabaseException("Failed to lock asset type row.", ex);
+        }
+    }
+
+    /**
+     * Non-locking lookup of {@code category_id} for {@code assetTypeIds} used as a pre-read hint
+     * before acquiring {@code asset_category (Level 3) -> asset_type (Level 4)} locks.
+     */
+    public Map<Long, Long> findCategoryIdsByTypeIds(
+            Connection connection,
+            Collection<Long> assetTypeIds
+    ) {
+        Objects.requireNonNull(connection, "connection must not be null");
+        if (assetTypeIds == null || assetTypeIds.isEmpty()) {
+            return Map.of();
+        }
+        TreeSet<Long> sortedUnique = new TreeSet<>(assetTypeIds);
+        String placeholders = sortedUnique.stream().map(id -> "?").collect(Collectors.joining(", "));
+        String sql = "SELECT asset_type_id, category_id FROM asset_type WHERE asset_type_id IN ("
+                + placeholders + ") ORDER BY asset_type_id ASC";
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            int idx = 1;
+            for (Long id : sortedUnique) {
+                stmt.setLong(idx++, id);
+            }
+            Map<Long, Long> categories = new LinkedHashMap<>();
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    categories.put(rs.getLong("asset_type_id"), rs.getLong("category_id"));
+                }
+            }
+            return Collections.unmodifiableMap(categories);
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to load asset type category hints.", ex);
+        }
+    }
+
+    /**
+     * Locks {@code asset_type} rows strictly in ascending {@code asset_type_id} order without
+     * re-reading {@code asset_category} after lock acquisition.
+     */
+    public Map<Long, AssetTypeRecord> lockByIdsAscendingForUpdate(
+            Connection connection,
+            Collection<Long> assetTypeIds
+    ) {
+        Objects.requireNonNull(connection, "connection must not be null");
+        if (assetTypeIds == null || assetTypeIds.isEmpty()) {
+            return Map.of();
+        }
+        TreeSet<Long> sortedUnique = new TreeSet<>(assetTypeIds);
+        String placeholders = sortedUnique.stream().map(id -> "?").collect(Collectors.joining(", "));
+        String sql = """
+                SELECT asset_type_id,
+                       category_id,
+                       type_code,
+                       type_code_canonical,
+                       type_name,
+                       type_name_canonical,
+                       manufacturer,
+                       manufacturer_canonical,
+                       model,
+                       model_canonical,
+                       description,
+                       inventory_mode,
+                       inventory_mode_locked,
+                       inventory_mode_locked_at_utc,
+                       borrow_eligible,
+                       mandatory_custodian,
+                       active_status,
+                       created_by_user_id,
+                       updated_by_user_id,
+                       created_at_utc,
+                       updated_at_utc
+                FROM asset_type
+                WHERE asset_type_id IN (%s)
+                ORDER BY asset_type_id ASC
+                FOR UPDATE
+                """.formatted(placeholders);
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            int idx = 1;
+            for (Long id : sortedUnique) {
+                stmt.setLong(idx++, id);
+            }
+            Map<Long, AssetTypeRecord> locked = new LinkedHashMap<>();
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    long typeId = rs.getLong("asset_type_id");
+                    locked.put(typeId, new AssetTypeRecord(
+                            typeId,
+                            rs.getLong("category_id"),
+                            "",
+                            rs.getString("type_code"),
+                            rs.getString("type_code_canonical"),
+                            rs.getString("type_name"),
+                            rs.getString("type_name_canonical"),
+                            rs.getString("manufacturer"),
+                            rs.getString("manufacturer_canonical"),
+                            rs.getString("model"),
+                            rs.getString("model_canonical"),
+                            rs.getString("description"),
+                            InventoryMode.valueOf(rs.getString("inventory_mode")),
+                            rs.getInt("inventory_mode_locked") == 1,
+                            JdbcSupport.getUtcInstant(rs, "inventory_mode_locked_at_utc"),
+                            rs.getInt("borrow_eligible") == 1,
+                            rs.getInt("mandatory_custodian") == 1,
+                            OrganizationStatus.valueOf(rs.getString("active_status")),
+                            rs.getLong("created_by_user_id"),
+                            rs.getLong("updated_by_user_id"),
+                            JdbcSupport.getUtcInstant(rs, "created_at_utc"),
+                            JdbcSupport.getUtcInstant(rs, "updated_at_utc")
+                    ));
+                }
+            }
+            return Collections.unmodifiableMap(locked);
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to lock asset type rows.", ex);
         }
     }
 
