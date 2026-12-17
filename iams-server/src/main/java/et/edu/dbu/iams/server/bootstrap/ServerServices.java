@@ -62,6 +62,11 @@ import et.edu.dbu.iams.server.inventory.JdbcInventoryAssetLifecycleGateway;
 import et.edu.dbu.iams.server.inventory.JdbcLocationInventoryReferenceQuery;
 import et.edu.dbu.iams.server.inventory.JdbcStockLedgerGateway;
 import et.edu.dbu.iams.server.inventory.QuantityStockRepository;
+import et.edu.dbu.iams.server.movement.JdbcDispatchedTransferCustodyQuery;
+import et.edu.dbu.iams.server.movement.JdbcM05DeactivationTransferGuard;
+import et.edu.dbu.iams.server.movement.JdbcM05DepartmentCustodyReferenceQuery;
+import et.edu.dbu.iams.server.movement.JdbcM05DepartmentInventoryReferenceQuery;
+import et.edu.dbu.iams.server.movement.JdbcM05MandatoryCustodianChangeGuardQuery;
 import et.edu.dbu.iams.server.organization.DepartmentRepository;
 import et.edu.dbu.iams.server.organization.DepartmentService;
 import et.edu.dbu.iams.server.organization.LocationRepository;
@@ -232,23 +237,22 @@ public record ServerServices(
     }
 
     public static ServerServices createDefault(ServerConfig config, DatabaseManager dbManager) {
-        DefaultDispatchedTransferCustodyQuery defaultDispatchedQuery = new DefaultDispatchedTransferCustodyQuery();
         return create(
                 config,
                 dbManager,
                 new JdbcDepartmentDirectory(),
                 new JdbcAssetCategoryDirectory(),
                 new JdbcActiveCustodyQuery(),
-                new DefaultDepartmentCustodyReferenceQuery(),
-                defaultDispatchedQuery,
-                new PreM05DeactivationTransferGuard(defaultDispatchedQuery, true),
+                new JdbcM05DepartmentCustodyReferenceQuery(),
+                new JdbcDispatchedTransferCustodyQuery(),
+                new JdbcM05DeactivationTransferGuard(),
                 new FailClosedOpenWorkflowAssignmentGateway(),
                 new FailClosedEscalationQueueGateway(),
                 new JdbcAssetTypeInventoryReferenceQuery(),
                 new FailClosedProvisionRequestLineDirectory(),
                 new JdbcLocationInventoryReferenceQuery(),
-                new DefaultDepartmentInventoryReferenceQuery(),
-                new DefaultMandatoryCustodianChangeGuardQuery(),
+                new JdbcM05DepartmentInventoryReferenceQuery(),
+                new JdbcM05MandatoryCustodianChangeGuardQuery(),
                 Clock.systemUTC()
         );
     }

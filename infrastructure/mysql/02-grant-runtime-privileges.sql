@@ -39,8 +39,59 @@ GRANT SELECT, INSERT, DELETE ON iams.asset_manager_scope_category TO 'iams_runti
 GRANT SELECT, INSERT, UPDATE ON iams.individual_asset TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT, UPDATE ON iams.quantity_stock_bucket TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT ON iams.quantity_stock_ledger TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+-- M05 Allocations, Transfers & Movements runtime access (zero DELETE; insert-only provenance/approvals/history; whitelisted transition updates on asset_transfer)
+GRANT SELECT, INSERT, UPDATE ON iams.m05_code_sequence TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT ON iams.bulk_allocation_batch TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT ON iams.bulk_allocation_batch_item TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams.asset_transfer TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT ON iams.asset_transfer_approval TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT ON iams.movement_and_custody_history TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 
--- Integration test schema (iams_test): audit_log remains strictly SELECT + INSERT (no UPDATE, DELETE, or DDL)
+-- Integration test schema (iams_test): audit_log remains strictly SELECT + INSERT (no UPDATE, DELETE, or DDL).
+-- Idempotently revoke any legacy M00 schema-wide grants (e.g., SELECT, INSERT ON iams_test.*) or stray iams.* grants
+-- so table-level INSERT/UPDATE/DELETE restrictions hold on both clean and upgraded databases.
+SET @iams_revoke_sql = (
+    SELECT IF(COUNT(*) > 0, 'REVOKE ALL PRIVILEGES ON iams.* FROM ''iams_runtime''@''localhost''', 'DO 1')
+    FROM information_schema.SCHEMA_PRIVILEGES
+    WHERE TABLE_SCHEMA = 'iams' AND GRANTEE = '''iams_runtime''@''localhost'''
+);
+PREPARE iams_stmt FROM @iams_revoke_sql; EXECUTE iams_stmt; DEALLOCATE PREPARE iams_stmt;
+
+SET @iams_revoke_sql = (
+    SELECT IF(COUNT(*) > 0, 'REVOKE ALL PRIVILEGES ON iams.* FROM ''iams_runtime''@''127.0.0.1''', 'DO 1')
+    FROM information_schema.SCHEMA_PRIVILEGES
+    WHERE TABLE_SCHEMA = 'iams' AND GRANTEE = '''iams_runtime''@''127.0.0.1'''
+);
+PREPARE iams_stmt FROM @iams_revoke_sql; EXECUTE iams_stmt; DEALLOCATE PREPARE iams_stmt;
+
+SET @iams_revoke_sql = (
+    SELECT IF(COUNT(*) > 0, 'REVOKE ALL PRIVILEGES ON iams.* FROM ''iams_runtime''@''%''', 'DO 1')
+    FROM information_schema.SCHEMA_PRIVILEGES
+    WHERE TABLE_SCHEMA = 'iams' AND GRANTEE = '''iams_runtime''@''%'''
+);
+PREPARE iams_stmt FROM @iams_revoke_sql; EXECUTE iams_stmt; DEALLOCATE PREPARE iams_stmt;
+
+SET @iams_revoke_sql = (
+    SELECT IF(COUNT(*) > 0, 'REVOKE ALL PRIVILEGES ON iams_test.* FROM ''iams_runtime''@''localhost''', 'DO 1')
+    FROM information_schema.SCHEMA_PRIVILEGES
+    WHERE TABLE_SCHEMA = 'iams_test' AND GRANTEE = '''iams_runtime''@''localhost'''
+);
+PREPARE iams_stmt FROM @iams_revoke_sql; EXECUTE iams_stmt; DEALLOCATE PREPARE iams_stmt;
+
+SET @iams_revoke_sql = (
+    SELECT IF(COUNT(*) > 0, 'REVOKE ALL PRIVILEGES ON iams_test.* FROM ''iams_runtime''@''127.0.0.1''', 'DO 1')
+    FROM information_schema.SCHEMA_PRIVILEGES
+    WHERE TABLE_SCHEMA = 'iams_test' AND GRANTEE = '''iams_runtime''@''127.0.0.1'''
+);
+PREPARE iams_stmt FROM @iams_revoke_sql; EXECUTE iams_stmt; DEALLOCATE PREPARE iams_stmt;
+
+SET @iams_revoke_sql = (
+    SELECT IF(COUNT(*) > 0, 'REVOKE ALL PRIVILEGES ON iams_test.* FROM ''iams_runtime''@''%''', 'DO 1')
+    FROM information_schema.SCHEMA_PRIVILEGES
+    WHERE TABLE_SCHEMA = 'iams_test' AND GRANTEE = '''iams_runtime''@''%'''
+);
+PREPARE iams_stmt FROM @iams_revoke_sql; EXECUTE iams_stmt; DEALLOCATE PREPARE iams_stmt;
+
 GRANT SELECT ON iams_test.flyway_schema_history TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT ON iams_test.audit_log TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT, UPDATE ON iams_test.department TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
@@ -69,6 +120,12 @@ GRANT SELECT, INSERT, DELETE ON iams_test.asset_manager_scope_category TO 'iams_
 GRANT SELECT, INSERT, UPDATE ON iams_test.individual_asset TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT, UPDATE ON iams_test.quantity_stock_bucket TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT ON iams_test.quantity_stock_ledger TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams_test.m05_code_sequence TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT ON iams_test.bulk_allocation_batch TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT ON iams_test.bulk_allocation_batch_item TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams_test.asset_transfer TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT ON iams_test.asset_transfer_approval TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT ON iams_test.movement_and_custody_history TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 
 -- M00 MySqlFoundationIT temporary transaction probe table (iams_test only; least-privilege SELECT, INSERT)
 CREATE TABLE IF NOT EXISTS iams_test.it_tx_probe (
