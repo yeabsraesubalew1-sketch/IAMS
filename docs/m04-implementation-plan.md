@@ -30,7 +30,7 @@
 - **Create (`et.edu.dbu.iams.server.inventory`):**
   - `AssetTagNormalizer.java` (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, trim + `toUpperCase(Locale.ROOT)`)
   - `IndividualAssetRecord.java`, `IndividualAssetRepository.java`
-  - `QuantityStockBucketRecord.java`, `StockLedgerEntryRecord.java`, `QuantityStockRepository.java` (exclusive owner of bucket projection updates with `Math.addExact`, `FOR UPDATE` locking, ledger-to-projection reconciliation check, and stable `occurred_at_utc, ledger_entry_id` pagination)
+  - `QuantityStockBucketRecord.java`, `StockLedgerEntryRecord.java`, `QuantityStockRepository.java` (exclusive owner of bucket projection updates with `Math.addExact`, bucket `FOR UPDATE` locking, `SELECT ... FOR SHARE` ledger-to-projection reconciliation check, and stable `occurred_at_utc, ledger_entry_id` pagination)
   - `DerivedAvailabilityEvaluator.java` (SRS Table 2.2)
 - **Create / Implement SPIs (`et.edu.dbu.iams.server.integration` & `inventory`):**
   - `JdbcActiveCustodyQuery.java` (`ORDER BY asset_id ASC FOR UPDATE`, replaces `FailClosedActiveCustodyQuery`)
