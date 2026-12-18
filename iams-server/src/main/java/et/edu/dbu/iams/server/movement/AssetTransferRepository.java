@@ -233,11 +233,34 @@ public class AssetTransferRepository {
             long transferId,
             M05WorkflowEnums.TransferApprovalPhase phase
     ) {
+        return findApprovalsInternal(connection, transferId, phase, false);
+    }
+
+    /**
+     * Current-read approval query using {@code FOR SHARE} after holding the parent {@code asset_transfer}
+     * Level 14 lock. Permitted under {@code iams_runtime}'s append-only {@code SELECT, INSERT} grant
+     * while bypassing stale InnoDB {@code REPEATABLE READ} snapshots.
+     */
+    public List<AssetTransferApprovalRecord> findApprovalsForShare(
+            Connection connection,
+            long transferId,
+            M05WorkflowEnums.TransferApprovalPhase phase
+    ) {
+        return findApprovalsInternal(connection, transferId, phase, true);
+    }
+
+    private List<AssetTransferApprovalRecord> findApprovalsInternal(
+            Connection connection,
+            long transferId,
+            M05WorkflowEnums.TransferApprovalPhase phase,
+            boolean lockForShare
+    ) {
         Objects.requireNonNull(connection, "connection must not be null");
         Objects.requireNonNull(phase, "phase must not be null");
         String sql = "SELECT " + APPROVAL_COLUMNS
                 + " FROM asset_transfer_approval WHERE transfer_id = ? AND approval_phase = ?"
-                + " ORDER BY approval_id ASC";
+                + " ORDER BY approval_id ASC"
+                + (lockForShare ? " FOR SHARE" : "");
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
             stmt.setLong(1, transferId);
             stmt.setString(2, phase.name());
@@ -267,6 +290,23 @@ public class AssetTransferRepository {
     public List<AssetTransferRecord> listTransfers(
             Connection connection,
             InventoryCollectionScope scope,
+            M05WorkflowEnums.TransferStatus statusFilter,
+            M05WorkflowEnums.TransferMode modeFilter,
+            Long sourceDepartmentId,
+            Long destinationDepartmentId,
+            LocalDate overdueAsOfInstitutionalDate,
+            long offset,
+            int limit
+    ) {
+        return listTransfers(
+                connection, scope, null, statusFilter, modeFilter,
+                sourceDepartmentId, destinationDepartmentId, overdueAsOfInstitutionalDate, offset, limit);
+    }
+
+    public List<AssetTransferRecord> listTransfers(
+            Connection connection,
+            InventoryCollectionScope scope,
+            Long assetIdFilter,
             M05WorkflowEnums.TransferStatus statusFilter,
             M05WorkflowEnums.TransferMode modeFilter,
             Long sourceDepartmentId,
@@ -306,6 +346,10 @@ public class AssetTransferRepository {
             }
             sql.append(" AND (").append(String.join(" OR ", scopeBranches)).append(")");
         }
+        if (assetIdFilter != null) {
+            sql.append(" AND t.asset_id = ?");
+            params.add(assetIdFilter);
+        }
         if (statusFilter != null) {
             sql.append(" AND t.status = ?");
             params.add(statusFilter.name());
@@ -323,7 +367,7 @@ public class AssetTransferRepository {
             params.add(destinationDepartmentId);
         }
         if (overdueAsOfInstitutionalDate != null) {
-            sql.append(" AND t.status IN ('ACTIVE', 'RETURNED') AND t.transfer_mode = 'TEMPORARY'"
+            sql.append(" AND t.status = 'ACTIVE' AND t.transfer_mode = 'TEMPORARY'"
                     + " AND t.expected_return_date < ?");
             params.add(overdueAsOfInstitutionalDate);
         }

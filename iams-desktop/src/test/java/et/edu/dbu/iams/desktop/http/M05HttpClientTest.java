@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -168,8 +169,11 @@ class M05HttpClientTest {
         AssetTransferDto created = client.createTransfer(
                 new CreateAssetTransferRequest(101L, TransferMode.TEMPORARY, 3L, 9L, 12L, LocalDate.of(2099, 1, 1), "Loan")).get(5, TimeUnit.SECONDS);
         assertTrue(created.isOverdue());
-        assertEquals(1, client.listTransfers(TransferStatus.ACTIVE, TransferMode.TEMPORARY, true, 2L, 3L, 0, 25).get(5, TimeUnit.SECONDS).transfers().size());
+        assertEquals(1, client.listTransfers(101L, TransferStatus.ACTIVE, TransferMode.TEMPORARY, true, 2L, 3L, 0, 25).get(5, TimeUnit.SECONDS).transfers().size());
+        assertTrue(lastPath.get().contains("assetId=101"));
         assertTrue(lastPath.get().contains("overdueOnly=true"));
+        assertEquals(1, client.listTransfers(TransferStatus.ACTIVE, TransferMode.TEMPORARY, true, 2L, 3L, 0, 25).get(5, TimeUnit.SECONDS).transfers().size());
+        assertFalse(lastPath.get().contains("assetId="));
 
         assertEquals(77L, client.getTransferDetail(77L).get(5, TimeUnit.SECONDS).transfer().transferId());
         assertEquals(4L, client.approveTransfer(77L, new TransferDecisionRequest(TransferApprovalParty.SENDING_DEPARTMENT, ApprovalDecision.APPROVE, "ok", 4L)).get(5, TimeUnit.SECONDS).transfer().version());

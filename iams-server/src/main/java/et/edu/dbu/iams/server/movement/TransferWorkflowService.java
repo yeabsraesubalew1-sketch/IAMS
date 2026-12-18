@@ -399,7 +399,7 @@ public class TransferWorkflowService {
                     requestId
             );
 
-            List<AssetTransferApprovalRecord> existingApprovals = assetTransferRepository.findApprovals(
+            List<AssetTransferApprovalRecord> existingApprovals = assetTransferRepository.findApprovalsForShare(
                     conn, validatedTransferId, M05WorkflowEnums.TransferApprovalPhase.INITIAL_TRANSFER);
 
             String canonicalActorPerson = principal.institutionalPersonIdCanonical();
@@ -502,7 +502,7 @@ public class TransferWorkflowService {
                         requestId
                 );
             } else {
-                List<AssetTransferApprovalRecord> updatedApprovals = assetTransferRepository.findApprovals(
+                List<AssetTransferApprovalRecord> updatedApprovals = assetTransferRepository.findApprovalsForShare(
                         conn, validatedTransferId, M05WorkflowEnums.TransferApprovalPhase.INITIAL_TRANSFER);
                 if (hasAllThreePartyApprovals(updatedApprovals)) {
                     resultingTransfer = assetTransferRepository.markApproved(
@@ -523,7 +523,7 @@ public class TransferWorkflowService {
                 }
             }
 
-            return loadHydratedTransferDetail(conn, resultingTransfer, today);
+            return loadHydratedTransferDetail(conn, resultingTransfer, today, true);
         });
     }
 
@@ -1351,7 +1351,7 @@ public class TransferWorkflowService {
                     requestId
             );
 
-            List<AssetTransferApprovalRecord> existingApprovals = assetTransferRepository.findApprovals(
+            List<AssetTransferApprovalRecord> existingApprovals = assetTransferRepository.findApprovalsForShare(
                     conn, validatedTransferId, M05WorkflowEnums.TransferApprovalPhase.PERMANENT_CONVERSION);
             String canonicalActorPerson = principal.institutionalPersonIdCanonical();
             for (AssetTransferApprovalRecord existing : existingApprovals) {
@@ -1417,7 +1417,7 @@ public class TransferWorkflowService {
                 resultingTransfer = assetTransferRepository.markConversionRejected(
                         conn, validatedTransferId, transfer.version(), now);
             } else {
-                List<AssetTransferApprovalRecord> updatedApprovals = assetTransferRepository.findApprovals(
+                List<AssetTransferApprovalRecord> updatedApprovals = assetTransferRepository.findApprovalsForShare(
                         conn, validatedTransferId, M05WorkflowEnums.TransferApprovalPhase.PERMANENT_CONVERSION);
                 if (hasAllThreePartyApprovals(updatedApprovals)) {
                     if (assetType.mandatoryCustodian() && transfer.destinationCustodianUserId() == null) {
@@ -1507,7 +1507,7 @@ public class TransferWorkflowService {
                 }
             }
 
-            return loadHydratedTransferDetail(conn, resultingTransfer, today);
+            return loadHydratedTransferDetail(conn, resultingTransfer, today, true);
         });
     }
 
@@ -1522,6 +1522,24 @@ public class TransferWorkflowService {
             Integer size,
             String requestId
     ) {
+        return listTransfers(
+                principal, null, statusFilter, modeFilter, overdueOnly,
+                sourceDepartmentId, destinationDepartmentId, page, size, requestId);
+    }
+
+    public AssetTransferListResponse listTransfers(
+            AuthenticatedPrincipal principal,
+            Long assetId,
+            TransferStatus statusFilter,
+            TransferMode modeFilter,
+            boolean overdueOnly,
+            Long sourceDepartmentId,
+            Long destinationDepartmentId,
+            Integer page,
+            Integer size,
+            String requestId
+    ) {
+        Long validatedAssetId = M05ServiceSupport.validateOptionalPositiveId(assetId, "assetId");
         Long validatedSourceDept = M05ServiceSupport.validateOptionalPositiveId(
                 sourceDepartmentId, "sourceDepartmentId");
         Long validatedDestDept = M05ServiceSupport.validateOptionalPositiveId(
@@ -1557,11 +1575,11 @@ public class TransferWorkflowService {
 
         return transactionManager.executeInTransaction(conn -> {
             long totalElements = projectionLoader.countTransfers(
-                    conn, scope, internalStatus, internalMode,
+                    conn, scope, validatedAssetId, internalStatus, internalMode,
                     validatedSourceDept, validatedDestDept, overdueCutoff);
             long offset = (long) normalizedPage * (long) normalizedSize;
             List<AssetTransferRecord> rows = assetTransferRepository.listTransfers(
-                    conn, scope, internalStatus, internalMode,
+                    conn, scope, validatedAssetId, internalStatus, internalMode,
                     validatedSourceDept, validatedDestDept, overdueCutoff, offset, normalizedSize);
             return new AssetTransferListResponse(
                     projectionLoader.hydrateTransferSummaries(conn, rows, today),
@@ -2151,10 +2169,25 @@ public class TransferWorkflowService {
             AssetTransferRecord transfer,
             LocalDate institutionalToday
     ) {
-        List<AssetTransferApprovalRecord> initialApprovals = assetTransferRepository.findApprovals(
-                conn, transfer.transferId(), M05WorkflowEnums.TransferApprovalPhase.INITIAL_TRANSFER);
-        List<AssetTransferApprovalRecord> conversionApprovals = assetTransferRepository.findApprovals(
-                conn, transfer.transferId(), M05WorkflowEnums.TransferApprovalPhase.PERMANENT_CONVERSION);
+        return loadHydratedTransferDetail(conn, transfer, institutionalToday, false);
+    }
+
+    private AssetTransferDetailDto loadHydratedTransferDetail(
+            Connection conn,
+            AssetTransferRecord transfer,
+            LocalDate institutionalToday,
+            boolean currentReadApprovals
+    ) {
+        List<AssetTransferApprovalRecord> initialApprovals = currentReadApprovals
+                ? assetTransferRepository.findApprovalsForShare(
+                        conn, transfer.transferId(), M05WorkflowEnums.TransferApprovalPhase.INITIAL_TRANSFER)
+                : assetTransferRepository.findApprovals(
+                        conn, transfer.transferId(), M05WorkflowEnums.TransferApprovalPhase.INITIAL_TRANSFER);
+        List<AssetTransferApprovalRecord> conversionApprovals = currentReadApprovals
+                ? assetTransferRepository.findApprovalsForShare(
+                        conn, transfer.transferId(), M05WorkflowEnums.TransferApprovalPhase.PERMANENT_CONVERSION)
+                : assetTransferRepository.findApprovals(
+                        conn, transfer.transferId(), M05WorkflowEnums.TransferApprovalPhase.PERMANENT_CONVERSION);
         List<MovementHistoryRecord> movements = projectionLoader.findMovementsByTransferId(conn, transfer.transferId());
         return projectionLoader.hydrateTransferDetail(
                 conn, transfer, initialApprovals, conversionApprovals, movements, institutionalToday);

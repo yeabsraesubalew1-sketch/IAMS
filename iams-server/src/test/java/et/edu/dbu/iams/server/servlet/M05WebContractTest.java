@@ -204,6 +204,12 @@ class M05WebContractTest {
         // AssetTransfersServlet
         assertStatus(transfersServlet, ctx, mgr, "GET", "/iams-server/api/v1/inventory/transfers?status=NOPE",
                 null, 400, ApiErrorCodes.VALIDATION_ERROR);
+        assertStatus(transfersServlet, ctx, mgr, "GET", "/iams-server/api/v1/inventory/transfers?assetId=0",
+                null, 400, ApiErrorCodes.VALIDATION_ERROR);
+        assertStatus(transfersServlet, ctx, mgr, "GET", "/iams-server/api/v1/inventory/transfers?assetId=abc",
+                null, 400, ApiErrorCodes.VALIDATION_ERROR);
+        assertStatus(transfersServlet, ctx, mgr, "GET", "/iams-server/api/v1/inventory/transfers?assetId=9&overdueOnly=true",
+                null, 200, null);
         assertStatus(transfersServlet, ctx, mgr, "GET", "/iams-server/api/v1/inventory/transfers?overdueOnly=true",
                 null, 200, null);
         assertStatus(transfersServlet, ctx, mgr, "GET", "/iams-server/api/v1/inventory/transfers/15",
@@ -419,7 +425,7 @@ class M05WebContractTest {
                 auth, aw, fixedClock, config.institutionalTimezone()) {
             @Override
             public AssetTransferListResponse listTransfers(
-                    AuthenticatedPrincipal p, TransferStatus s, TransferMode m, boolean o,
+                    AuthenticatedPrincipal p, Long assetId, TransferStatus s, TransferMode m, boolean o,
                     Long sd, Long dd, Integer page, Integer size, String reqId) {
                 return new AssetTransferListResponse(List.of(sampleTransfer), 0, 20, 1, 1);
             }

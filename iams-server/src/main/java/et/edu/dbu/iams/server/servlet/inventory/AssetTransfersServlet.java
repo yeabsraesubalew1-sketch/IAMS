@@ -51,6 +51,7 @@ public class AssetTransfersServlet extends BaseApiServlet {
         AuthenticatedPrincipal principal = ServletSupport.requirePrincipal(req);
 
         if (segments.length == 0) {
+            Long assetId = InventoryServletParams.parseOptionalPositiveId(req.getParameter("assetId"), "assetId");
             TransferStatus status = parseEnum(req.getParameter("status"), TransferStatus.class, "status");
             TransferMode transferMode = parseEnum(req.getParameter("transferMode"), TransferMode.class, "transferMode");
             boolean overdueOnly = InventoryServletParams.parseOptionalBoolean(
@@ -64,6 +65,7 @@ public class AssetTransfersServlet extends BaseApiServlet {
 
             AssetTransferListResponse result = services.transferWorkflowService().listTransfers(
                     principal,
+                    assetId,
                     status,
                     transferMode,
                     overdueOnly,

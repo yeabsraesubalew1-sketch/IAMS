@@ -1033,6 +1033,12 @@ class M05DomainLogicTest {
                 }
 
                 @Override
+                public List<AssetTransferApprovalRecord> findApprovalsForShare(
+                        Connection connection, long transferId, M05WorkflowEnums.TransferApprovalPhase phase) {
+                    return findApprovals(connection, transferId, phase);
+                }
+
+                @Override
                 public AssetTransferRecord markCancelled(Connection c, long id, long v, String reason, Instant ts) {
                     AssetTransferRecord cur = checkVer(id, v);
                     AssetTransferRecord next = new AssetTransferRecord(
@@ -1053,7 +1059,8 @@ class M05DomainLogicTest {
 
                 @Override
                 public List<AssetTransferRecord> listTransfers(
-                        Connection c, InventoryCollectionScope scope, M05WorkflowEnums.TransferStatus statusFilter,
+                        Connection c, InventoryCollectionScope scope, Long assetIdFilter,
+                        M05WorkflowEnums.TransferStatus statusFilter,
                         M05WorkflowEnums.TransferMode modeFilter, Long srcDept, Long dstDept,
                         LocalDate overdueCutoff, long offset, int limit) {
                     return transfers.values().stream()
@@ -1069,10 +1076,16 @@ class M05DomainLogicTest {
                                         || Objects.equals(t.destinationCustodianUserId(), scope.assignedUserId()));
                                 return deptMatch || userMatch;
                             })
+                            .filter(t -> assetIdFilter == null || t.assetId() == assetIdFilter)
                             .filter(t -> statusFilter == null || t.status() == statusFilter)
                             .filter(t -> modeFilter == null || t.transferMode() == modeFilter)
                             .filter(t -> srcDept == null || t.sourceDepartmentId() == srcDept)
                             .filter(t -> dstDept == null || t.destinationDepartmentId() == dstDept)
+                            .filter(t -> overdueCutoff == null || (
+                                    t.status() == M05WorkflowEnums.TransferStatus.ACTIVE
+                                    && t.transferMode() == M05WorkflowEnums.TransferMode.TEMPORARY
+                                    && t.expectedReturnDate() != null
+                                    && t.expectedReturnDate().isBefore(overdueCutoff)))
                             .toList();
                 }
 

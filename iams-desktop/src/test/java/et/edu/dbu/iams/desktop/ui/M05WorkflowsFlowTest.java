@@ -535,6 +535,149 @@ class M05WorkflowsFlowTest {
         assertEquals(MainShellController.NAV_ACCESS_ID, runOnFxAndWait(shell::getSelectedNavigationId));
     }
 
+    @Test
+    void staleDetailAndMutationResponsesDoNotOverwriteNewSelectionAndAssetIdFilterWorks() throws Exception {
+        Instant now = Instant.parse("2026-12-18T08:00:00Z");
+        CountDownLatch slowAEntered = new CountDownLatch(1);
+        CountDownLatch releaseSlowA = new CountDownLatch(1);
+        CountDownLatch slowErrEntered = new CountDownLatch(1);
+        CountDownLatch releaseSlowErr = new CountDownLatch(1);
+        CountDownLatch mutAEntered = new CountDownLatch(1);
+        CountDownLatch releaseMutA = new CountDownLatch(1);
+        AtomicBoolean triggerErrorOnSlowA = new AtomicBoolean(false);
+        AtomicReference<String> capturedQuery = new AtomicReference<>();
+
+        AssetTransferDto dtoA = xfer(1L, TransferMode.PERMANENT, TransferStatus.REQUESTED, ConversionStatus.NONE, null, false, 0L, now);
+        AssetTransferDto dtoAUpdated = advance(dtoA, TransferStatus.APPROVED, ConversionStatus.NONE, false, now);
+        AssetTransferDto dtoB = xfer(2L, TransferMode.TEMPORARY, TransferStatus.ACTIVE, ConversionStatus.NONE, LocalDate.of(2026, 12, 30), true, 3L, now);
+        AssetTransferDetailDto detailA = detail(dtoA, null, null, List.of(), List.of());
+        AssetTransferDetailDto detailAUpdated = detail(dtoAUpdated, null, null, List.of(
+                new AssetTransferApprovalDto(10L, 1L, TransferApprovalPhase.INITIAL_TRANSFER,
+                        TransferApprovalParty.ASSET_MANAGER, ApprovalDecision.APPROVE, 2L, "MGR-2", "late A", "r", now)), List.of());
+        AssetTransferDetailDto detailB = detail(dtoB, null, null, List.of(
+                new AssetTransferApprovalDto(20L, 2L, TransferApprovalPhase.INITIAL_TRANSFER,
+                        TransferApprovalParty.SENDING_DEPARTMENT, ApprovalDecision.APPROVE, 3L, "SUP-A", "B init", "r", now)), List.of());
+
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.concurrent.ExecutorService httpPool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        server.setExecutor(httpPool);
+        int port = server.getAddress().getPort();
+
+        server.createContext("/api/v1/auth/login", ex -> writeJson(ex, 200,
+                new SessionInfoResponse(2L, "MGR-2", "manager", "Asset Manager",
+                        Set.of(OperationalRoleCode.ASSET_MANAGER), Set.of(AffiliationCode.EMPLOYEE),
+                        Set.of(), InventoryScopeDto.institutionWide(),
+                        Set.of(CapabilityCode.ALLOCATION_READ, CapabilityCode.ALLOCATION_MANAGE,
+                                CapabilityCode.TRANSFER_REQUEST, CapabilityCode.TRANSFER_APPROVE, CapabilityCode.TRANSFER_HANDOVER), 30)));
+
+        server.createContext("/api/v1/inventory/transfers", ex -> {
+            String path = ex.getRequestURI().getPath();
+            String query = ex.getRequestURI().getQuery();
+            if ("GET".equals(ex.getRequestMethod()) && path.endsWith("/transfers")) {
+                capturedQuery.set(query != null ? query : "");
+                List<AssetTransferDto> rows = (query != null && query.contains("assetId=101"))
+                        ? List.of(dtoB)
+                        : List.of(dtoA, dtoB);
+                writeJson(ex, 200, new AssetTransferListResponse(rows, 0, 50, rows.size(), 1));
+            } else if ("GET".equals(ex.getRequestMethod()) && path.endsWith("/1")) {
+                if (triggerErrorOnSlowA.get()) {
+                    slowErrEntered.countDown();
+                    try {
+                        assertTrue(releaseSlowErr.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                    writeJson(ex, 500, ApiErrorResponse.of(ApiErrorCodes.INTERNAL_SERVER_ERROR, "Late stale failure", "r-late-err", null));
+                } else {
+                    slowAEntered.countDown();
+                    try {
+                        assertTrue(releaseSlowA.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                    writeJson(ex, 200, detailA);
+                }
+            } else if ("GET".equals(ex.getRequestMethod()) && path.endsWith("/2")) {
+                writeJson(ex, 200, detailB);
+            } else if ("POST".equals(ex.getRequestMethod()) && path.endsWith("/1/approve")) {
+                mutAEntered.countDown();
+                try {
+                    assertTrue(releaseMutA.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+                writeJson(ex, 200, detailAUpdated);
+            }
+        });
+        server.start();
+
+        try {
+            DesktopConfig config = new DesktopConfig(
+                    URI.create("http://127.0.0.1:" + port), Duration.ofSeconds(2), Duration.ofSeconds(5));
+            IamsHttpClient httpClient = new IamsHttpClient(config);
+            IamsDesktopApp.LoadedShell loaded = runOnFxAndWait(() -> IamsDesktopApp.loadShell(config, httpClient));
+            MainShellController shell = loaded.controller();
+
+            runOnFxAndWait(() -> shell.loginAsync("manager", "pass")).get(5, TimeUnit.SECONDS);
+            waitForFx();
+            runFxVoid(() -> shell.selectNavigationItem(MainShellController.NAV_TRANSFERS_ID));
+            TransfersViewPane pane = shell.getTransfersViewPane();
+            runOnFxAndWait(pane::refreshTransfersAsync).get(5, TimeUnit.SECONDS);
+            waitForFx();
+
+            // Case 1: Select A (slow), immediately select B (fast); B completes first, A resolves late -> B must remain displayed
+            CompletableFuture<Void> loadAFuture = runOnFxAndWait(() -> pane.loadTransferDetailAsync(1L));
+            assertTrue(slowAEntered.await(5, TimeUnit.SECONDS));
+            runOnFxAndWait(() -> pane.loadTransferDetailAsync(2L)).get(5, TimeUnit.SECONDS);
+            waitForFx();
+            assertEquals(2L, pane.getSelectedTransferDetail().transfer().transferId());
+            releaseSlowA.countDown();
+            loadAFuture.get(5, TimeUnit.SECONDS);
+            waitForFx();
+            assertEquals(2L, pane.getSelectedTransferDetail().transfer().transferId());
+            assertTrue(runOnFxAndWait(pane::getDetailSummaryText).contains("Transfer #2"));
+
+            // Case 1b: Stale error response for A must NOT clear B or overwrite feedback with error
+            triggerErrorOnSlowA.set(true);
+            CompletableFuture<Void> errAFuture = runOnFxAndWait(() -> pane.loadTransferDetailAsync(1L));
+            assertTrue(slowErrEntered.await(5, TimeUnit.SECONDS));
+            runOnFxAndWait(() -> pane.loadTransferDetailAsync(2L)).get(5, TimeUnit.SECONDS);
+            waitForFx();
+            releaseSlowErr.countDown();
+            errAFuture.get(5, TimeUnit.SECONDS);
+            waitForFx();
+            assertEquals(2L, pane.getSelectedTransferDetail().transfer().transferId());
+            assertFalse(runOnFxAndWait(pane::getFeedbackText).contains("Late stale failure"));
+
+            // Case 2: Select A normally, start slow approve on A, switch selection to B while A mutation is in flight, release A -> B stays displayed
+            triggerErrorOnSlowA.set(false);
+            releaseSlowA.countDown();
+            // Load A quickly with released latch
+            runOnFxAndWait(() -> pane.loadTransferDetailAsync(1L)).get(5, TimeUnit.SECONDS);
+            waitForFx();
+            assertEquals(1L, pane.getSelectedTransferDetail().transfer().transferId());
+            CompletableFuture<AssetTransferDetailDto> approveAFut = runOnFxAndWait(pane::submitApproveSelected);
+            assertTrue(mutAEntered.await(5, TimeUnit.SECONDS));
+            runOnFxAndWait(() -> pane.loadTransferDetailAsync(2L)).get(5, TimeUnit.SECONDS);
+            waitForFx();
+            releaseMutA.countDown();
+            approveAFut.get(5, TimeUnit.SECONDS);
+            waitForFx();
+            assertEquals(2L, pane.getSelectedTransferDetail().transfer().transferId());
+            assertEquals(1, runOnFxAndWait(() -> pane.getInitialApprovalRows().size()));
+            assertEquals("SUP-A", runOnFxAndWait(() -> pane.getInitialApprovalRows().get(0).decidedByPersonId()));
+
+            // Case 3: assetId filter field sends ?assetId=101 cleanly and refreshes matching list
+            runFxVoid(() -> pane.getFilterAssetIdField().setText("101"));
+            runOnFxAndWait(pane::refreshTransfersAsync).get(5, TimeUnit.SECONDS);
+            waitForFx();
+            assertTrue(capturedQuery.get().contains("assetId=101"));
+            assertEquals(1, runOnFxAndWait(() -> pane.getTransferRows().size()));
+        } finally {
+            httpPool.shutdownNow();
+        }
+    }
+
     private static IndividualAssetDto assetDto(long id, String tag, String locName, String custName, Instant now) {
         return new IndividualAssetDto(
                 id, tag, tag, "SN-" + id, 1L, "Laptop", 1L, "IT", true, true, 1L, 1L, "ACQ-1",

@@ -825,8 +825,25 @@ public final class IamsHttpClient {
             Integer page,
             Integer size
     ) {
+        return listTransfers(null, status, transferMode, overdueOnly, sourceDepartmentId, destinationDepartmentId, page, size);
+    }
+
+    public CompletableFuture<AssetTransferListResponse> listTransfers(
+            Long assetId,
+            TransferStatus status,
+            TransferMode transferMode,
+            boolean overdueOnly,
+            Long sourceDepartmentId,
+            Long destinationDepartmentId,
+            Integer page,
+            Integer size
+    ) {
         StringBuilder path = new StringBuilder("/api/v1/inventory/transfers");
         String sep = "?";
+        if (assetId != null) {
+            path.append(sep).append("assetId=").append(assetId);
+            sep = "&";
+        }
         if (status != null) {
             path.append(sep).append("status=").append(status.name());
             sep = "&";

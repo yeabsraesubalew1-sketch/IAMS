@@ -534,6 +534,21 @@ final class M05ReadProjectionLoader {
             Long destinationDepartmentId,
             LocalDate overdueAsOfInstitutionalDate
     ) {
+        return countTransfers(
+                connection, scope, null, statusFilter, modeFilter,
+                sourceDepartmentId, destinationDepartmentId, overdueAsOfInstitutionalDate);
+    }
+
+    long countTransfers(
+            Connection connection,
+            InventoryCollectionScope scope,
+            Long assetIdFilter,
+            M05WorkflowEnums.TransferStatus statusFilter,
+            M05WorkflowEnums.TransferMode modeFilter,
+            Long sourceDepartmentId,
+            Long destinationDepartmentId,
+            LocalDate overdueAsOfInstitutionalDate
+    ) {
         StringBuilder sql = new StringBuilder("""
                 SELECT COUNT(*)
                 FROM asset_transfer t
@@ -565,6 +580,10 @@ final class M05ReadProjectionLoader {
                 return 0L;
             }
             sql.append(" AND (").append(String.join(" OR ", branches)).append(")");
+        }
+        if (assetIdFilter != null) {
+            sql.append(" AND t.asset_id = ?");
+            params.add(assetIdFilter);
         }
         if (statusFilter != null) {
             sql.append(" AND t.status = ?");

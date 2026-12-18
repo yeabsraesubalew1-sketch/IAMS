@@ -15,12 +15,14 @@ import et.edu.dbu.iams.contracts.AssetCategoryDto;
 import et.edu.dbu.iams.contracts.AssetCondition;
 import et.edu.dbu.iams.contracts.AssetTransferDetailDto;
 import et.edu.dbu.iams.contracts.AssetTransferDto;
+import et.edu.dbu.iams.contracts.AssetTransferListResponse;
 import et.edu.dbu.iams.contracts.AssetTypeDto;
 import et.edu.dbu.iams.contracts.AssignAssetCustodianRequest;
 import et.edu.dbu.iams.contracts.BootstrapAdminRequest;
 import et.edu.dbu.iams.contracts.CancelTransferRequest;
 import et.edu.dbu.iams.contracts.CloseTransferReturnRequest;
 import et.edu.dbu.iams.contracts.ConvertTransferRequest;
+import et.edu.dbu.iams.contracts.ConversionStatus;
 import et.edu.dbu.iams.contracts.CreateAcquisitionLineRequest;
 import et.edu.dbu.iams.contracts.CreateAcquisitionRequest;
 import et.edu.dbu.iams.contracts.CreateAssetCategoryRequest;
@@ -29,6 +31,7 @@ import et.edu.dbu.iams.contracts.CreateAssetTypeRequest;
 import et.edu.dbu.iams.contracts.CreateDepartmentRequest;
 import et.edu.dbu.iams.contracts.CreateLocationRequest;
 import et.edu.dbu.iams.contracts.CreateUserRequest;
+import et.edu.dbu.iams.contracts.DeactivateUserResponse;
 import et.edu.dbu.iams.contracts.DepartmentDto;
 import et.edu.dbu.iams.contracts.DispatchTransferRequest;
 import et.edu.dbu.iams.contracts.InventoryMode;
@@ -57,23 +60,42 @@ import et.edu.dbu.iams.contracts.UserSummaryDto;
 import et.edu.dbu.iams.server.audit.AuditWriteException;
 import et.edu.dbu.iams.server.audit.AuditWriter;
 import et.edu.dbu.iams.server.auth.AuthenticatedPrincipal;
+import et.edu.dbu.iams.server.auth.PasswordHasher;
+import et.edu.dbu.iams.server.auth.PasswordPolicyValidator;
+import et.edu.dbu.iams.server.auth.SessionRepository;
+import et.edu.dbu.iams.server.auth.SessionService;
+import et.edu.dbu.iams.server.auth.SessionTokenGenerator;
 import et.edu.dbu.iams.server.authorization.RolePermissionCatalog;
 import et.edu.dbu.iams.server.bootstrap.ServerServices;
 import et.edu.dbu.iams.server.config.ServerConfig;
 import et.edu.dbu.iams.server.db.DatabaseManager;
 import et.edu.dbu.iams.server.db.MigrationRunner;
 import et.edu.dbu.iams.server.error.ApiException;
+import et.edu.dbu.iams.server.integration.ActiveCustodyQuery;
+import et.edu.dbu.iams.server.integration.DeactivationTransferGuard;
+import et.edu.dbu.iams.server.integration.FailClosedEscalationQueueGateway;
+import et.edu.dbu.iams.server.integration.FailClosedOpenWorkflowAssignmentGateway;
 import et.edu.dbu.iams.server.integration.InventoryAssetLifecycleGateway;
+import et.edu.dbu.iams.server.integration.JdbcDepartmentDirectory;
 import et.edu.dbu.iams.server.inventory.IndividualAssetRecord;
 import et.edu.dbu.iams.server.inventory.IndividualAssetRepository;
+import et.edu.dbu.iams.server.inventory.JdbcActiveCustodyQuery;
 import et.edu.dbu.iams.server.inventory.QuantityStockRepository;
 import et.edu.dbu.iams.server.movement.AllocationService;
 import et.edu.dbu.iams.server.movement.AssetTransferRepository;
 import et.edu.dbu.iams.server.movement.BulkAllocationRepository;
 import et.edu.dbu.iams.server.movement.InventoryMovementService;
+import et.edu.dbu.iams.server.movement.JdbcM05DeactivationTransferGuard;
 import et.edu.dbu.iams.server.movement.M05CodeSequenceRepository;
 import et.edu.dbu.iams.server.movement.MovementHistoryRepository;
 import et.edu.dbu.iams.server.movement.TransferWorkflowService;
+import et.edu.dbu.iams.server.user.AccountLifecycleService;
+import et.edu.dbu.iams.server.user.SystemPolicyRepository;
+import et.edu.dbu.iams.server.user.UserAccountRepository;
+import et.edu.dbu.iams.server.user.UserAccountService;
+import et.edu.dbu.iams.server.user.UserAffiliationRepository;
+import et.edu.dbu.iams.server.user.UserCredentialRepository;
+import et.edu.dbu.iams.server.user.UserInventoryScopeRepository;
 import et.edu.dbu.iams.server.user.UserMembershipRepository;
 import et.edu.dbu.iams.server.user.UserRoleRepository;
 import org.flywaydb.core.api.output.MigrateResult;
@@ -110,6 +132,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -1141,6 +1164,586 @@ class M05AllocationsAndTransfersIT {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    // --- Consolidated Review Regression Tests (P1 Snapshot Approvals, P1 RETURNED Guard, P2 Overdue & assetId Filters) ---
+
+    @Test
+    void concurrentInitialAndConversionApprovalsObserveCommittedApprovalsUnderRepeatableRead() throws Exception {
+        // 1. Concurrent initial approvals under pinned REPEATABLE READ snapshot
+        long assetInit = registerAndAllocateLaptopToDeptA("CONCINIT");
+        AssetTransferDto tInit = services.transferWorkflowService().createTransfer(
+                custAPrincipal,
+                new CreateAssetTransferRequest(assetInit, TransferMode.PERMANENT, deptBId, locBId, custBPrincipal.userId(), null, "Conc init"),
+                "req-cinit-c");
+        services.transferWorkflowService().approveTransfer(
+                managerPrincipal, tInit.transferId(),
+                new TransferDecisionRequest(TransferApprovalParty.ASSET_MANAGER, ApprovalDecision.APPROVE, "Mgr ok", tInit.version()),
+                "req-cinit-mgr");
+
+        CountDownLatch bPinnedSnapshot = new CountDownLatch(1);
+        CountDownLatch releaseB = new CountDownLatch(1);
+        TransferWorkflowService pausingB = newTransferServiceWithLockHook(
+                () -> {
+                    bPinnedSnapshot.countDown();
+                    try {
+                        assertTrue(releaseB.await(15, TimeUnit.SECONDS));
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                },
+                null);
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<AssetTransferDetailDto> futB = pool.submit(() -> pausingB.approveTransfer(
+                    supBPrincipal, tInit.transferId(),
+                    new TransferDecisionRequest(TransferApprovalParty.RECEIVING_DEPARTMENT, ApprovalDecision.APPROVE, "Recv late", tInit.version()),
+                    "req-cinit-recv"));
+            assertTrue(bPinnedSnapshot.await(10, TimeUnit.SECONDS));
+            // Thread A commits SENDING_DEPARTMENT while Thread B already pinned an earlier REPEATABLE READ snapshot
+            services.transferWorkflowService().approveTransfer(
+                    supAPrincipal, tInit.transferId(),
+                    new TransferDecisionRequest(TransferApprovalParty.SENDING_DEPARTMENT, ApprovalDecision.APPROVE, "Send first", tInit.version()),
+                    "req-cinit-send");
+            releaseB.countDown();
+
+            AssetTransferDetailDto finalInit = futB.get(15, TimeUnit.SECONDS);
+            assertEquals(TransferStatus.APPROVED, finalInit.transfer().status());
+            assertEquals(1L, finalInit.transfer().version());
+            assertEquals(3, finalInit.initialApprovals().size());
+
+            try (Connection conn = runtimeConnection()) {
+                assertEquals(3, countRows(conn, "SELECT COUNT(*) FROM asset_transfer_approval WHERE transfer_id = ? AND approval_phase = 'INITIAL_TRANSFER'", tInit.transferId()));
+                assertEquals(1, countRows(conn, "SELECT COUNT(*) FROM audit_log WHERE target_entity_type = 'ASSET_TRANSFER' AND target_entity_id = ? AND action_type = 'ASSET_TRANSFER_APPROVED'", String.valueOf(tInit.transferId())));
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        // 2. Concurrent conversion approvals under pinned REPEATABLE READ snapshot
+        long assetConv = registerAndAllocateLaptopToDeptA("CONCCONV");
+        AssetTransferDto tConv = services.transferWorkflowService().createTransfer(
+                custAPrincipal,
+                new CreateAssetTransferRequest(assetConv, TransferMode.TEMPORARY, deptBId, locBId, custBPrincipal.userId(), LocalDate.now().plusDays(15), "Conc conv"),
+                "req-cconv-c");
+        approveAllThreeParties(tConv.transferId(), managerPrincipal, supAPrincipal, supBPrincipal, tConv.version());
+        AssetTransferDetailDto convApp = services.transferWorkflowService().getTransferDetail(managerPrincipal, tConv.transferId(), "req-cconv-g");
+        AssetTransferDetailDto convDisp = services.transferWorkflowService().dispatchTransfer(
+                custAPrincipal, tConv.transferId(), new DispatchTransferRequest("Go", convApp.transfer().version()), "req-cconv-d");
+        AssetTransferDetailDto convActive = services.transferWorkflowService().acceptTransfer(
+                custBPrincipal, tConv.transferId(), new AcceptTransferRequest("Here", convDisp.transfer().version()), "req-cconv-a");
+        AuthenticatedPrincipal supAConvReq = createSupervisor("CVREQ", Set.of(deptAId));
+        AssetTransferDetailDto convPending = services.transferWorkflowService().requestConversion(
+                supAConvReq, tConv.transferId(), new ConvertTransferRequest("Make permanent", convActive.transfer().version()), "req-cconv-req");
+        AssetTransferDetailDto convMgr = services.transferWorkflowService().decideConversion(
+                managerPrincipal, tConv.transferId(),
+                new TransferDecisionRequest(TransferApprovalParty.ASSET_MANAGER, ApprovalDecision.APPROVE, "Conv mgr", convPending.transfer().version()),
+                "req-cconv-mgr");
+
+        CountDownLatch convBPinned = new CountDownLatch(1);
+        CountDownLatch releaseConvB = new CountDownLatch(1);
+        TransferWorkflowService pausingConvB = newTransferServiceWithLockHook(
+                () -> {
+                    convBPinned.countDown();
+                    try {
+                        assertTrue(releaseConvB.await(15, TimeUnit.SECONDS));
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                },
+                null);
+
+        ExecutorService pool2 = Executors.newFixedThreadPool(2);
+        try {
+            Future<AssetTransferDetailDto> futConvB = pool2.submit(() -> pausingConvB.decideConversion(
+                    supBPrincipal, tConv.transferId(),
+                    new TransferDecisionRequest(TransferApprovalParty.RECEIVING_DEPARTMENT, ApprovalDecision.APPROVE, "Conv recv", convMgr.transfer().version()),
+                    "req-cconv-recv"));
+            assertTrue(convBPinned.await(10, TimeUnit.SECONDS));
+            services.transferWorkflowService().decideConversion(
+                    supAPrincipal, tConv.transferId(),
+                    new TransferDecisionRequest(TransferApprovalParty.SENDING_DEPARTMENT, ApprovalDecision.APPROVE, "Conv send", convMgr.transfer().version()),
+                    "req-cconv-send");
+            releaseConvB.countDown();
+
+            AssetTransferDetailDto finalConv = futConvB.get(15, TimeUnit.SECONDS);
+            assertEquals(ConversionStatus.APPROVED, finalConv.transfer().conversionStatus());
+            assertEquals(TransferMode.PERMANENT, finalConv.transfer().transferMode());
+            assertEquals(TransferStatus.COMPLETED, finalConv.transfer().status());
+            assertEquals(3, finalConv.conversionApprovals().size());
+
+            try (Connection conn = runtimeConnection()) {
+                assertEquals(3, countRows(conn, "SELECT COUNT(*) FROM asset_transfer_approval WHERE transfer_id = ? AND approval_phase = 'PERMANENT_CONVERSION'", tConv.transferId()));
+                assertEquals(1, countRows(conn, "SELECT COUNT(*) FROM movement_and_custody_history WHERE transfer_id = ? AND event_type = 'TRANSFER_CONVERTED_PERMANENT'", tConv.transferId()));
+                assertEquals(1, countRows(conn, "SELECT COUNT(*) FROM audit_log WHERE target_entity_type = 'ASSET_TRANSFER' AND target_entity_id = ? AND action_type = 'ASSET_TRANSFER_CONVERTED_PERMANENT'", String.valueOf(tConv.transferId())));
+            }
+        } finally {
+            pool2.shutdownNow();
+        }
+    }
+
+    @Test
+    void deactivationGuardObservesCommittedApprovalsUnderConcurrencyAndProtectsReturnedTransfers() throws Exception {
+        // Isolated departments for supervisor deactivation coverage
+        long deptOwn = services.departmentService().createDepartment(
+                adminPrincipal, new CreateDepartmentRequest("DEACT-OWN", "Deact Owning Dept"), "req-do-c").departmentId();
+        long deptRec = services.departmentService().createDepartment(
+                adminPrincipal, new CreateDepartmentRequest("DEACT-REC", "Deact Receiving Dept"), "req-dr-c").departmentId();
+        long locOwn = services.locationService().createLocation(
+                adminPrincipal, new CreateLocationRequest(null, LocationType.BUILDING, "Deact Own Bldg", "LOC-DO", null), "req-lo-c").locationId();
+        long locRec = services.locationService().createLocation(
+                adminPrincipal, new CreateLocationRequest(null, LocationType.BUILDING, "Deact Rec Bldg", "LOC-DR", null), "req-lr-c").locationId();
+
+        AuthenticatedPrincipal supOwn1 = createSupervisor("DO1", Set.of(deptOwn));
+        AuthenticatedPrincipal supOwn2 = createSupervisor("DO2", Set.of(deptOwn));
+        AuthenticatedPrincipal supRecOnly = createSupervisor("DR1", Set.of(deptRec));
+        AuthenticatedPrincipal custOwn = createCustodian("CDO1", Set.of(deptOwn));
+        AuthenticatedPrincipal custRec = createCustodian("CDR1", Set.of(deptRec));
+
+        // 1. Guard observes committed approval under pinned REPEATABLE READ snapshot
+        long assetSnap = registerAndAllocateLaptopTo(deptOwn, locOwn, custOwn.userId(), "SNAPGD");
+        AssetTransferDto tSnap = services.transferWorkflowService().createTransfer(
+                custOwn,
+                new CreateAssetTransferRequest(assetSnap, TransferMode.PERMANENT, deptRec, locRec, custRec.userId(), null, "Snap guard"),
+                "req-sg-c");
+        services.transferWorkflowService().approveTransfer(
+                managerPrincipal, tSnap.transferId(),
+                new TransferDecisionRequest(TransferApprovalParty.ASSET_MANAGER, ApprovalDecision.APPROVE, "Mgr", tSnap.version()), "req-sg-m");
+        services.transferWorkflowService().approveTransfer(
+                supRecOnly, tSnap.transferId(),
+                new TransferDecisionRequest(TransferApprovalParty.RECEIVING_DEPARTMENT, ApprovalDecision.APPROVE, "Rec", tSnap.version()), "req-sg-r");
+
+        // supOwn1 and supOwn2 both eligible; disable supOwn2 temporarily? Wait: with only supOwn1 remaining? Even better:
+        // supOwn2 is ONLY alternative for SENDING_DEPARTMENT! While deactivateUser(supOwn1) pauses AFTER pinning its snapshot BEFORE guard runs,
+        // supOwn2 approves SENDING_DEPARTMENT and commits; when deactivateUser(supOwn1) resumes without supOwn2 present? No:
+        // Test with dual role/disqualification OR deactivate supOwn2 FIRST so supOwn1 is SOLE supervisor:
+        // Thread 1 (deactivateUser supOwn1) pins snapshot while tSnap SENDING_DEPARTMENT is UNDECIDED and supOwn2 was just deactivated (wait -> supOwn2 approves FIRST? No, supOwn2 can't if deactivated; keep supOwn2 NOT a member yet? No: supOwn1 + supOwn2 exist, deactivate supOwn1 pauses AFTER pinning snapshot, meanwhile supOwn2 approves SENDING_DEPARTMENT AND transfers away? Even simpler: deactivateUser(supOwn1) runs while supOwn2 is NOT member of deptOwn yet -> wait: supOwn1 would block 409 UNLESS SENDING_DEPARTMENT got approved concurrently by supOwn1's coworker!).
+        AuthenticatedPrincipal supOwn3Inelig = createSupervisor("DO3", Set.of(deptOwn));
+        // Disqualify supOwn2 for tSnap by having supOwn2 already deactivated? Instead have supOwn2 approve RECEIVING? No, deptOwn has 1 transfer tSnap waiting on SENDING_DEPARTMENT:
+        // Suppose supOwn1 is SOLE eligible supervisor because supOwn2 is a member of deptRec too and already decided RECEIVING? No, supRecOnly decided RECEIVING.
+        // Have supOwn2 approve SENDING_DEPARTMENT concurrently AFTER Thread 1 pins its snapshot with supOwn3Inelig omitted!
+        // Make supOwn2 NOT a supervisor of deptOwn? Then who approves SENDING_DEPARTMENT concurrently? supOwn2 HAS supervisor in deptOwn and approves SENDING_DEPARTMENT concurrently; we deactivate supOwn3Inelig AFTER supOwn2?
+        // Better: wrap JdbcM05DeactivationTransferGuard in Test so BEFORE supOwn2 is added to deptOwn, supOwn1 is SOLE -> wait: governance_lock blocks replaceDepartments, NOT approveTransfer!
+        // Even better: supOwn1 IS requester? No, custOwn is requester. Suppose supOwn2 is ALSO in deptOwn and approves SENDING_DEPARTMENT concurrently; BEFORE supOwn2 approves, deactivate supOwn1 if supOwn2 didn't exist -> wait: without supOwn2 who approves? M05 approveTransfer needs another active eligible supOwn2! If supOwn2 has NOT yet approved, then supOwn2 IS an alternative! Wait: how to make supOwn1 SOLE before concurrent approval? Use a second transfer tSnap2? Wait: if tSnap2 was REQUESTED by supOwn2, supOwn2 is disqualified for tSnap2 (SoD!), making supOwn1 SOLE for tSnap2. No one else can approve tSnap2 while supOwn2 is disqualified... EXCEPT if a temporary/existing approver?
+        // Ah!! What if supOwn2 ALREADY decided RECEIVING_DEPARTMENT on tSnap (because supOwn2 has deptOwn AND deptRec) AND before Thread 1 pins its snapshot ONLY supOwn1 and supOwn2 exist, and wait: if supOwn2 is the ONLY coworker and ALREADY decided RECEIVING_DEPARTMENT, then supOwn1 is SOLE for SENDING_DEPARTMENT... until supOwn3 is NOT needed? Wait: can tSnap SENDING_DEPARTMENT be approved by supOwn2 if supOwn2 decided RECEIVING? No, uk_ata_transfer_phase_person forbids same person!
+        // Look at when a supervisor deactivation guard IS saved by reading committed asset_transfer_approval FOR SHARE:
+        // Scenario: supOwn1 is SOLE eligible supervisor for SENDING_DEPARTMENT of tSnap because supOwn2 was deactivated OR not yet there -> Wait: if `supOwn1` is deactivated concurrently with `supOwn2` (no, sequential) vs `supOwn2` approving `tSnap`:
+        // What if `supOwn1` IS `supOwn1` AND `supOwn2` (who shares deptOwn) IS `SENDING_DEPARTMENT` approver: suppose `supRecOnly` did NOT decide yet, `supOwn2` had NOT decided yet -> supOwn1 + supOwn2 exist.
+        // Wait: if `supOwn1` decided `RECEIVING_DEPARTMENT` concurrently? No! If `supOwn1` ALREADY had `deptRec` + `deptOwn`:
+        // BEFORE concurrent commit: SENDING_DEPARTMENT is undecided, supOwn2 has NOT decided yet? Wait: `tSnap` needs SENDING_DEPARTMENT. If `supOwn1` holds `deptOwn`, AND concurrently **`approveTransfer(supOwn1`? No)** — concurrently `supOwn2` (in `deptOwn`) approves `SENDING_DEPARTMENT` while `supOwn1` was ONLY blocked if `supOwn2` wasn't in `deptOwn`! Wait: why would `supOwn1` EVER change from "blocked 409" to "permitted 200" via an `approveTransfer` commit?
+        // Answer:
+        // Step A: `tSnap` is `REQUESTED` (no SENDING_DEPARTMENT approval yet). `supOwn2` has `(deptOwn)` and `supOwn1` has `(deptOwn + deptRec)`.
+        // Make `supOwn2` ineligible for `tSnap`? No, make `tSnap` ALSO involve `supOwn1` ONLY: e.g. `supOwn1` approved `RECEIVING_DEPARTMENT` concurrently!
+        // If `supOwn1` approves `RECEIVING_DEPARTMENT` (concurrently or just before!), then in `asset_transfer_approval`, `supOwn1` is now a `decided_by_person_id` for phase `INITIAL_TRANSFER`!
+        // Now suppose `supOwn1` is ALSO the ONLY supervisor in `deptOwn` (wait: if `supOwn1` already approved RECEIVING, `supOwn1` becomes INELIGIBLE for SENDING_DEPARTMENT -> guard would say `supOwn1` is NOT eligible -> does NOT block `supOwn1`!).
+        // Wait: check what `JdbcM05DeactivationTransferGuard` did BEFORE our fix when `supOwn2` was removed/didn't exist and `supOwn1` concurrently decided `RECEIVING_DEPARTMENT` right before `deactivateUser(supOwn1)`:
+        // BEFORE our fix: `deactivateUser(supOwn1)` ran `ActiveCustodyQuery` -> pinned `REPEATABLE READ` snapshot BEFORE `supOwn1` decided `RECEIVING_DEPARTMENT` -> then entered guard -> stale snapshot said `supOwn1` had NOT decided `RECEIVING_DEPARTMENT`, so guard falsely thought `supOwn1` was still eligible for `SENDING_DEPARTMENT` and FALSELY returned `409`!
+        // WITH our fix (`asset_transfer_approval FOR SHARE`): `deactivateUser(supOwn1)` reads `asset_transfer_approval FOR SHARE`, sees `supOwn1`'s newly committed `RECEIVING_DEPARTMENT` approval, sees `supOwn1` is now disqualified for `SENDING_DEPARTMENT`, and PERMITS deactivation cleanly!
+        services.transferWorkflowService().cancelTransfer(
+                custOwn, tSnap.transferId(), new CancelTransferRequest("Reset for exact snapshot test", tSnap.version()), "req-sg-cancel");
+
+        AuthenticatedPrincipal supDual = createSupervisor("DUAL", Set.of(deptOwn, deptRec));
+        // Clean up tSnap setup using a fresh sole-supervisor dept `deptSolo`:
+        long deptSolo = services.departmentService().createDepartment(
+                adminPrincipal, new CreateDepartmentRequest("DEACT-SOLO", "Solo Dept"), "req-dsolo-c").departmentId();
+        AuthenticatedPrincipal supSolo = createSupervisor("SOLO1", Set.of(deptSolo));
+        AuthenticatedPrincipal supBridge = createSupervisor("BRDG1", Set.of(deptSolo, deptRec));
+        AuthenticatedPrincipal custSolo = createCustodian("CSOLO1", Set.of(deptSolo));
+        long assetSoloSnap = registerAndAllocateLaptopTo(deptSolo, locOwn, custSolo.userId(), "SOLOSNP");
+        AssetTransferDto tSolo = services.transferWorkflowService().createTransfer(
+                custSolo,
+                new CreateAssetTransferRequest(assetSoloSnap, TransferMode.PERMANENT, deptRec, locRec, custRec.userId(), null, "Solo snap"),
+                "req-solo-c");
+        // Note: deptSolo has supSolo + supBridge. Initially supBridge can still approve SENDING_DEPARTMENT, so supSolo looks unblocked.
+        // Start deactivateUser(supSolo): pause AFTER pinning REPEATABLE READ snapshot BEFORE Level 14 guard runs.
+        // Concurrently supBridge (different user_id, no Level 2 contention!) approves RECEIVING_DEPARTMENT on tSolo and commits
+        // (tSolo stays REQUESTED; now uk_ata_phase_person disqualifies supBridge from SENDING_DEPARTMENT, making supSolo SOLE eligible!).
+        // When deactivateUser resumes into JdbcM05DeactivationTransferGuard, FOR SHARE observes supBridge's committed
+        // RECEIVING_DEPARTMENT approval and blocks deactivateUser(supSolo) with 409 CONFLICT instead of stranding tSolo!
+        CountDownLatch custodyPinnedSnapshot = new CountDownLatch(1);
+        CountDownLatch releaseDeactGuard = new CountDownLatch(1);
+        AccountLifecycleService snapshotPinnedLifecycle = newLifecycleServiceWithBeforeGuardHook(() -> {
+            custodyPinnedSnapshot.countDown();
+            try {
+                assertTrue(releaseDeactGuard.await(15, TimeUnit.SECONDS));
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<Throwable> deactFut = pool.submit(runCapturing(() -> {
+                snapshotPinnedLifecycle.deactivateUser(
+                        adminPrincipal, supSolo.userId(), "Concurrent approval clearance", "req-solo-deact");
+                return null;
+            }));
+            assertTrue(custodyPinnedSnapshot.await(10, TimeUnit.SECONDS));
+            // Commit supBridge's RECEIVING_DEPARTMENT approval AFTER deactivateUser pinned its snapshot
+            services.transferWorkflowService().approveTransfer(
+                    supBridge, tSolo.transferId(),
+                    new TransferDecisionRequest(TransferApprovalParty.RECEIVING_DEPARTMENT, ApprovalDecision.APPROVE, "Recv by bridge", tSolo.version()),
+                    "req-solo-recv");
+            releaseDeactGuard.countDown();
+
+            Throwable deactErr = deactFut.get(15, TimeUnit.SECONDS);
+            ApiException apiErr = assertInstanceOf(ApiException.class, deactErr);
+            assertEquals(409, apiErr.getHttpStatus());
+            assertEquals(AccountStatus.ACTIVE, loadUserStatus(supSolo.userId()));
+        } finally {
+            pool.shutdownNow();
+        }
+        services.transferWorkflowService().cancelTransfer(
+                managerPrincipal, tSolo.transferId(), new CancelTransferRequest("Cleanup solo", tSolo.version()), "req-solo-canc");
+
+        // 2. RETURNED temporary transfer supervisor deactivation matrix:
+        //    - Sole active supervisor in owning deptOwn blocked 409
+        //    - Receiving dept supervisor (supRecOnly) NOT blocked by RETURNED
+        //    - Second eligible supervisor supOwn2 in deptOwn allows deactivating supOwn1
+        //    - Closing RETURNED -> COMPLETED unblocks remaining sole supervisor supOwn2
+        //    - Concurrent closeTransferReturn vs deactivateUser (both orders)
+        long assetRet = registerAndAllocateLaptopTo(deptOwn, locOwn, custOwn.userId(), "RETSUP");
+        AssetTransferDto tRet = services.transferWorkflowService().createTransfer(
+                custOwn,
+                new CreateAssetTransferRequest(assetRet, TransferMode.TEMPORARY, deptRec, locRec, custRec.userId(), LocalDate.now().plusDays(10), "Ret guard"),
+                "req-retg-c");
+        approveAllThreeParties(tRet.transferId(), managerPrincipal, supOwn1, supRecOnly, tRet.version());
+        AssetTransferDetailDto retApp = services.transferWorkflowService().getTransferDetail(managerPrincipal, tRet.transferId(), "req-retg-g");
+        AssetTransferDetailDto retDisp = services.transferWorkflowService().dispatchTransfer(
+                custOwn, tRet.transferId(), new DispatchTransferRequest("Go", retApp.transfer().version()), "req-retg-d");
+        AssetTransferDetailDto retActive = services.transferWorkflowService().acceptTransfer(
+                custRec, tRet.transferId(), new AcceptTransferRequest("Here", retDisp.transfer().version()), "req-retg-a");
+        AssetTransferDetailDto retReturned = services.transferWorkflowService().returnTransfer(
+                custRec, tRet.transferId(), new ReturnTransferRequest(locOwn, AssetCondition.GOOD, "Returned", retActive.transfer().version()), "req-retg-r");
+        assertEquals(TransferStatus.RETURNED, retReturned.transfer().status());
+
+        // Deactivate supOwn2 and supDual temporarily so supOwn1 is sole active supervisor in deptOwn
+        services.accountLifecycleService().deactivateUser(adminPrincipal, supOwn2.userId(), "Step down 2", "req-sd-2");
+        services.accountLifecycleService().deactivateUser(adminPrincipal, supDual.userId(), "Step down dual", "req-sd-d");
+        services.accountLifecycleService().deactivateUser(adminPrincipal, supOwn3Inelig.userId(), "Step down 3", "req-sd-3");
+
+        // Case 2a: Receiving-department supervisor supRecOnly is NOT blocked by RETURNED transfer
+        DeactivateUserResponse recDeact = services.accountLifecycleService().deactivateUser(
+                adminPrincipal, supRecOnly.userId(), "Receiving sup not owning RETURNED", "req-retg-recok");
+        assertEquals(AccountStatus.DEACTIVATED, recDeact.user().accountStatus());
+
+        // Case 2b: Sole active owning-department supervisor supOwn1 IS blocked 409 while transfer is RETURNED
+        ApiException blockedSole = assertThrows(ApiException.class, () ->
+                services.accountLifecycleService().deactivateUser(
+                        adminPrincipal, supOwn1.userId(), "Sole owning sup blocked", "req-retg-block"));
+        assertEquals(409, blockedSole.getHttpStatus());
+        assertEquals(AccountStatus.ACTIVE, loadUserStatus(supOwn1.userId()));
+
+        // Case 2c: Re-activating supOwn2 provides alternative -> supOwn1 deactivation now succeeds
+        services.accountLifecycleService().activateUser(adminPrincipal, supOwn2.userId(), "Restore sup 2", "req-retg-act2");
+        DeactivateUserResponse own1Deact = services.accountLifecycleService().deactivateUser(
+                adminPrincipal, supOwn1.userId(), "Alternative exists", "req-retg-ok1");
+        assertEquals(AccountStatus.DEACTIVATED, own1Deact.user().accountStatus());
+
+        // Now supOwn2 is the remaining sole supervisor in deptOwn! Verify Order A (close holds Level 14 lock first ->
+        // deact pins snapshot at Level 13, blocks on Level 14, wakes AFTER close commits COMPLETED -> deact succeeds!)
+        CountDownLatch closeHoldsLevel14Lock = new CountDownLatch(1);
+        CountDownLatch releaseCloseCommit = new CountDownLatch(1);
+        CountDownLatch deactPinnedSnapshotAtLevel13 = new CountDownLatch(1);
+        TransferWorkflowService pausingClose = newTransferServiceWithLockHook(
+                null,
+                () -> {
+                    closeHoldsLevel14Lock.countDown();
+                    try {
+                        assertTrue(releaseCloseCommit.await(15, TimeUnit.SECONDS));
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+        AccountLifecycleService snapshotWaitDeact = newLifecycleServiceWithBeforeGuardHook(deactPinnedSnapshotAtLevel13::countDown);
+
+        ExecutorService pool3 = Executors.newFixedThreadPool(2);
+        try {
+            Future<AssetTransferDetailDto> closeFut = pool3.submit(() -> pausingClose.closeTransferReturn(
+                    managerPrincipal, tRet.transferId(),
+                    new CloseTransferReturnRequest("Verified", retReturned.transfer().version()), "req-retg-close"));
+            assertTrue(closeHoldsLevel14Lock.await(10, TimeUnit.SECONDS));
+
+            // supOwn2 deactivation pins snapshot at Level 13 before blocking behind closeFut's Level 14 lock
+            Future<DeactivateUserResponse> deactOwn2Fut = pool3.submit(() -> snapshotWaitDeact.deactivateUser(
+                    adminPrincipal, supOwn2.userId(), "Concurrent with close", "req-retg-concdeact"));
+            assertTrue(deactPinnedSnapshotAtLevel13.await(10, TimeUnit.SECONDS));
+            releaseCloseCommit.countDown();
+
+            AssetTransferDetailDto closed = closeFut.get(15, TimeUnit.SECONDS);
+            assertEquals(TransferStatus.COMPLETED, closed.transfer().status());
+            DeactivateUserResponse own2Deact = deactOwn2Fut.get(15, TimeUnit.SECONDS);
+            assertEquals(AccountStatus.DEACTIVATED, own2Deact.user().accountStatus());
+        } finally {
+            pool3.shutdownNow();
+        }
+
+        // Order B: deactivateUser acquires Level 14 transfer lock on a RETURNED transfer first -> fails with 409 CONFLICT,
+        // and concurrent closeTransferReturn commits COMPLETED safely once the guard lock releases.
+        services.accountLifecycleService().activateUser(adminPrincipal, supOwn2.userId(), "Reactivate sup2 Order B", "req-retb-act");
+        long assetRetB = registerAndAllocateLaptopTo(deptOwn, locOwn, custOwn.userId(), "RETSUPB");
+        AssetTransferDto tRetB = createApproveDispatchAccept(
+                assetRetB, TransferMode.TEMPORARY, deptRec, locRec, custOwn, supOwn2,
+                createSupervisor("RetRecB", Set.of(deptRec)), custRec, LocalDate.now().plusDays(12), "Order B return");
+        AssetTransferDetailDto retBReturned = services.transferWorkflowService().returnTransfer(
+                custRec, tRetB.transferId(), new ReturnTransferRequest(locOwn, AssetCondition.GOOD, "Returned B", tRetB.version()), "req-retb-ret");
+        CountDownLatch deactHoldsLevel14Guard = new CountDownLatch(1);
+        CountDownLatch releaseDeactGuardOrderB = new CountDownLatch(1);
+        AccountLifecycleService guardPausingDeact = newLifecycleServiceWithGuardHook(() -> {
+            deactHoldsLevel14Guard.countDown();
+            try {
+                assertTrue(releaseDeactGuardOrderB.await(15, TimeUnit.SECONDS));
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        ExecutorService pool4 = Executors.newFixedThreadPool(2);
+        try {
+            Future<Throwable> deactBlockedFut = pool4.submit(runCapturing(() -> {
+                guardPausingDeact.deactivateUser(adminPrincipal, supOwn2.userId(), "Order B wins Level 14", "req-retb-deact");
+                return null;
+            }));
+            assertTrue(deactHoldsLevel14Guard.await(10, TimeUnit.SECONDS));
+            Future<AssetTransferDetailDto> closeAfterDeactFut = pool4.submit(() -> services.transferWorkflowService().closeTransferReturn(
+                    managerPrincipal, tRetB.transferId(),
+                    new CloseTransferReturnRequest("Verified B", retBReturned.transfer().version()), "req-retb-close"));
+            releaseDeactGuardOrderB.countDown();
+
+            Throwable deactErr = deactBlockedFut.get(15, TimeUnit.SECONDS);
+            ApiException apiErr = assertInstanceOf(ApiException.class, deactErr);
+            assertEquals(409, apiErr.getHttpStatus());
+            assertEquals(AccountStatus.ACTIVE, loadUserStatus(supOwn2.userId()));
+            AssetTransferDetailDto closedB = closeAfterDeactFut.get(15, TimeUnit.SECONDS);
+            assertEquals(TransferStatus.COMPLETED, closedB.transfer().status());
+        } finally {
+            pool4.shutdownNow();
+        }
+    }
+
+    @Test
+    void overdueOnlyFilterMatchesActiveTemporaryOnlyAndAssetIdFilterEnforcesScopeAndPredicates() throws Exception {
+        long deptO1 = services.departmentService().createDepartment(
+                adminPrincipal, new CreateDepartmentRequest("OVD-1", "Overdue Src"), "req-ovd1-d").departmentId();
+        long deptO2 = services.departmentService().createDepartment(
+                adminPrincipal, new CreateDepartmentRequest("OVD-2", "Overdue Dst"), "req-ovd2-d").departmentId();
+        long locO1 = services.locationService().createLocation(
+                adminPrincipal, new CreateLocationRequest(null, LocationType.BUILDING, "Ovd Src Bldg", "LOC-OV1", null), "req-ovl1").locationId();
+        long locO2 = services.locationService().createLocation(
+                adminPrincipal, new CreateLocationRequest(null, LocationType.BUILDING, "Ovd Dst Bldg", "LOC-OV2", null), "req-ovl2").locationId();
+
+        AuthenticatedPrincipal supO1 = createSupervisor("OVS1", Set.of(deptO1));
+        AuthenticatedPrincipal supO2 = createSupervisor("OVS2", Set.of(deptO2));
+        AuthenticatedPrincipal custO1 = createCustodian("OVC1", Set.of(deptO1));
+        AuthenticatedPrincipal custO2 = createCustodian("OVC2", Set.of(deptO2));
+
+        // Base fixedClock is 2026-12-18: create transfers with return dates 2026-12-19, 2026-12-20, 2026-12-25
+        long aOverdue = registerAndAllocateLaptopTo(deptO1, locO1, custO1.userId(), "OVD-ACT");
+        long aToday = registerAndAllocateLaptopTo(deptO1, locO1, custO1.userId(), "OVD-BND");
+        long aFuture = registerAndAllocateLaptopTo(deptO1, locO1, custO1.userId(), "OVD-FUT");
+        long aRetPast = registerAndAllocateLaptopTo(deptO1, locO1, custO1.userId(), "OVD-RET");
+        long aPerm = registerAndAllocateLaptopTo(deptO1, locO1, custO1.userId(), "OVD-PRM");
+
+        AssetTransferDto tOverdue = createApproveDispatchAccept(aOverdue, TransferMode.TEMPORARY, deptO2, locO2,
+                custO1, supO1, supO2, custO2, LocalDate.of(2026, 12, 19), "Overdue active");
+        AssetTransferDto tToday = createApproveDispatchAccept(aToday, TransferMode.TEMPORARY, deptO2, locO2,
+                custO1, supO1, supO2, custO2, LocalDate.of(2026, 12, 20), "Boundary today");
+        AssetTransferDto tFuture = createApproveDispatchAccept(aFuture, TransferMode.TEMPORARY, deptO2, locO2,
+                custO1, supO1, supO2, custO2, LocalDate.of(2026, 12, 25), "Future active");
+        AssetTransferDto tRet = createApproveDispatchAccept(aRetPast, TransferMode.TEMPORARY, deptO2, locO2,
+                custO1, supO1, supO2, custO2, LocalDate.of(2026, 12, 19), "Returned past");
+        services.transferWorkflowService().returnTransfer(
+                custO2, tRet.transferId(), new ReturnTransferRequest(locO1, AssetCondition.GOOD, "Returned", tRet.version()), "req-ovret");
+        AssetTransferDto tPerm = createApproveDispatchAccept(aPerm, TransferMode.PERMANENT, deptO2, locO2,
+                custO1, supO1, supO2, custO2, null, "Permanent xfer");
+
+        // Evaluate at 2026-12-19T21:30:00Z == 2026-12-20T00:30:00+03:00 (Africa/Addis_Ababa is 2026-12-20 while UTC is still 2026-12-19!)
+        Clock addisDec20Clock = Clock.fixed(Instant.parse("2026-12-19T21:30:00Z"), ZoneId.of("Africa/Addis_Ababa"));
+        TransferWorkflowService asOfDec20 = new TransferWorkflowService(
+                services.transactionManager(), new M05CodeSequenceRepository(), new AssetTransferRepository(),
+                new MovementHistoryRepository(), services.inventoryAssetLifecycleGateway(),
+                new UserRoleRepository(), new UserMembershipRepository(), services.authorizationService(),
+                services.auditWriter(), addisDec20Clock, ZoneId.of("Africa/Addis_Ababa"));
+
+        // 1. overdueOnly=true: ONLY ACTIVE temporary with expectedReturnDate < 2026-12-20 (excludes boundary today, future, RETURNED past-due, and PERMANENT)
+        AssetTransferListResponse ovdOnly = asOfDec20.listTransfers(
+                managerPrincipal, null, null, null, true, deptO1, deptO2, 0, 50, "req-list-ovd");
+        assertEquals(1L, ovdOnly.totalElements());
+        assertEquals(1, ovdOnly.transfers().size());
+        assertEquals(tOverdue.transferId(), ovdOnly.transfers().get(0).transferId());
+        assertTrue(ovdOnly.transfers().get(0).isOverdue());
+
+        // 2. Verify full list without overdueOnly has all 5 and accurate per-row isOverdue flags
+        AssetTransferListResponse allFive = asOfDec20.listTransfers(
+                managerPrincipal, null, null, null, false, deptO1, deptO2, 0, 50, "req-list-all5");
+        assertEquals(5L, allFive.totalElements());
+        assertFalse(allFive.transfers().stream().filter(t -> t.transferId() == tToday.transferId()).findFirst().orElseThrow().isOverdue());
+        assertFalse(allFive.transfers().stream().filter(t -> t.transferId() == tFuture.transferId()).findFirst().orElseThrow().isOverdue());
+        assertFalse(allFive.transfers().stream().filter(t -> t.transferId() == tRet.transferId()).findFirst().orElseThrow().isOverdue());
+        assertFalse(allFive.transfers().stream().filter(t -> t.transferId() == tPerm.transferId()).findFirst().orElseThrow().isOverdue());
+
+        // 3. assetId filter: matching asset, non-matching asset, combined filters, unauthorized scope, & backward-compatible omission
+        AssetTransferListResponse byAsset = asOfDec20.listTransfers(
+                managerPrincipal, aRetPast, null, null, false, null, null, 0, 50, "req-list-asset");
+        assertEquals(1L, byAsset.totalElements());
+        assertEquals(tRet.transferId(), byAsset.transfers().get(0).transferId());
+
+        AssetTransferListResponse noMatch = asOfDec20.listTransfers(
+                managerPrincipal, 999_999_999L, null, null, false, null, null, 0, 50, "req-list-none");
+        assertEquals(0L, noMatch.totalElements());
+        assertTrue(noMatch.transfers().isEmpty());
+
+        AssetTransferListResponse combined = asOfDec20.listTransfers(
+                managerPrincipal, aOverdue, TransferStatus.ACTIVE, TransferMode.TEMPORARY, true, deptO1, deptO2, 0, 50, "req-list-comb");
+        assertEquals(1L, combined.totalElements());
+
+        // Dept C supervisor querying with assetId belonging to (deptO1 -> deptO2) cannot bypass collection scoping -> 0 rows
+        AuthenticatedPrincipal supDeptC = createSupervisor("OVC_UNAUTH", Set.of(deptCId));
+        AssetTransferListResponse outOfScope = asOfDec20.listTransfers(
+                supDeptC, aOverdue, null, null, false, null, null, 0, 50, "req-list-unauth");
+        assertEquals(0L, outOfScope.totalElements());
+        assertTrue(outOfScope.transfers().isEmpty());
+
+        // Legacy 9-arg overload omitting assetId behaves identically
+        AssetTransferListResponse omitted = asOfDec20.listTransfers(
+                managerPrincipal, null, null, false, deptO1, deptO2, 0, 50, "req-list-legacy");
+        assertEquals(5L, omitted.totalElements());
+    }
+
+    // --- Additional Determinism & Isolation Fixture Helpers ---
+
+    private static AuthenticatedPrincipal createSupervisor(String suffix, Set<Long> depts) {
+        String code = suffix.toLowerCase();
+        UserSummaryDto user = services.userAccountService().createUser(
+                adminPrincipal,
+                new CreateUserRequest("DBU-S5S-" + suffix, "s5sup" + code, "s5sup" + code + "@dbu.edu.et", "Supervisor " + suffix,
+                        "StrongPass#2026", Set.of(AffiliationCode.EMPLOYEE),
+                        Set.of(OperationalRoleCode.DEPARTMENT_SUPERVISOR), depts, null),
+                "req-sup-" + suffix);
+        return toPrincipal(user);
+    }
+
+    private static long registerAndAllocateLaptopTo(long deptId, long locId, long custodianUserId, String prefix) {
+        String tag = nextTag("LAP-" + prefix);
+        long assetId = services.inventoryRegistrationService().registerIndividualAssets(
+                managerPrincipal,
+                new RegisterIndividualAssetsRequest(acqId, laptopLineId, laptopTypeId,
+                        List.of(new RegisterIndividualAssetItemRequest(tag, "SN-" + tag, locPoolId, AssetCondition.NEW))),
+                "req-reg-" + prefix).assets().get(0).assetId();
+        services.allocationService().allocateIndividualAssets(
+                managerPrincipal,
+                new AllocateIndividualAssetsRequest(null, deptId, locId, custodianUserId, "Init alloc " + prefix, List.of(assetId)),
+                "req-alloc-" + prefix);
+        return assetId;
+    }
+
+    private static AssetTransferDto createApproveDispatchAccept(
+            long assetId,
+            TransferMode mode,
+            long destDeptId,
+            long destLocId,
+            AuthenticatedPrincipal requesterCust,
+            AuthenticatedPrincipal supSend,
+            AuthenticatedPrincipal supRecv,
+            AuthenticatedPrincipal destCust,
+            LocalDate expectedReturn,
+            String reason
+    ) {
+        AssetTransferDto created = services.transferWorkflowService().createTransfer(
+                requesterCust,
+                new CreateAssetTransferRequest(assetId, mode, destDeptId, destLocId, destCust.userId(), expectedReturn, reason),
+                "req-cad-" + assetId);
+        approveAllThreeParties(created.transferId(), managerPrincipal, supSend, supRecv, created.version());
+        AssetTransferDetailDto app = services.transferWorkflowService().getTransferDetail(managerPrincipal, created.transferId(), "req-cadg-" + assetId);
+        AssetTransferDetailDto disp = services.transferWorkflowService().dispatchTransfer(
+                requesterCust, created.transferId(), new DispatchTransferRequest("Go", app.transfer().version()), "req-cadd-" + assetId);
+        AssetTransferDetailDto acc = services.transferWorkflowService().acceptTransfer(
+                destCust, created.transferId(), new AcceptTransferRequest("Here", disp.transfer().version()), "req-cada-" + assetId);
+        return acc.transfer();
+    }
+
+    private static TransferWorkflowService newTransferServiceWithLockHook(
+            Runnable beforeParentLockHook,
+            Runnable afterAssetStateHook
+    ) {
+        InventoryAssetLifecycleGateway hookedGateway = new InventoryAssetLifecycleGateway() {
+            private final InventoryAssetLifecycleGateway delegate = services.inventoryAssetLifecycleGateway();
+
+            @Override
+            public List<IndividualAssetRecord> lockAssetsForUpdate(Connection c, List<Long> a) {
+                return delegate.lockAssetsForUpdate(c, a);
+            }
+
+            @Override
+            public List<IndividualAssetRecord> lockActiveLocationsAndAssetsForUpdate(Connection c, List<Long> l, List<Long> a) {
+                return delegate.lockActiveLocationsAndAssetsForUpdate(c, l, a);
+            }
+
+            @Override
+            public List<IndividualAssetRecord> lockDependenciesAndAssetsForUpdate(Connection c, AssetLockRequest r) {
+                return delegate.lockDependenciesAndAssetsForUpdate(c, r);
+            }
+
+            @Override
+            public TypedAssetLockResult lockDependenciesAndTypesForUpdate(Connection c, TypedAssetLockRequest r) {
+                if (beforeParentLockHook != null) {
+                    beforeParentLockHook.run();
+                }
+                return delegate.lockDependenciesAndTypesForUpdate(c, r);
+            }
+
+            @Override
+            public IndividualAssetRecord updateAssetState(Connection c, AssetStateMutation m) {
+                IndividualAssetRecord res = delegate.updateAssetState(c, m);
+                if (afterAssetStateHook != null) {
+                    afterAssetStateHook.run();
+                }
+                return res;
+            }
+        };
+        return new TransferWorkflowService(
+                services.transactionManager(), new M05CodeSequenceRepository(), new AssetTransferRepository(),
+                new MovementHistoryRepository(), hookedGateway,
+                new UserRoleRepository(), new UserMembershipRepository(),
+                services.authorizationService(), services.auditWriter(), fixedClock, runtimeConfig.institutionalTimezone());
+    }
+
+    private static AccountLifecycleService newLifecycleServiceWithBeforeGuardHook(Runnable beforeGuardHook) {
+        return newLifecycleServiceWithHooks(beforeGuardHook, null);
+    }
+
+    private static AccountLifecycleService newLifecycleServiceWithGuardHook(Runnable afterGuardHook) {
+        return newLifecycleServiceWithHooks(null, afterGuardHook);
+    }
+
+    private static AccountLifecycleService newLifecycleServiceWithHooks(
+            Runnable beforeGuardHook,
+            Runnable afterGuardHook
+    ) {
+        ActiveCustodyQuery hookedCustody = new JdbcActiveCustodyQuery();
+        DeactivationTransferGuard hookedGuard = (conn, check) -> {
+            if (beforeGuardHook != null) {
+                beforeGuardHook.run();
+            }
+            DeactivationTransferGuard.DeactivationTransferBlocks result =
+                    new JdbcM05DeactivationTransferGuard().lockAndEvaluateTransferBlocks(conn, check);
+            if (afterGuardHook != null) {
+                afterGuardHook.run();
+            }
+            return result;
+        };
+        UserAccountRepository accRepo = new UserAccountRepository();
+        UserCredentialRepository credRepo = new UserCredentialRepository();
+        UserAffiliationRepository affRepo = new UserAffiliationRepository();
+        UserRoleRepository roleRepo = new UserRoleRepository();
+        UserMembershipRepository memRepo = new UserMembershipRepository();
+        return new AccountLifecycleService(
+                services.transactionManager(), accRepo, credRepo, affRepo, roleRepo, memRepo,
+                services.userAccountService(), new JdbcDepartmentDirectory(),
+                hookedCustody, hookedGuard,
+                new FailClosedOpenWorkflowAssignmentGateway(), new FailClosedEscalationQueueGateway(),
+                services.sessionService(), new PasswordHasher(), new PasswordPolicyValidator(runtimeConfig.passwordMinLength()),
+                services.authorizationService(), services.auditWriter(), fixedClock);
     }
 
     // --- Test Fixture & DB Inspection Helpers ---

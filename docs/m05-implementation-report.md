@@ -20,7 +20,7 @@ All six implementation slices of **M05 — Allocations, Transfers & Inventory Mo
 5. **Slice 5 — Real MySQL 8.0 Integration, Rollback & Concurrency Verification:** Added `M05AllocationsAndTransfersIT` (12 end-to-end MySQL tests covering permanent transfer acceptance, two-step temporary return restoration and `OD-M05-07` damaged-hold behavior, missing supervisor `409`, cross-department same-person SoD `403` on initial and conversion approvals, split-phase quantity-stock workflows, 30-item atomic bulk rollback, forced audit-failure rollback, and 5 deterministic barrier/latch concurrency scenarios).
 6. **Slice 6 — JavaFX Desktop Integration & Final Verification:** Added typed M05 endpoints in `IamsHttpClient`, shared `DesktopErrorSupport` (`400`/`401`/`403`/`404`/`409`/`5xx` + Conflict Refresh UX), modular UI panes (`AllocationsViewPane`, `MovementsViewPane`, `TransfersViewPane`), `MainShellController` navigation & capability hints, and `M05HttpClientTest` + `M05WorkflowsFlowTest`.
 
-**Final Clean Reactor Run (`mvnw clean verify -Pintegration-tests`):** **160 tests run, 0 failures, 0 errors, 0 skipped — `BUILD SUCCESS`.**
+**Final Clean Reactor Run (`mvnw clean verify -Pintegration-tests`):** **164 tests run, 0 failures, 0 errors, 0 skipped — `BUILD SUCCESS`.**
 
 ---
 
@@ -70,7 +70,7 @@ All six implementation slices of **M05 — Allocations, Transfers & Inventory Mo
   4. `JdbcStockLedgerGateway.preparePairedMovement`: removed premature Phase-1 Level-15 `verifyProjectionMatchesLedger` reads so Phase 1 stays strictly at Levels 1–12 before Level-14 `bulk_allocation_batch` header insert, reserving Level-15 ledger insert & `FOR SHARE` reconciliation atomically for Phase 2 (`recordPreparedPairedMovement`).
 
 ### Slice 5 — MySQL Integration, Rollback & Concurrency Tests
-- Added `M05AllocationsAndTransfersIT.java` (12 ITs executed as `iams_runtime` on V1–V8 `iams_test`).
+- Added `M05AllocationsAndTransfersIT.java` (15 ITs executed as `iams_runtime` on V1–V8 `iams_test`).
 - **Owner Ruling Applied (`OD-M05-07`):** Reconciled `damagedTemporaryReturnAppliesReviewerHoldBlocksNewMovesAndRecordsHistoryAndAudit` to assert `OD-M05-07`: `returnTransfer(DAMAGED)` persists `reviewer_hold_active = true` and blocks movement (`409`); `closeTransferReturn` closes `RETURNED -> COMPLETED` and releases `RESERVED -> ALLOCATED` while keeping `reviewer_hold_active = true`, its reason, and restored custody intact; post-closure asset movements remain blocked (`409`).
 
 ### Slice 6 — JavaFX Desktop Integration
@@ -78,6 +78,13 @@ All six implementation slices of **M05 — Allocations, Transfers & Inventory Mo
 - Added `DesktopErrorSupport`, `AllocationsViewPane`, `MovementsViewPane`, `TransfersViewPane`, and `MainShellController` navigation/capability gating (`NAV_ALLOCATIONS_ID`, `NAV_MOVEMENTS_ID`, `NAV_TRANSFERS_ID`).
 - Enforced client-side non-authoritativeness: server-supplied `isOverdue`, server-supplied `version()` for `expectedVersion`, double-submit prevention (`mutationInFlight`), conflict (`409`) Refresh action, and `401` session expiration redirect.
 - Added `M05HttpClientTest` and `M05WorkflowsFlowTest`.
+
+### Consolidated Final Correction Pass (Post-Slice 6 Review Findings)
+1. **Current-Read Approval & Deactivation Protection (`AssetTransferRepository`, `TransferWorkflowService`, `JdbcM05DeactivationTransferGuard`):** Added `AssetTransferRepository.findApprovalsForShare(...)` (`ORDER BY approval_id ASC FOR SHARE`) strictly after Level 14 `asset_transfer` locking, updated `decideInitialTransfer` and `decideConversion` to read committed approval sets via `FOR SHARE`, and updated `JdbcM05DeactivationTransferGuard` to read `asset_transfer_approval FOR SHARE` after acquiring Level 14 `asset_transfer FOR UPDATE` locks (preserving least-privilege `SELECT, INSERT` grants on `asset_transfer_approval`).
+2. **`RETURNED` Transfer Owning-Supervisor Guard (`JdbcM05DeactivationTransferGuard`):** Extended the Level 14 unified `transfer_id ASC FOR UPDATE` query and evaluation logic to protect `RETURNED` temporary transfers awaiting owning-department (`source_department_id`) `close-return` closure while never blocking non-owning receiving-department supervisors or alternative-supervisor cases.
+3. **Overdue Filter & `assetId` Queue Query (`AssetTransferRepository`, `M05ReadProjectionLoader`, `TransferWorkflowService`, `AssetTransfersServlet`, `IamsHttpClient`, `TransfersViewPane`):** Restricted `overdueOnly` in `AssetTransferRepository.listTransfers` strictly to `t.status = 'ACTIVE' AND t.transfer_mode = 'TEMPORARY' AND t.expected_return_date < ?`, and added optional `assetId` filtering end-to-end across REST (`GET /api/v1/inventory/transfers?assetId=...`), service, repository, projection count, HTTP client, and desktop queue filters while preserving collection-scope isolation and existing method overloads.
+4. **Desktop Selection Race Guard (`TransfersViewPane`):** Added generation-token and active-selection correlation (`detailRequestGeneration`, `activeSelectionTransferId`, `suppressSelectionEvents`) across async detail loads and workflow actions so late responses or errors from an earlier transfer selection cannot overwrite newer selection details or status messages.
+5. **Lock-Hierarchy Reconciliation:** Reconciled Section 4 of this report to the canonical 17-level global lock hierarchy matching `docs/m05-database-design.md`.
 
 ---
 
@@ -96,25 +103,26 @@ Level 10: location (location_id ASC; validated ACTIVE)
 Level 11: department (department_id ASC; validated ACTIVE)
 Level 12: quantity_stock_bucket (bucket_id ASC)  <-- split-phase M05 preparePairedMovement ends here
 Level 13: individual_asset (asset_id ASC)
-Level 14: asset_transfer / bulk_allocation_batch / m05_code_sequence
-Level 15: quantity_stock_ledger (INSERT -> FOR SHARE verification) / movement_and_custody_history / asset_transfer_approval
-Level 16: audit_log (INSERT)
+Level 14: M05 workflow anchors: `m05_code_sequence`, `bulk_allocation_batch`, `asset_transfer` (`transfer_id ASC FOR UPDATE`), and `asset_transfer_approval` (`FOR SHARE` current read strictly after Level 14 transfer lock)
+Level 15: quantity_stock_ledger (INSERT -> FOR SHARE reconciliation strictly after `bulk_allocation_batch` [Level 14])
+Level 16: movement_and_custody_history (INSERT; append-only)
+Level 17: audit_log (INSERT; strictly last)
 ```
 
 ---
 
 ## 5. Final Full Reactor Verification (`mvnw clean verify -Pintegration-tests` vs MySQL 8.0)
 
-Executed after final Slice 6 edits:
+Executed after Consolidated Final Correction Pass edits:
 `.\mvnw.cmd clean verify -Pintegration-tests "-Djavafx.cachedir=target/openjfx-cache" "-Diams.it.migration.password=CHANGE_ME_MIGRATION_PASSWORD" "-Diams.it.runtime.password=CHANGE_ME_RUNTIME_PASSWORD"`
 
 | Module / Phase | Test Class Summary | Passed | Failures | Errors | Skipped |
 |---|---|---:|---:|---:|---:|
 | `iams-api-contracts` (Surefire) | `ApiContractsSerializationTest` (3), `M02ContractsSerializationTest` (4), `M03ContractsSerializationTest` (3), `M04ContractsSerializationTest` (3), `M05ContractsSerializationTest` (3) | **16** | 0 | 0 | 0 |
 | `iams-server` (Surefire) | `AuditEventTest` (5), `IdentityAndPasswordTest` (5), `AuthorizationServiceTest` (6), `M03ValidationTest` (3), `ServerConfigTest` (4), `M04DomainLogicTest` (2), `M05Slice1ContractsAndGuardsTest` (2), `M05DomainLogicTest` (8), `M05Slice2RepositoryContractsTest` (2), `LocationHierarchyPolicyTest` (2), `BackendWebInfrastructureTest` (5), `M01WebContractTest` (3), `M03WebContractTest` (3), `M04WebContractTest` (2), `M05WebContractTest` (3), `OrganizationWebContractTest` (3) | **58** | 0 | 0 | 0 |
-| `iams-server` (Failsafe MySQL 8.0 ITs) | `M01SecurityAndGovernanceIT` (9), `M02OrganizationAndLocationsIT` (9), `M03CatalogueAndAcquisitionsIT` (10), `M04InventoryAndStockLedgerIT` (12), `M05AllocationsAndTransfersIT` (12), `M05Slice1CrossModuleIT` (5), `M05Slice2DatabaseAndRepositoriesIT` (4), `MySqlFoundationIT` (7) | **68** | 0 | 0 | 0 |
-| `iams-desktop` (Surefire + JavaFX 21) | `DesktopConfigTest` (3), `IamsHttpClientTest` (3), `M05HttpClientTest` (2), `AuthAndSessionFlowTest` (2), `DesktopShellSmokeTest` (2), `M02OrganizationFlowTest` (2), `M03CatalogueAndAcquisitionsFlowTest` (1), `M04InventoryFlowTest` (1), `M05WorkflowsFlowTest` (2) | **18** | 0 | 0 | 0 |
-| **Total Reactor** | **All Modules (`BUILD SUCCESS`)** | **160** | **0** | **0** | **0** |
+| `iams-server` (Failsafe MySQL 8.0 ITs) | `M01SecurityAndGovernanceIT` (9), `M02OrganizationAndLocationsIT` (9), `M03CatalogueAndAcquisitionsIT` (10), `M04InventoryAndStockLedgerIT` (12), `M05AllocationsAndTransfersIT` (15), `M05Slice1CrossModuleIT` (5), `M05Slice2DatabaseAndRepositoriesIT` (4), `MySqlFoundationIT` (7) | **71** | 0 | 0 | 0 |
+| `iams-desktop` (Surefire + JavaFX 21) | `DesktopConfigTest` (3), `IamsHttpClientTest` (3), `M05HttpClientTest` (2), `AuthAndSessionFlowTest` (2), `DesktopShellSmokeTest` (2), `M02OrganizationFlowTest` (2), `M03CatalogueAndAcquisitionsFlowTest` (1), `M04InventoryFlowTest` (1), `M05WorkflowsFlowTest` (3) | **19** | 0 | 0 | 0 |
+| **Total Reactor** | **All Modules (`BUILD SUCCESS`)** | **164** | **0** | **0** | **0** |
 
 ---
 

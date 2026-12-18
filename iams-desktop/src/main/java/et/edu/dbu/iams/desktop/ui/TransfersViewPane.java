@@ -40,6 +40,8 @@ import javafx.scene.layout.VBox;
 import java.time.LocalDate;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -62,11 +64,15 @@ public final class TransfersViewPane {
     private boolean approveTransferEnabled;
     private boolean handoverEnabled;
     private boolean mutationInFlight;
+    private boolean suppressSelectionEvents;
     private AssetTransferDetailDto selectedTransferDetail;
+    private final AtomicLong detailRequestGeneration = new AtomicLong(0L);
+    private final AtomicReference<Long> activeSelectionTransferId = new AtomicReference<>();
 
     private final ScrollPane rootScroll;
 
     // Filter & List
+    private final TextField filterAssetIdField;
     private final ComboBox<String> filterStatusBox;
     private final ComboBox<String> filterModeBox;
     private final CheckBox filterOverdueOnlyCheck;
@@ -133,6 +139,8 @@ public final class TransfersViewPane {
         Label queueTitle = new Label("Transfer Queue (Permanent & Temporary)");
         queueTitle.getStyleClass().add("form-heading");
 
+        filterAssetIdField = new TextField();
+        filterAssetIdField.setPromptText("Asset ID");
         ObservableList<String> statusOpts = FXCollections.observableArrayList(ALL_OPTION);
         for (TransferStatus st : TransferStatus.values()) {
             statusOpts.add(st.name());
@@ -150,7 +158,7 @@ public final class TransfersViewPane {
         refreshTransfersButton = new Button("Refresh Transfers");
         refreshTransfersButton.getStyleClass().add("action-button");
         refreshTransfersButton.setOnAction(e -> refreshTransfersAsync());
-        HBox filterRow = new HBox(8, filterStatusBox, filterModeBox, filterOverdueOnlyCheck,
+        HBox filterRow = new HBox(8, filterAssetIdField, filterStatusBox, filterModeBox, filterOverdueOnlyCheck,
                 filterSourceDeptField, filterDestDeptField, refreshTransfersButton);
 
         transferTable = buildTransferTable();
@@ -158,9 +166,14 @@ public final class TransfersViewPane {
         transferTable.setPlaceholder(new Label("No transfers loaded."));
         transferTable.setPrefHeight(175);
         transferTable.getSelectionModel().selectedItemProperty().addListener((obs, oldVal, selected) -> {
+            if (suppressSelectionEvents) {
+                return;
+            }
             if (selected != null) {
                 loadTransferDetailAsync(selected.transferId());
             } else {
+                detailRequestGeneration.incrementAndGet();
+                activeSelectionTransferId.set(null);
                 clearSelectedDetail();
             }
         });
@@ -317,9 +330,14 @@ public final class TransfersViewPane {
     }
 
     public CompletableFuture<Void> refreshAllAsync() {
+        Long reloadId = activeSelectionTransferId.get();
+        if (reloadId == null && selectedTransferDetail != null) {
+            reloadId = selectedTransferDetail.transfer().transferId();
+        }
+        final Long targetReloadId = reloadId;
         CompletableFuture<Void> listFuture = refreshTransfersAsync();
-        if (selectedTransferDetail != null) {
-            return listFuture.thenCompose(ignored -> loadTransferDetailAsync(selectedTransferDetail.transfer().transferId()));
+        if (targetReloadId != null) {
+            return listFuture.thenCompose(ignored -> loadTransferDetailAsync(targetReloadId));
         }
         return listFuture;
     }
@@ -333,9 +351,11 @@ public final class TransfersViewPane {
         TransferMode mode = ALL_OPTION.equals(filterModeBox.getValue()) || filterModeBox.getValue() == null
                 ? null : TransferMode.valueOf(filterModeBox.getValue());
         boolean overdueOnly = filterOverdueOnlyCheck.isSelected();
+        Long assetId;
         Long srcDept;
         Long dstDept;
         try {
+            assetId = DesktopErrorSupport.parseOptionalPositiveLong(filterAssetIdField.getText(), "Asset ID");
             srcDept = DesktopErrorSupport.parseOptionalPositiveLong(filterSourceDeptField.getText(), "Source Dept ID");
             dstDept = DesktopErrorSupport.parseOptionalPositiveLong(filterDestDeptField.getText(), "Dest Dept ID");
         } catch (IllegalArgumentException ex) {
@@ -344,13 +364,27 @@ public final class TransfersViewPane {
         }
 
         DesktopErrorSupport.runOnFxThread(() -> beginLoading.accept("Loading asset transfers..."));
-        return httpClient.listTransfers(status, mode, overdueOnly, srcDept, dstDept, 0, 50)
+        return httpClient.listTransfers(assetId, status, mode, overdueOnly, srcDept, dstDept, 0, 50)
                 .handle((AssetTransferListResponse res, Throwable err) -> {
                     DesktopErrorSupport.runOnFxThread(() -> {
                         if (err != null) {
                             DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
                         } else {
-                            transferRows.setAll(res.transfers());
+                            Long currentId = activeSelectionTransferId.get();
+                            suppressSelectionEvents = true;
+                            try {
+                                transferRows.setAll(res.transfers());
+                                if (currentId != null) {
+                                    for (AssetTransferDto row : res.transfers()) {
+                                        if (row.transferId() == currentId) {
+                                            transferTable.getSelectionModel().select(row);
+                                            break;
+                                        }
+                                    }
+                                }
+                            } finally {
+                                suppressSelectionEvents = false;
+                            }
                             DesktopErrorSupport.applySuccessFeedback(
                                     feedbackLabel, conflictRefreshButton,
                                     "Loaded " + res.transfers().size() + " transfer(s).");
@@ -365,15 +399,21 @@ public final class TransfersViewPane {
         if (httpClient == null) {
             return CompletableFuture.completedFuture(null);
         }
+        activeSelectionTransferId.set(transferId);
+        final long expectedGeneration = detailRequestGeneration.incrementAndGet();
         DesktopErrorSupport.runOnFxThread(() -> beginLoading.accept("Loading transfer #" + transferId + "..."));
         return httpClient.getTransferDetail(transferId)
                 .handle((AssetTransferDetailDto detail, Throwable err) -> {
                     DesktopErrorSupport.runOnFxThread(() -> {
-                        if (err != null) {
-                            clearSelectedDetail();
-                            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
-                        } else {
-                            applySelectedDetail(detail);
+                        boolean stillCurrent = detailRequestGeneration.get() == expectedGeneration
+                                && Objects.equals(activeSelectionTransferId.get(), transferId);
+                        if (stillCurrent) {
+                            if (err != null) {
+                                clearSelectedDetail();
+                                DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
+                            } else {
+                                applySelectedDetail(detail);
+                            }
                         }
                         endLoading.accept("Transfer detail loaded.");
                     });
@@ -446,6 +486,7 @@ public final class TransfersViewPane {
                 actionPartyBox.getValue(), ApprovalDecision.APPROVE,
                 DesktopErrorSupport.optionalText(actionNotesField.getText()), t.version());
         return executeTransferAction(
+                t.transferId(),
                 "Submitting transfer approval...",
                 () -> httpClient.approveTransfer(t.transferId(), req),
                 "Approved party " + req.requiredParty());
@@ -465,6 +506,7 @@ public final class TransfersViewPane {
         TransferDecisionRequest req = new TransferDecisionRequest(
                 actionPartyBox.getValue(), ApprovalDecision.REJECT, notes, t.version());
         return executeTransferAction(
+                t.transferId(),
                 "Submitting transfer rejection...",
                 () -> httpClient.rejectTransfer(t.transferId(), req),
                 "Rejected transfer by party " + req.requiredParty());
@@ -483,6 +525,7 @@ public final class TransfersViewPane {
         }
         CancelTransferRequest req = new CancelTransferRequest(reason, t.version());
         return executeTransferAction(
+                t.transferId(),
                 "Cancelling transfer...",
                 () -> httpClient.cancelTransfer(t.transferId(), req),
                 "Cancelled transfer");
@@ -496,6 +539,7 @@ public final class TransfersViewPane {
         DispatchTransferRequest req = new DispatchTransferRequest(
                 DesktopErrorSupport.optionalText(actionNotesField.getText()), t.version());
         return executeTransferAction(
+                t.transferId(),
                 "Dispatching approved transfer...",
                 () -> httpClient.dispatchTransfer(t.transferId(), req),
                 "Dispatched transfer");
@@ -509,6 +553,7 @@ public final class TransfersViewPane {
         AcceptTransferRequest req = new AcceptTransferRequest(
                 DesktopErrorSupport.optionalText(actionNotesField.getText()), t.version());
         return executeTransferAction(
+                t.transferId(),
                 "Accepting dispatched transfer...",
                 () -> httpClient.acceptTransfer(t.transferId(), req),
                 "Accepted transfer");
@@ -536,6 +581,7 @@ public final class TransfersViewPane {
             return CompletableFuture.completedFuture(null);
         }
         return executeTransferAction(
+                t.transferId(),
                 "Recording physical temporary return...",
                 () -> httpClient.returnTransfer(t.transferId(), req),
                 "Recorded temporary return");
@@ -549,6 +595,7 @@ public final class TransfersViewPane {
         CloseTransferReturnRequest req = new CloseTransferReturnRequest(
                 DesktopErrorSupport.optionalText(actionNotesField.getText()), t.version());
         return executeTransferAction(
+                t.transferId(),
                 "Closing temporary return...",
                 () -> httpClient.closeTransferReturn(t.transferId(), req),
                 "Closed temporary return");
@@ -567,6 +614,7 @@ public final class TransfersViewPane {
         }
         ConvertTransferRequest req = new ConvertTransferRequest(reason, t.version());
         return executeTransferAction(
+                t.transferId(),
                 "Requesting permanent conversion...",
                 () -> httpClient.requestTransferConversion(t.transferId(), req),
                 "Requested permanent conversion");
@@ -586,12 +634,14 @@ public final class TransfersViewPane {
         TransferDecisionRequest req = new TransferDecisionRequest(
                 actionPartyBox.getValue(), decision, notes, t.version());
         return executeTransferAction(
+                t.transferId(),
                 "Submitting conversion decision...",
                 () -> httpClient.decideTransferConversion(t.transferId(), req),
                 "Submitted conversion " + decision.name() + " for " + req.requiredParty());
     }
 
     private CompletableFuture<AssetTransferDetailDto> executeTransferAction(
+            long actionTransferId,
             String loadingMessage,
             Supplier<CompletableFuture<AssetTransferDetailDto>> call,
             String successPrefix
@@ -599,21 +649,28 @@ public final class TransfersViewPane {
         if (httpClient == null || mutationInFlight) {
             return CompletableFuture.completedFuture(null);
         }
+        final long startGeneration = detailRequestGeneration.get();
         setMutationInFlight(true);
         DesktopErrorSupport.runOnFxThread(() -> beginLoading.accept(loadingMessage));
         return call.get().handle((AssetTransferDetailDto updated, Throwable err) -> {
             DesktopErrorSupport.runOnFxThread(() -> {
                 setMutationInFlight(false);
+                boolean stillSelected = Objects.equals(activeSelectionTransferId.get(), actionTransferId)
+                        && detailRequestGeneration.get() == startGeneration;
                 if (err != null) {
-                    DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
+                    if (stillSelected) {
+                        DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
+                    }
                 } else {
-                    applySelectedDetail(updated);
-                    DesktopErrorSupport.applySuccessFeedback(
-                            feedbackLabel, conflictRefreshButton,
-                            successPrefix + ": transfer #" + updated.transfer().transferId()
-                                    + " now status=" + updated.transfer().status()
-                                    + ", conversion=" + updated.transfer().conversionStatus()
-                                    + ", version=" + updated.transfer().version() + ".");
+                    if (stillSelected) {
+                        applySelectedDetail(updated);
+                        DesktopErrorSupport.applySuccessFeedback(
+                                feedbackLabel, conflictRefreshButton,
+                                successPrefix + ": transfer #" + updated.transfer().transferId()
+                                        + " now status=" + updated.transfer().status()
+                                        + ", conversion=" + updated.transfer().conversionStatus()
+                                        + ", version=" + updated.transfer().version() + ".");
+                    }
                     refreshTransfersAsync();
                 }
                 endLoading.accept("Transfer action finished.");
@@ -711,6 +768,10 @@ public final class TransfersViewPane {
     }
 
     // Accessors for headless tests
+    public TextField getFilterAssetIdField() {
+        return filterAssetIdField;
+    }
+
     public ObservableList<AssetTransferDto> getTransferRows() {
         return transferRows;
     }
