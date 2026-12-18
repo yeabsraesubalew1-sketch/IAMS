@@ -63,6 +63,9 @@ public class MainShellController {
     public static final String NAV_CATALOGUE_ID = "asset-catalogue";
     public static final String NAV_ACQUISITIONS_ID = "acquisitions";
     public static final String NAV_INVENTORY_ID = "inventory-ledger";
+    public static final String NAV_ALLOCATIONS_ID = "allocations";
+    public static final String NAV_MOVEMENTS_ID = "inventory-movements";
+    public static final String NAV_TRANSFERS_ID = "asset-transfers";
 
     private static final Logger log = LoggerFactory.getLogger(MainShellController.class);
     private static final DateTimeFormatter TIME_FMT =
@@ -151,6 +154,11 @@ public class MainShellController {
     // M04 Inventory State & Stock Ledger view
     private InventoryViewPane inventoryViewPane;
 
+    // M05 Allocations, Movements & Transfers views
+    private AllocationsViewPane allocationsViewPane;
+    private MovementsViewPane movementsViewPane;
+    private TransfersViewPane transfersViewPane;
+
     public void initializeContext(DesktopConfig config, IamsHttpClient httpClient) {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.httpClient = Objects.requireNonNull(httpClient, "httpClient must not be null");
@@ -181,6 +189,15 @@ public class MainShellController {
         if (inventoryViewPane != null) {
             inventoryViewPane.setHttpClient(httpClient);
         }
+        if (allocationsViewPane != null) {
+            allocationsViewPane.setHttpClient(httpClient);
+        }
+        if (movementsViewPane != null) {
+            movementsViewPane.setHttpClient(httpClient);
+        }
+        if (transfersViewPane != null) {
+            transfersViewPane.setHttpClient(httpClient);
+        }
     }
 
     @FXML
@@ -197,12 +214,18 @@ public class MainShellController {
         catalogueViewPane = new CatalogueViewPane(this::beginLoading, this::endLoading);
         acquisitionsViewPane = new AcquisitionsViewPane(this::beginLoading, this::endLoading);
         inventoryViewPane = new InventoryViewPane(this::beginLoading, this::endLoading);
+        allocationsViewPane = new AllocationsViewPane(this::beginLoading, this::endLoading);
+        movementsViewPane = new MovementsViewPane(this::beginLoading, this::endLoading);
+        transfersViewPane = new TransfersViewPane(this::beginLoading, this::endLoading);
         if (httpClient != null) {
             departmentsViewPane.setHttpClient(httpClient);
             locationsViewPane.setHttpClient(httpClient);
             catalogueViewPane.setHttpClient(httpClient);
             acquisitionsViewPane.setHttpClient(httpClient);
             inventoryViewPane.setHttpClient(httpClient);
+            allocationsViewPane.setHttpClient(httpClient);
+            movementsViewPane.setHttpClient(httpClient);
+            transfersViewPane.setHttpClient(httpClient);
         }
         configureNavigation();
 
@@ -487,6 +510,18 @@ public class MainShellController {
         return inventoryViewPane;
     }
 
+    public AllocationsViewPane getAllocationsViewPane() {
+        return allocationsViewPane;
+    }
+
+    public MovementsViewPane getMovementsViewPane() {
+        return movementsViewPane;
+    }
+
+    public TransfersViewPane getTransfersViewPane() {
+        return transfersViewPane;
+    }
+
     private void applyAuthenticatedSession(SessionInfoResponse session) {
         this.currentSession = session;
         if (sessionUserLabel != null) {
@@ -524,6 +559,25 @@ public class MainShellController {
         if (inventoryViewPane != null) {
             inventoryViewPane.setRegisterEnabled(session.capabilities().contains(CapabilityCode.ASSET_CATALOGUE_MANAGE));
         }
+        Set<CapabilityCode> caps = session.capabilities();
+        if (allocationsViewPane != null) {
+            allocationsViewPane.setManageEnabled(caps.contains(CapabilityCode.ALLOCATION_MANAGE));
+        }
+        if (movementsViewPane != null) {
+            movementsViewPane.setCapabilities(
+                    caps.contains(CapabilityCode.ASSET_MOVEMENT_MANAGE)
+                            || caps.contains(CapabilityCode.ALLOCATION_MANAGE),
+                    caps.contains(CapabilityCode.INDIVIDUAL_CUSTODY_MANAGE),
+                    caps.contains(CapabilityCode.ALLOCATION_MANAGE));
+        }
+        if (transfersViewPane != null) {
+            transfersViewPane.setCapabilities(
+                    caps.contains(CapabilityCode.TRANSFER_REQUEST),
+                    caps.contains(CapabilityCode.TRANSFER_APPROVE),
+                    caps.contains(CapabilityCode.TRANSFER_HANDOVER)
+                            || caps.contains(CapabilityCode.TRANSFER_APPROVE)
+                            || caps.contains(CapabilityCode.ALLOCATION_MANAGE));
+        }
         rebuildNavigationForSession(session);
         selectNavigationItem(NAV_SESSION_ID);
     }
@@ -559,6 +613,15 @@ public class MainShellController {
         }
         if (inventoryViewPane != null) {
             inventoryViewPane.setRegisterEnabled(false);
+        }
+        if (allocationsViewPane != null) {
+            allocationsViewPane.setManageEnabled(false);
+        }
+        if (movementsViewPane != null) {
+            movementsViewPane.setCapabilities(false, false, false);
+        }
+        if (transfersViewPane != null) {
+            transfersViewPane.setCapabilities(false, false, false);
         }
         rebuildNavigationForSession(null);
         selectNavigationItem(NAV_ACCESS_ID);
@@ -634,6 +697,39 @@ public class MainShellController {
                     () -> inventoryViewPane.getView()
             ));
         }
+        if (caps.contains(CapabilityCode.ALLOCATION_READ) || caps.contains(CapabilityCode.ALLOCATION_MANAGE)) {
+            boolean canAllocate = caps.contains(CapabilityCode.ALLOCATION_MANAGE);
+            navigationItems.add(new NavigationItem(
+                    NAV_ALLOCATIONS_ID,
+                    "Allocations & Batches",
+                    canAllocate ? "Allocate Pool Assets & Stock" : "Allocation Batches",
+                    () -> allocationsViewPane.getView()
+            ));
+        }
+        if (caps.contains(CapabilityCode.ALLOCATION_READ)
+                || caps.contains(CapabilityCode.ALLOCATION_MANAGE)
+                || caps.contains(CapabilityCode.ASSET_MOVEMENT_MANAGE)
+                || caps.contains(CapabilityCode.INDIVIDUAL_CUSTODY_MANAGE)
+                || caps.contains(CapabilityCode.TRANSFER_REQUEST)) {
+            navigationItems.add(new NavigationItem(
+                    NAV_MOVEMENTS_ID,
+                    "Movements & Custody",
+                    "Asset Moves, Custody & Stock",
+                    () -> movementsViewPane.getView()
+            ));
+        }
+        if (caps.contains(CapabilityCode.ALLOCATION_READ)
+                || caps.contains(CapabilityCode.ALLOCATION_MANAGE)
+                || caps.contains(CapabilityCode.TRANSFER_REQUEST)
+                || caps.contains(CapabilityCode.TRANSFER_APPROVE)
+                || caps.contains(CapabilityCode.TRANSFER_HANDOVER)) {
+            navigationItems.add(new NavigationItem(
+                    NAV_TRANSFERS_ID,
+                    "Asset Transfers",
+                    "Permanent, Temporary & Approvals",
+                    () -> transfersViewPane.getView()
+            ));
+        }
         if (caps.contains(CapabilityCode.USER_ACCOUNT_READ) || caps.contains(CapabilityCode.USER_ACCOUNT_MANAGE)) {
             navigationItems.add(new NavigationItem(
                     NAV_USERS_ID,
@@ -679,6 +775,12 @@ public class MainShellController {
                     acquisitionsViewPane.refreshAllAsync();
                 } else if (NAV_INVENTORY_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
                     inventoryViewPane.refreshAllAsync();
+                } else if (NAV_ALLOCATIONS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
+                    allocationsViewPane.refreshAllAsync();
+                } else if (NAV_MOVEMENTS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
+                    movementsViewPane.refreshAllAsync();
+                } else if (NAV_TRANSFERS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
+                    transfersViewPane.refreshAllAsync();
                 }
             }
         });

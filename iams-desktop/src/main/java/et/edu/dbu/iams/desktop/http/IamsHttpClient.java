@@ -5,11 +5,16 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import et.edu.dbu.iams.contracts.AcceptTransferRequest;
 import et.edu.dbu.iams.contracts.AccountLifecycleRequest;
 import et.edu.dbu.iams.contracts.AcquisitionDetailDto;
 import et.edu.dbu.iams.contracts.AcquisitionLineDto;
 import et.edu.dbu.iams.contracts.AcquisitionSummaryListResponse;
 import et.edu.dbu.iams.contracts.AcquisitionType;
+import et.edu.dbu.iams.contracts.AllocateIndividualAssetsRequest;
+import et.edu.dbu.iams.contracts.AllocateIndividualAssetsResponse;
+import et.edu.dbu.iams.contracts.AllocateStockRequest;
+import et.edu.dbu.iams.contracts.AllocateStockResponse;
 import et.edu.dbu.iams.contracts.AllocationState;
 import et.edu.dbu.iams.contracts.ApiError;
 import et.edu.dbu.iams.contracts.ApiErrorResponse;
@@ -18,17 +23,29 @@ import et.edu.dbu.iams.contracts.ArchiveOrganizationRequest;
 import et.edu.dbu.iams.contracts.AssetCategoryDto;
 import et.edu.dbu.iams.contracts.AssetCategoryListResponse;
 import et.edu.dbu.iams.contracts.AssetCondition;
+import et.edu.dbu.iams.contracts.AssetMovementResultDto;
+import et.edu.dbu.iams.contracts.AssetTransferDetailDto;
+import et.edu.dbu.iams.contracts.AssetTransferDto;
+import et.edu.dbu.iams.contracts.AssetTransferListResponse;
 import et.edu.dbu.iams.contracts.AssetTypeDto;
 import et.edu.dbu.iams.contracts.AssetTypeListResponse;
+import et.edu.dbu.iams.contracts.AssignAssetCustodianRequest;
 import et.edu.dbu.iams.contracts.AuthPolicyResponse;
 import et.edu.dbu.iams.contracts.AuthPolicyUpdateRequest;
 import et.edu.dbu.iams.contracts.BootstrapAdminRequest;
 import et.edu.dbu.iams.contracts.BootstrapStatusResponse;
+import et.edu.dbu.iams.contracts.BulkAllocationBatchDetailDto;
+import et.edu.dbu.iams.contracts.BulkAllocationBatchListResponse;
+import et.edu.dbu.iams.contracts.BulkBatchKind;
+import et.edu.dbu.iams.contracts.CancelTransferRequest;
+import et.edu.dbu.iams.contracts.CloseTransferReturnRequest;
+import et.edu.dbu.iams.contracts.ConvertTransferRequest;
 import et.edu.dbu.iams.contracts.CorrectionNoteDto;
 import et.edu.dbu.iams.contracts.CorrectionNoteListResponse;
 import et.edu.dbu.iams.contracts.CorrectionStatus;
 import et.edu.dbu.iams.contracts.CorrectionType;
 import et.edu.dbu.iams.contracts.CreateAssetCategoryRequest;
+import et.edu.dbu.iams.contracts.CreateAssetTransferRequest;
 import et.edu.dbu.iams.contracts.CreateAssetTypeRequest;
 import et.edu.dbu.iams.contracts.CreateAcquisitionRequest;
 import et.edu.dbu.iams.contracts.CreateDateCorrectionRequest;
@@ -40,16 +57,22 @@ import et.edu.dbu.iams.contracts.CredentialResetRequest;
 import et.edu.dbu.iams.contracts.DeactivateUserResponse;
 import et.edu.dbu.iams.contracts.DepartmentDto;
 import et.edu.dbu.iams.contracts.DepartmentListResponse;
+import et.edu.dbu.iams.contracts.DispatchTransferRequest;
 import et.edu.dbu.iams.contracts.IndividualAssetDto;
 import et.edu.dbu.iams.contracts.IndividualAssetListResponse;
 import et.edu.dbu.iams.contracts.InventoryMode;
+import et.edu.dbu.iams.contracts.InventoryMovementEventType;
 import et.edu.dbu.iams.contracts.LiveHealthResponse;
 import et.edu.dbu.iams.contracts.LocationDto;
 import et.edu.dbu.iams.contracts.LocationListResponse;
 import et.edu.dbu.iams.contracts.LocationType;
 import et.edu.dbu.iams.contracts.LoginRequest;
+import et.edu.dbu.iams.contracts.MoveAssetLocationRequest;
+import et.edu.dbu.iams.contracts.MoveStockLocationRequest;
+import et.edu.dbu.iams.contracts.MovementHistoryListResponse;
 import et.edu.dbu.iams.contracts.OperationalState;
 import et.edu.dbu.iams.contracts.OrganizationStatus;
+import et.edu.dbu.iams.contracts.PairedStockMovementResponse;
 import et.edu.dbu.iams.contracts.PasswordChangeRequest;
 import et.edu.dbu.iams.contracts.PatchAcquisitionLineRequest;
 import et.edu.dbu.iams.contracts.PatchAcquisitionRequest;
@@ -61,9 +84,15 @@ import et.edu.dbu.iams.contracts.RecordStockReceiptResponse;
 import et.edu.dbu.iams.contracts.RegisterIndividualAssetsRequest;
 import et.edu.dbu.iams.contracts.RegisterIndividualAssetsResponse;
 import et.edu.dbu.iams.contracts.RejectCorrectionRequest;
+import et.edu.dbu.iams.contracts.ReturnTransferRequest;
 import et.edu.dbu.iams.contracts.SessionInfoResponse;
 import et.edu.dbu.iams.contracts.StockLedgerListResponse;
 import et.edu.dbu.iams.contracts.StockMovementType;
+import et.edu.dbu.iams.contracts.StockReturnRequest;
+import et.edu.dbu.iams.contracts.StockTransferRequest;
+import et.edu.dbu.iams.contracts.TransferDecisionRequest;
+import et.edu.dbu.iams.contracts.TransferMode;
+import et.edu.dbu.iams.contracts.TransferStatus;
 import et.edu.dbu.iams.contracts.TransportHeaders;
 import et.edu.dbu.iams.contracts.UpdateAssetCategoryRequest;
 import et.edu.dbu.iams.contracts.UpdateAssetTypeRequest;
@@ -659,6 +688,235 @@ public final class IamsHttpClient {
 
     public CompletableFuture<RecordStockReceiptResponse> recordStockReceipt(RecordStockReceiptRequest request) {
         return sendAsync("POST", "/api/v1/inventory/stock-receipts", request, RecordStockReceiptResponse.class);
+    }
+
+    // --- M05 Allocation Management ---
+
+    public CompletableFuture<BulkAllocationBatchListResponse> listAllocationBatches(
+            Long targetDepartmentId,
+            BulkBatchKind batchKind,
+            Integer page,
+            Integer size
+    ) {
+        StringBuilder path = new StringBuilder("/api/v1/inventory/allocations");
+        String sep = "?";
+        if (targetDepartmentId != null) {
+            path.append(sep).append("targetDepartmentId=").append(targetDepartmentId);
+            sep = "&";
+        }
+        if (batchKind != null) {
+            path.append(sep).append("batchKind=").append(batchKind.name());
+            sep = "&";
+        }
+        if (page != null) {
+            path.append(sep).append("page=").append(page);
+            sep = "&";
+        }
+        if (size != null) {
+            path.append(sep).append("size=").append(size);
+        }
+        return sendAsync("GET", path.toString(), null, BulkAllocationBatchListResponse.class);
+    }
+
+    public CompletableFuture<BulkAllocationBatchDetailDto> getAllocationBatchDetail(long batchId) {
+        return sendAsync("GET", "/api/v1/inventory/allocations/" + batchId, null, BulkAllocationBatchDetailDto.class);
+    }
+
+    public CompletableFuture<AllocateIndividualAssetsResponse> allocateIndividualAssets(
+            AllocateIndividualAssetsRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/inventory/allocations", request, AllocateIndividualAssetsResponse.class);
+    }
+
+    public CompletableFuture<AllocateStockResponse> allocateQuantityStock(AllocateStockRequest request) {
+        return sendAsync("POST", "/api/v1/inventory/stock-allocations", request, AllocateStockResponse.class);
+    }
+
+    // --- M05 Individual Asset & Quantity-Stock Movements ---
+
+    public CompletableFuture<AssetMovementResultDto> moveAssetLocation(
+            long assetId,
+            MoveAssetLocationRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/inventory/assets/" + assetId + "/location-move",
+                request, AssetMovementResultDto.class);
+    }
+
+    public CompletableFuture<AssetMovementResultDto> assignOrUpdateCustodian(
+            long assetId,
+            AssignAssetCustodianRequest request
+    ) {
+        return sendAsync("PUT", "/api/v1/inventory/assets/" + assetId + "/custodian",
+                request, AssetMovementResultDto.class);
+    }
+
+    public CompletableFuture<MovementHistoryListResponse> listAssetMovements(
+            long assetId,
+            Integer page,
+            Integer size
+    ) {
+        StringBuilder path = new StringBuilder("/api/v1/inventory/assets/" + assetId + "/movements");
+        String sep = "?";
+        if (page != null) {
+            path.append(sep).append("page=").append(page);
+            sep = "&";
+        }
+        if (size != null) {
+            path.append(sep).append("size=").append(size);
+        }
+        return sendAsync("GET", path.toString(), null, MovementHistoryListResponse.class);
+    }
+
+    public CompletableFuture<MovementHistoryListResponse> searchMovements(
+            Long assetId,
+            InventoryMovementEventType eventType,
+            Long custodianUserId,
+            Integer page,
+            Integer size
+    ) {
+        StringBuilder path = new StringBuilder("/api/v1/inventory/movements");
+        String sep = "?";
+        if (assetId != null) {
+            path.append(sep).append("assetId=").append(assetId);
+            sep = "&";
+        }
+        if (eventType != null) {
+            path.append(sep).append("eventType=").append(eventType.name());
+            sep = "&";
+        }
+        if (custodianUserId != null) {
+            path.append(sep).append("custodianUserId=").append(custodianUserId);
+            sep = "&";
+        }
+        if (page != null) {
+            path.append(sep).append("page=").append(page);
+            sep = "&";
+        }
+        if (size != null) {
+            path.append(sep).append("size=").append(size);
+        }
+        return sendAsync("GET", path.toString(), null, MovementHistoryListResponse.class);
+    }
+
+    public CompletableFuture<PairedStockMovementResponse> moveStockLocation(
+            long bucketId,
+            MoveStockLocationRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/inventory/stock-buckets/" + bucketId + "/location-move",
+                request, PairedStockMovementResponse.class);
+    }
+
+    public CompletableFuture<PairedStockMovementResponse> transferStock(StockTransferRequest request) {
+        return sendAsync("POST", "/api/v1/inventory/stock-transfers", request, PairedStockMovementResponse.class);
+    }
+
+    public CompletableFuture<PairedStockMovementResponse> returnStockToCentralPool(StockReturnRequest request) {
+        return sendAsync("POST", "/api/v1/inventory/stock-returns", request, PairedStockMovementResponse.class);
+    }
+
+    // --- M05 Interdepartmental Asset Transfers ---
+
+    public CompletableFuture<AssetTransferListResponse> listTransfers(
+            TransferStatus status,
+            TransferMode transferMode,
+            boolean overdueOnly,
+            Long sourceDepartmentId,
+            Long destinationDepartmentId,
+            Integer page,
+            Integer size
+    ) {
+        StringBuilder path = new StringBuilder("/api/v1/inventory/transfers");
+        String sep = "?";
+        if (status != null) {
+            path.append(sep).append("status=").append(status.name());
+            sep = "&";
+        }
+        if (transferMode != null) {
+            path.append(sep).append("transferMode=").append(transferMode.name());
+            sep = "&";
+        }
+        if (overdueOnly) {
+            path.append(sep).append("overdueOnly=true");
+            sep = "&";
+        }
+        if (sourceDepartmentId != null) {
+            path.append(sep).append("sourceDepartmentId=").append(sourceDepartmentId);
+            sep = "&";
+        }
+        if (destinationDepartmentId != null) {
+            path.append(sep).append("destinationDepartmentId=").append(destinationDepartmentId);
+            sep = "&";
+        }
+        if (page != null) {
+            path.append(sep).append("page=").append(page);
+            sep = "&";
+        }
+        if (size != null) {
+            path.append(sep).append("size=").append(size);
+        }
+        return sendAsync("GET", path.toString(), null, AssetTransferListResponse.class);
+    }
+
+    public CompletableFuture<AssetTransferDetailDto> getTransferDetail(long transferId) {
+        return sendAsync("GET", "/api/v1/inventory/transfers/" + transferId, null, AssetTransferDetailDto.class);
+    }
+
+    public CompletableFuture<AssetTransferDto> createTransfer(CreateAssetTransferRequest request) {
+        return sendAsync("POST", "/api/v1/inventory/transfers", request, AssetTransferDto.class);
+    }
+
+    public CompletableFuture<AssetTransferDetailDto> approveTransfer(long transferId, TransferDecisionRequest request) {
+        return sendAsync("POST", "/api/v1/inventory/transfers/" + transferId + "/approve",
+                request, AssetTransferDetailDto.class);
+    }
+
+    public CompletableFuture<AssetTransferDetailDto> rejectTransfer(long transferId, TransferDecisionRequest request) {
+        return sendAsync("POST", "/api/v1/inventory/transfers/" + transferId + "/reject",
+                request, AssetTransferDetailDto.class);
+    }
+
+    public CompletableFuture<AssetTransferDetailDto> cancelTransfer(long transferId, CancelTransferRequest request) {
+        return sendAsync("POST", "/api/v1/inventory/transfers/" + transferId + "/cancel",
+                request, AssetTransferDetailDto.class);
+    }
+
+    public CompletableFuture<AssetTransferDetailDto> dispatchTransfer(long transferId, DispatchTransferRequest request) {
+        return sendAsync("POST", "/api/v1/inventory/transfers/" + transferId + "/dispatch",
+                request, AssetTransferDetailDto.class);
+    }
+
+    public CompletableFuture<AssetTransferDetailDto> acceptTransfer(long transferId, AcceptTransferRequest request) {
+        return sendAsync("POST", "/api/v1/inventory/transfers/" + transferId + "/accept",
+                request, AssetTransferDetailDto.class);
+    }
+
+    public CompletableFuture<AssetTransferDetailDto> returnTransfer(long transferId, ReturnTransferRequest request) {
+        return sendAsync("POST", "/api/v1/inventory/transfers/" + transferId + "/return",
+                request, AssetTransferDetailDto.class);
+    }
+
+    public CompletableFuture<AssetTransferDetailDto> closeTransferReturn(
+            long transferId,
+            CloseTransferReturnRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/inventory/transfers/" + transferId + "/close-return",
+                request, AssetTransferDetailDto.class);
+    }
+
+    public CompletableFuture<AssetTransferDetailDto> requestTransferConversion(
+            long transferId,
+            ConvertTransferRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/inventory/transfers/" + transferId + "/convert-to-permanent",
+                request, AssetTransferDetailDto.class);
+    }
+
+    public CompletableFuture<AssetTransferDetailDto> decideTransferConversion(
+            long transferId,
+            TransferDecisionRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/inventory/transfers/" + transferId + "/conversion-decisions",
+                request, AssetTransferDetailDto.class);
     }
 
     public <T> CompletableFuture<T> sendAsync(
