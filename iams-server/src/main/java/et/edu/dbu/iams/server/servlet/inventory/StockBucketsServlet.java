@@ -1,5 +1,7 @@
 package et.edu.dbu.iams.server.servlet.inventory;
 
+import et.edu.dbu.iams.contracts.MoveStockLocationRequest;
+import et.edu.dbu.iams.contracts.PairedStockMovementResponse;
 import et.edu.dbu.iams.contracts.QuantityStockBucketListResponse;
 import et.edu.dbu.iams.contracts.StockLedgerListResponse;
 import et.edu.dbu.iams.contracts.StockMovementType;
@@ -18,8 +20,9 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Resource servlet routing {@code /api/v1/inventory/stock-buckets} and
- * {@code /api/v1/inventory/stock-buckets/{bucketId}/ledger}.
+ * Resource servlet routing {@code /api/v1/inventory/stock-buckets},
+ * {@code /api/v1/inventory/stock-buckets/{bucketId}/ledger}, and
+ * {@code /api/v1/inventory/stock-buckets/{bucketId}/location-move}.
  */
 public class StockBucketsServlet extends BaseApiServlet {
 
@@ -61,6 +64,38 @@ public class StockBucketsServlet extends BaseApiServlet {
             StockLedgerListResponse ledger = services.inventoryQueryService().getBucketLedger(
                     principal, bucketId, movementType, sortAsc, page, size, requestId(req));
             writeJson(resp, HttpServletResponse.SC_OK, ledger);
+            return;
+        }
+
+        if (segments.length == 2 && "location-move".equals(segments[1])) {
+            ServletSupport.parsePositiveId(segments[0], "bucketId");
+            writeMethodNotAllowed(req, resp);
+            return;
+        }
+
+        throw ApiException.notFound("The requested quantity stock resource does not exist.");
+    }
+
+    @Override
+    protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        String[] segments = InventoryServletParams.extractSegments(req, "/api/v1/inventory/stock-buckets");
+        ServerServices services = ServletSupport.requireServices(req);
+        AuthenticatedPrincipal principal = ServletSupport.requirePrincipal(req);
+
+        if (segments.length == 2 && "location-move".equals(segments[1])) {
+            long bucketId = ServletSupport.parsePositiveId(segments[0], "bucketId");
+            MoveStockLocationRequest payload = readJson(req, MoveStockLocationRequest.class);
+            PairedStockMovementResponse moved = services.inventoryMovementService()
+                    .moveStockLocation(principal, bucketId, payload, requestId(req));
+            writeJson(resp, HttpServletResponse.SC_OK, moved);
+            return;
+        }
+
+        if (segments.length == 0 || (segments.length == 2 && "ledger".equals(segments[1]))) {
+            if (segments.length == 2) {
+                ServletSupport.parsePositiveId(segments[0], "bucketId");
+            }
+            writeMethodNotAllowed(req, resp);
             return;
         }
 

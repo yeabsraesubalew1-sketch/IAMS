@@ -206,6 +206,46 @@
     </servlet-mapping>
 
     <servlet>
+        <servlet-name>InventoryAllocationsServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.inventory.InventoryAllocationsServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>InventoryAllocationsServlet</servlet-name>
+        <url-pattern>/api/v1/inventory/allocations</url-pattern>
+        <url-pattern>/api/v1/inventory/allocations/*</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
+        <servlet-name>StockMovementsServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.inventory.StockMovementsServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>StockMovementsServlet</servlet-name>
+        <url-pattern>/api/v1/inventory/stock-allocations</url-pattern>
+        <url-pattern>/api/v1/inventory/stock-transfers</url-pattern>
+        <url-pattern>/api/v1/inventory/stock-returns</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
+        <servlet-name>InventoryMovementsServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.inventory.InventoryMovementsServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>InventoryMovementsServlet</servlet-name>
+        <url-pattern>/api/v1/inventory/movements</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
+        <servlet-name>AssetTransfersServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.inventory.AssetTransfersServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>AssetTransfersServlet</servlet-name>
+        <url-pattern>/api/v1/inventory/transfers</url-pattern>
+        <url-pattern>/api/v1/inventory/transfers/*</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
         <servlet-name>ApiNotFoundServlet</servlet-name>
         <servlet-class>et.edu.dbu.iams.server.servlet.ApiNotFoundServlet</servlet-class>
     </servlet>

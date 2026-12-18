@@ -62,11 +62,18 @@ import et.edu.dbu.iams.server.inventory.JdbcInventoryAssetLifecycleGateway;
 import et.edu.dbu.iams.server.inventory.JdbcLocationInventoryReferenceQuery;
 import et.edu.dbu.iams.server.inventory.JdbcStockLedgerGateway;
 import et.edu.dbu.iams.server.inventory.QuantityStockRepository;
+import et.edu.dbu.iams.server.movement.AllocationService;
+import et.edu.dbu.iams.server.movement.AssetTransferRepository;
+import et.edu.dbu.iams.server.movement.BulkAllocationRepository;
+import et.edu.dbu.iams.server.movement.InventoryMovementService;
 import et.edu.dbu.iams.server.movement.JdbcDispatchedTransferCustodyQuery;
 import et.edu.dbu.iams.server.movement.JdbcM05DeactivationTransferGuard;
 import et.edu.dbu.iams.server.movement.JdbcM05DepartmentCustodyReferenceQuery;
 import et.edu.dbu.iams.server.movement.JdbcM05DepartmentInventoryReferenceQuery;
 import et.edu.dbu.iams.server.movement.JdbcM05MandatoryCustodianChangeGuardQuery;
+import et.edu.dbu.iams.server.movement.M05CodeSequenceRepository;
+import et.edu.dbu.iams.server.movement.MovementHistoryRepository;
+import et.edu.dbu.iams.server.movement.TransferWorkflowService;
 import et.edu.dbu.iams.server.organization.DepartmentRepository;
 import et.edu.dbu.iams.server.organization.DepartmentService;
 import et.edu.dbu.iams.server.organization.LocationRepository;
@@ -107,7 +114,10 @@ public record ServerServices(
         InventoryAssetLifecycleGateway inventoryAssetLifecycleGateway,
         StockLedgerGateway stockLedgerGateway,
         InventoryRegistrationService inventoryRegistrationService,
-        InventoryQueryService inventoryQueryService
+        InventoryQueryService inventoryQueryService,
+        AllocationService allocationService,
+        InventoryMovementService inventoryMovementService,
+        TransferWorkflowService transferWorkflowService
 ) {
     public ServerServices(
             TransactionManager transactionManager,
@@ -232,7 +242,163 @@ public record ServerServices(
                         acquisitionRegistrationGateway, authorizationService, auditWriter, Clock.systemUTC()),
                 new InventoryQueryService(
                         transactionManager, new IndividualAssetRepository(),
-                        new QuantityStockRepository(), authorizationService)
+                        new QuantityStockRepository(), authorizationService),
+                new AllocationService(
+                        transactionManager,
+                        new M05CodeSequenceRepository(),
+                        new BulkAllocationRepository(),
+                        new MovementHistoryRepository(),
+                        new IndividualAssetRepository(),
+                        new QuantityStockRepository(),
+                        new JdbcInventoryAssetLifecycleGateway(
+                                new IndividualAssetRepository(),
+                                new LocationRepository(),
+                                new UserAccountRepository(),
+                                new DepartmentRepository(),
+                                new AssetCategoryRepository(),
+                                new AssetTypeRepository()),
+                        new JdbcStockLedgerGateway(
+                                new QuantityStockRepository(),
+                                new LocationRepository(),
+                                new UserAccountRepository(),
+                                new AssetCategoryRepository(),
+                                new AssetTypeRepository(),
+                                new DepartmentRepository()),
+                        new UserRoleRepository(),
+                        new UserMembershipRepository(),
+                        authorizationService,
+                        auditWriter,
+                        Clock.systemUTC(),
+                        java.time.ZoneId.of(ServerConfig.DEFAULT_TIMEZONE)),
+                new InventoryMovementService(
+                        transactionManager,
+                        new MovementHistoryRepository(),
+                        new IndividualAssetRepository(),
+                        new QuantityStockRepository(),
+                        new JdbcInventoryAssetLifecycleGateway(
+                                new IndividualAssetRepository(),
+                                new LocationRepository(),
+                                new UserAccountRepository(),
+                                new DepartmentRepository(),
+                                new AssetCategoryRepository(),
+                                new AssetTypeRepository()),
+                        new JdbcStockLedgerGateway(
+                                new QuantityStockRepository(),
+                                new LocationRepository(),
+                                new UserAccountRepository(),
+                                new AssetCategoryRepository(),
+                                new AssetTypeRepository(),
+                                new DepartmentRepository()),
+                        new UserRoleRepository(),
+                        new UserMembershipRepository(),
+                        authorizationService,
+                        auditWriter,
+                        Clock.systemUTC()),
+                new TransferWorkflowService(
+                        transactionManager,
+                        new M05CodeSequenceRepository(),
+                        new AssetTransferRepository(),
+                        new MovementHistoryRepository(),
+                        new JdbcInventoryAssetLifecycleGateway(
+                                new IndividualAssetRepository(),
+                                new LocationRepository(),
+                                new UserAccountRepository(),
+                                new DepartmentRepository(),
+                                new AssetCategoryRepository(),
+                                new AssetTypeRepository()),
+                        new UserRoleRepository(),
+                        new UserMembershipRepository(),
+                        authorizationService,
+                        auditWriter,
+                        Clock.systemUTC(),
+                        java.time.ZoneId.of(ServerConfig.DEFAULT_TIMEZONE))
+        );
+    }
+
+    public ServerServices(
+            TransactionManager transactionManager,
+            AuditWriter auditWriter,
+            AuthorizationDenialRecorder denialRecorder,
+            AuthorizationService authorizationService,
+            SessionService sessionService,
+            AuthenticationService authenticationService,
+            BootstrapService bootstrapService,
+            SystemPolicyRepository policyRepository,
+            UserAccountService userAccountService,
+            AccountLifecycleService accountLifecycleService,
+            DepartmentService departmentService,
+            LocationService locationService,
+            AssetCategoryService assetCategoryService,
+            AssetTypeService assetTypeService,
+            AcquisitionService acquisitionService,
+            AcquisitionRegistrationGateway acquisitionRegistrationGateway,
+            CorrectionAdjustmentService correctionAdjustmentService,
+            InventoryAssetLifecycleGateway inventoryAssetLifecycleGateway,
+            StockLedgerGateway stockLedgerGateway,
+            InventoryRegistrationService inventoryRegistrationService,
+            InventoryQueryService inventoryQueryService
+    ) {
+        this(
+                transactionManager,
+                auditWriter,
+                denialRecorder,
+                authorizationService,
+                sessionService,
+                authenticationService,
+                bootstrapService,
+                policyRepository,
+                userAccountService,
+                accountLifecycleService,
+                departmentService,
+                locationService,
+                assetCategoryService,
+                assetTypeService,
+                acquisitionService,
+                acquisitionRegistrationGateway,
+                correctionAdjustmentService,
+                inventoryAssetLifecycleGateway,
+                stockLedgerGateway,
+                inventoryRegistrationService,
+                inventoryQueryService,
+                new AllocationService(
+                        transactionManager,
+                        new M05CodeSequenceRepository(),
+                        new BulkAllocationRepository(),
+                        new MovementHistoryRepository(),
+                        new IndividualAssetRepository(),
+                        new QuantityStockRepository(),
+                        inventoryAssetLifecycleGateway,
+                        stockLedgerGateway,
+                        new UserRoleRepository(),
+                        new UserMembershipRepository(),
+                        authorizationService,
+                        auditWriter,
+                        Clock.systemUTC(),
+                        java.time.ZoneId.of(ServerConfig.DEFAULT_TIMEZONE)),
+                new InventoryMovementService(
+                        transactionManager,
+                        new MovementHistoryRepository(),
+                        new IndividualAssetRepository(),
+                        new QuantityStockRepository(),
+                        inventoryAssetLifecycleGateway,
+                        stockLedgerGateway,
+                        new UserRoleRepository(),
+                        new UserMembershipRepository(),
+                        authorizationService,
+                        auditWriter,
+                        Clock.systemUTC()),
+                new TransferWorkflowService(
+                        transactionManager,
+                        new M05CodeSequenceRepository(),
+                        new AssetTransferRepository(),
+                        new MovementHistoryRepository(),
+                        inventoryAssetLifecycleGateway,
+                        new UserRoleRepository(),
+                        new UserMembershipRepository(),
+                        authorizationService,
+                        auditWriter,
+                        Clock.systemUTC(),
+                        java.time.ZoneId.of(ServerConfig.DEFAULT_TIMEZONE))
         );
     }
 
@@ -577,6 +743,53 @@ public record ServerServices(
                 authorizationService
         );
 
+        M05CodeSequenceRepository m05CodeSequenceRepository = new M05CodeSequenceRepository();
+        BulkAllocationRepository bulkAllocationRepository = new BulkAllocationRepository();
+        MovementHistoryRepository movementHistoryRepository = new MovementHistoryRepository();
+        AssetTransferRepository assetTransferRepository = new AssetTransferRepository();
+        AllocationService allocationService = new AllocationService(
+                txManager,
+                m05CodeSequenceRepository,
+                bulkAllocationRepository,
+                movementHistoryRepository,
+                individualAssetRepository,
+                quantityStockRepository,
+                inventoryAssetLifecycleGateway,
+                stockLedgerGateway,
+                roleRepository,
+                membershipRepository,
+                authorizationService,
+                auditWriter,
+                clock,
+                config.institutionalTimezone()
+        );
+        InventoryMovementService inventoryMovementService = new InventoryMovementService(
+                txManager,
+                movementHistoryRepository,
+                individualAssetRepository,
+                quantityStockRepository,
+                inventoryAssetLifecycleGateway,
+                stockLedgerGateway,
+                roleRepository,
+                membershipRepository,
+                authorizationService,
+                auditWriter,
+                clock
+        );
+        TransferWorkflowService transferWorkflowService = new TransferWorkflowService(
+                txManager,
+                m05CodeSequenceRepository,
+                assetTransferRepository,
+                movementHistoryRepository,
+                inventoryAssetLifecycleGateway,
+                roleRepository,
+                membershipRepository,
+                authorizationService,
+                auditWriter,
+                clock,
+                config.institutionalTimezone()
+        );
+
         return new ServerServices(
                 txManager,
                 auditWriter,
@@ -598,7 +811,10 @@ public record ServerServices(
                 inventoryAssetLifecycleGateway,
                 stockLedgerGateway,
                 inventoryRegistrationService,
-                inventoryQueryService
+                inventoryQueryService,
+                allocationService,
+                inventoryMovementService,
+                transferWorkflowService
         );
     }
 }

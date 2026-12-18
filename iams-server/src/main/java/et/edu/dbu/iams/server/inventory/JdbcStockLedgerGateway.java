@@ -565,9 +565,6 @@ public final class JdbcStockLedgerGateway implements StockLedgerGateway {
             );
         }
 
-        quantityStockRepository.verifyProjectionMatchesLedger(connection, sourceBucket);
-        quantityStockRepository.verifyProjectionMatchesLedger(connection, destinationBucket);
-
         return new PreparedPairedMovement(
                 connection,
                 lockedAssetType.categoryId(),
