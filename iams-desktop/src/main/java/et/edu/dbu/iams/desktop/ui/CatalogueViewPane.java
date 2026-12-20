@@ -109,7 +109,7 @@ public final class CatalogueViewPane {
         container.setPadding(new Insets(20));
         container.getStyleClass().add("content-card");
 
-        Label heading = new Label("Asset Catalogue — Categories & Asset Types");
+        Label heading = new Label("Asset Catalogue - Categories & Asset Types");
         heading.getStyleClass().add("section-heading");
 
         Label intro = new Label("Manage institutional asset categories and equipment/resource definitions. "

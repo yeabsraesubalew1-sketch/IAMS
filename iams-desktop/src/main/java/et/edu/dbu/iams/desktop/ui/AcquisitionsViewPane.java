@@ -246,7 +246,7 @@ public final class AcquisitionsViewPane {
         corrSubmitPanel.setPadding(new Insets(12));
         corrSubmitPanel.getStyleClass().add("form-panel");
 
-        Label corrHeading = new Label("Audited Corrections (OD-M03-07)");
+        Label corrHeading = new Label("Audited Corrections");
         corrHeading.getStyleClass().add("form-heading");
 
         newAcqDatePicker = new DatePicker(LocalDate.now());

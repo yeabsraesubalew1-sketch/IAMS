@@ -168,7 +168,7 @@ public final class InventoryViewPane {
         // --- Registration & Stock Receipt Forms ---
         registrationSection = new VBox(12);
         registrationSection.getStyleClass().add("card-box");
-        Label regHeading = new Label("Central Institutional Pool Registration (From M03 Acquisition Line)");
+        Label regHeading = new Label("Central Institutional Pool Registration (From Acquisition Line)");
         regHeading.getStyleClass().add("card-title");
 
         indAcquisitionIdField = new TextField();

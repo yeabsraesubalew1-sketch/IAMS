@@ -97,7 +97,7 @@ public final class AllocationsViewPane {
         VBox container = new VBox(14);
         container.setPadding(new Insets(16));
 
-        Label heading = new Label("M05 Allocation Management (Central Pool to Department)");
+        Label heading = new Label("Allocation Management (Central Pool to Department)");
         heading.getStyleClass().add("section-heading");
 
         // --- Batch Listing Card ---
@@ -160,7 +160,7 @@ public final class AllocationsViewPane {
         formsCard.getStyleClass().add("content-card");
         formsCard.setPadding(new Insets(14));
 
-        Label indHeading = new Label("Allocate Individual Assets (Atomic Batch — All or Nothing)");
+        Label indHeading = new Label("Allocate Individual Assets (Atomic Batch - All or Nothing)");
         indHeading.getStyleClass().add("form-heading");
         indBatchCodeField = new TextField();
         indBatchCodeField.setPromptText("Optional Batch Code (auto-generated if blank)");
@@ -338,7 +338,7 @@ public final class AllocationsViewPane {
                         if (err != null) {
                             DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
                             batchDetailSummaryLabel.setText(
-                                    "Last allocation batch aborted atomically — no items were partially allocated.");
+                                    "Last allocation batch aborted atomically - no items were partially allocated.");
                         } else {
                             BulkAllocationBatchSummaryDto b = res.batch();
                             DesktopErrorSupport.applySuccessFeedback(

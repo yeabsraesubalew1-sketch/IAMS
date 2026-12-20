@@ -78,6 +78,9 @@ import et.edu.dbu.iams.contracts.PatchAcquisitionLineRequest;
 import et.edu.dbu.iams.contracts.PatchAcquisitionRequest;
 import et.edu.dbu.iams.contracts.QuantityStockBucketListResponse;
 import et.edu.dbu.iams.contracts.ReadyHealthResponse;
+import et.edu.dbu.iams.contracts.UpdateDepartmentsRequest;
+import et.edu.dbu.iams.contracts.UpdateInventoryScopeRequest;
+import et.edu.dbu.iams.contracts.UpdateRolesRequest;
 import et.edu.dbu.iams.contracts.RecordDeliveryRequest;
 import et.edu.dbu.iams.contracts.RecordStockReceiptRequest;
 import et.edu.dbu.iams.contracts.RecordStockReceiptResponse;
@@ -221,6 +224,18 @@ public final class IamsHttpClient {
 
     public CompletableFuture<UserSummaryDto> createUser(CreateUserRequest request) {
         return sendAsync("POST", "/api/v1/users", request, UserSummaryDto.class);
+    }
+
+    public CompletableFuture<UserSummaryDto> updateUserRoles(long userId, UpdateRolesRequest request) {
+        return sendAsync("PUT", "/api/v1/users/" + userId + "/roles", request, UserSummaryDto.class);
+    }
+
+    public CompletableFuture<UserSummaryDto> updateUserDepartments(long userId, UpdateDepartmentsRequest request) {
+        return sendAsync("PUT", "/api/v1/users/" + userId + "/departments", request, UserSummaryDto.class);
+    }
+
+    public CompletableFuture<UserSummaryDto> updateUserInventoryScope(long userId, UpdateInventoryScopeRequest request) {
+        return sendAsync("PUT", "/api/v1/users/" + userId + "/inventory-scope", request, UserSummaryDto.class);
     }
 
     public CompletableFuture<UserSummaryDto> activateUser(long userId, String reason) {

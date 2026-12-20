@@ -1,0 +1,635 @@
+package et.edu.dbu.iams.desktop.ui;
+
+import et.edu.dbu.iams.contracts.AccountStatus;
+import et.edu.dbu.iams.contracts.AffiliationCode;
+import et.edu.dbu.iams.contracts.AuthPolicyUpdateRequest;
+import et.edu.dbu.iams.contracts.DepartmentDto;
+import et.edu.dbu.iams.contracts.InventoryScopeDto;
+import et.edu.dbu.iams.contracts.InventoryScopeMode;
+import et.edu.dbu.iams.contracts.OperationalRoleCode;
+import et.edu.dbu.iams.contracts.OrganizationStatus;
+import et.edu.dbu.iams.contracts.UpdateDepartmentsRequest;
+import et.edu.dbu.iams.contracts.UpdateInventoryScopeRequest;
+import et.edu.dbu.iams.contracts.UpdateRolesRequest;
+import et.edu.dbu.iams.contracts.UserSummaryDto;
+import et.edu.dbu.iams.contracts.CreateUserRequest;
+import et.edu.dbu.iams.desktop.http.IamsHttpClient;
+import javafx.beans.property.SimpleStringProperty;
+import javafx.collections.FXCollections;
+import javafx.collections.ObservableList;
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
+import javafx.scene.Node;
+import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
+import javafx.scene.control.ComboBox;
+import javafx.scene.control.Label;
+import javafx.scene.control.PasswordField;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
+import javafx.scene.control.TableCell;
+import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableView;
+import javafx.scene.control.TextField;
+import javafx.scene.layout.FlowPane;
+import javafx.scene.layout.GridPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.VBox;
+
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
+
+/**
+ * Full User Governance workspace: structured directory table, Create User with role presets,
+ * Update Roles / Departments / Scope, account lifecycle, and session inactivity policy.
+ */
+public class UsersGovernanceViewPane {
+
+    private record RolePreset(
+            String label,
+            Set<OperationalRoleCode> roles,
+            boolean institutionWideScope
+    ) {
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
+    private static final List<RolePreset> PRESETS = List.of(
+            new RolePreset("Requester (Department)", Set.of(OperationalRoleCode.REQUESTER), false),
+            new RolePreset("Department Supervisor", Set.of(OperationalRoleCode.DEPARTMENT_SUPERVISOR), false),
+            new RolePreset("Asset Custodian", Set.of(OperationalRoleCode.ASSET_CUSTODIAN), false),
+            new RolePreset("Asset Manager (Institution-Wide)", Set.of(OperationalRoleCode.ASSET_MANAGER), true),
+            new RolePreset("Technician", Set.of(OperationalRoleCode.TECHNICIAN), false),
+            new RolePreset("Inspector", Set.of(OperationalRoleCode.INSPECTOR), false),
+            new RolePreset("Institutional Administrator", Set.of(OperationalRoleCode.INSTITUTIONAL_ADMINISTRATOR), false),
+            new RolePreset("Dept Lead (Requester + Supervisor)",
+                    Set.of(OperationalRoleCode.REQUESTER, OperationalRoleCode.DEPARTMENT_SUPERVISOR), false),
+            new RolePreset("Multi-Role Tester (Req + Sup + Asset Mgr)",
+                    Set.of(OperationalRoleCode.REQUESTER, OperationalRoleCode.DEPARTMENT_SUPERVISOR,
+                            OperationalRoleCode.ASSET_MANAGER), true),
+            new RolePreset("Custom Combination", Set.of(), false)
+    );
+
+    private final Consumer<String> loadingStart;
+    private final Consumer<String> loadingEnd;
+    private final ScrollPane rootScroll;
+    private final Label feedbackLabel = new Label();
+    private final TextField searchField = new TextField();
+    private final ObservableList<UserSummaryDto> userRows = FXCollections.observableArrayList();
+    private final TableView<UserSummaryDto> userTable = new TableView<>(userRows);
+    private final TextField lifecycleReasonField = new TextField();
+    private final TextField policyTimeoutField = new TextField();
+
+    // Create User controls
+    private final TextField newPersonIdField = new TextField();
+    private final TextField newUsernameField = new TextField();
+    private final TextField newEmailField = new TextField();
+    private final TextField newDisplayNameField = new TextField();
+    private final PasswordField newPasswordField = new PasswordField();
+    private final ComboBox<RolePreset> createPresetCombo = new ComboBox<>();
+    private final Map<OperationalRoleCode, CheckBox> createRoleBoxes = new EnumMap<>(OperationalRoleCode.class);
+    private final Map<AffiliationCode, CheckBox> createAffilBoxes = new EnumMap<>(AffiliationCode.class);
+    private final FlowPane createDeptPane = new FlowPane(10, 6);
+    private final Map<Long, CheckBox> createDeptBoxes = new LinkedHashMap<>();
+    private final ComboBox<InventoryScopeMode> createScopeMode = new ComboBox<>();
+
+    // Update Roles & Access controls
+    private final Label editTargetLabel = new Label("Select a user from the Directory tab first.");
+    private final ComboBox<RolePreset> editPresetCombo = new ComboBox<>();
+    private final Map<OperationalRoleCode, CheckBox> editRoleBoxes = new EnumMap<>(OperationalRoleCode.class);
+    private final FlowPane editDeptPane = new FlowPane(10, 6);
+    private final Map<Long, CheckBox> editDeptBoxes = new LinkedHashMap<>();
+    private final ComboBox<InventoryScopeMode> editScopeMode = new ComboBox<>();
+    private final TextField editReasonField = new TextField();
+    private UserSummaryDto selectedUser;
+
+    private IamsHttpClient httpClient;
+    private boolean canManage;
+
+    public UsersGovernanceViewPane(Consumer<String> loadingStart, Consumer<String> loadingEnd) {
+        this.loadingStart = loadingStart;
+        this.loadingEnd = loadingEnd;
+
+        VBox root = new VBox(12);
+        root.setPadding(new Insets(20));
+        root.getStyleClass().add("content-card");
+
+        Label heading = new Label("Users & Governance");
+        heading.getStyleClass().add("section-heading");
+        Label sub = new Label("Manage accounts, combine roles using presets, configure department scopes, and set session policy.");
+        sub.getStyleClass().add("muted-text");
+        feedbackLabel.setWrapText(true);
+
+        TabPane tabs = new TabPane(
+                buildDirectoryTab(),
+                buildCreateUserTab(),
+                buildUpdateRolesTab(),
+                buildPolicyTab()
+        );
+        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        VBox.setVgrow(tabs, Priority.ALWAYS);
+
+        root.getChildren().addAll(heading, sub, feedbackLabel, tabs);
+        rootScroll = new ScrollPane(root);
+        rootScroll.setFitToWidth(true);
+    }
+
+    public Node getView() {
+        return rootScroll;
+    }
+
+    public void setHttpClient(IamsHttpClient httpClient) {
+        this.httpClient = httpClient;
+    }
+
+    public void setCanManage(boolean canManage) {
+        this.canManage = canManage;
+    }
+
+    public void refreshAllAsync() {
+        if (httpClient == null) return;
+        refreshUsersAsync();
+        httpClient.listDepartments(null, OrganizationStatus.ACTIVE).handle((resp, err) -> {
+            DesktopErrorSupport.runOnFxThread(() -> {
+                if (err == null && resp != null) {
+                    rebuildDepartmentCheckboxes(resp.departments());
+                }
+            });
+            return null;
+        });
+    }
+
+    private void refreshUsersAsync() {
+        if (httpClient == null) return;
+        loadingStart.accept("Loading user accounts...");
+        httpClient.listUsers(searchField.getText()).handle((resp, err) -> {
+            DesktopErrorSupport.runOnFxThread(() -> {
+                if (err != null) {
+                    DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, err);
+                } else {
+                    userRows.setAll(resp.users());
+                    if (selectedUser != null) {
+                        resp.users().stream()
+                                .filter(u -> u.userId() == selectedUser.userId())
+                                .findFirst()
+                                .ifPresent(this::populateEditForm);
+                    }
+                }
+                loadingEnd.accept("Users loaded.");
+            });
+            return null;
+        });
+    }
+
+    private Tab buildDirectoryTab() {
+        VBox box = new VBox(10);
+        box.setPadding(new Insets(12));
+
+        searchField.setPromptText("Search by username, email, or person ID...");
+        Button searchBtn = new Button("Search");
+        searchBtn.getStyleClass().add("action-button");
+        searchBtn.setOnAction(e -> refreshUsersAsync());
+        HBox searchRow = new HBox(8, searchField, searchBtn);
+        HBox.setHgrow(searchField, Priority.ALWAYS);
+
+        userTable.setPrefHeight(290);
+        userTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+
+        TableColumn<UserSummaryDto, String> idCol = col("ID", u -> String.valueOf(u.userId()));
+        idCol.setMaxWidth(65);
+        TableColumn<UserSummaryDto, String> statusCol = new TableColumn<>("Status");
+        statusCol.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().accountStatus().name()));
+        statusCol.setCellFactory(tc -> new TableCell<>() {
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setGraphic(null);
+                    setText(null);
+                } else {
+                    Label pill = new Label(item);
+                    pill.getStyleClass().addAll("pill-badge",
+                            AccountStatus.ACTIVE.name().equals(item) ? "pill-active" : "pill-deactivated");
+                    setGraphic(pill);
+                    setText(null);
+                    setAlignment(Pos.CENTER_LEFT);
+                }
+            }
+        });
+        statusCol.setMaxWidth(120);
+
+        userTable.getColumns().addAll(List.of(
+                idCol,
+                col("Person ID", UserSummaryDto::institutionalPersonId),
+                col("Username", UserSummaryDto::username),
+                col("Display Name", UserSummaryDto::displayName),
+                statusCol,
+                col("Roles", u -> u.roles().stream().map(OperationalRoleCode::displayName).collect(Collectors.joining(", "))),
+                col("Depts", u -> u.departmentIds().isEmpty() ? "-" : u.departmentIds().toString())
+        ));
+        userTable.getSelectionModel().selectedItemProperty().addListener((obs, old, sel) -> {
+            if (sel != null) {
+                populateEditForm(sel);
+            }
+        });
+
+        lifecycleReasonField.setPromptText("Audit reason for activation or deactivation...");
+        Button activateBtn = new Button("Activate Selected");
+        activateBtn.getStyleClass().add("action-button");
+        activateBtn.setOnAction(e -> runLifecycle(true));
+        Button deactivateBtn = new Button("Deactivate Selected");
+        deactivateBtn.getStyleClass().add("danger-button");
+        deactivateBtn.setOnAction(e -> runLifecycle(false));
+        HBox lifeRow = new HBox(8, lifecycleReasonField, activateBtn, deactivateBtn);
+        HBox.setHgrow(lifecycleReasonField, Priority.ALWAYS);
+
+        box.getChildren().addAll(searchRow, userTable, lifeRow);
+        return new Tab("Directory & Lifecycle", box);
+    }
+
+    private Tab buildCreateUserTab() {
+        VBox box = new VBox(12);
+        box.setPadding(new Insets(14));
+
+        GridPane grid = new GridPane();
+        grid.setHgap(12);
+        grid.setVgap(10);
+
+        newPersonIdField.setPromptText("e.g. DBU-REQ-101");
+        newUsernameField.setPromptText("3-64 chars, e.g. abel_cs");
+        newEmailField.setPromptText("abel@dbu.edu.et");
+        newDisplayNameField.setPromptText("Abel Tadesse");
+        newPasswordField.setPromptText("Minimum 12 characters");
+
+        grid.add(new Label("Person ID"), 0, 0);
+        grid.add(newPersonIdField, 1, 0);
+        grid.add(new Label("Username"), 2, 0);
+        grid.add(newUsernameField, 3, 0);
+        grid.add(new Label("Email"), 0, 1);
+        grid.add(newEmailField, 1, 1);
+        grid.add(new Label("Display Name"), 2, 1);
+        grid.add(newDisplayNameField, 3, 1);
+        grid.add(new Label("Initial Password"), 0, 2);
+        grid.add(newPasswordField, 1, 2);
+
+        createPresetCombo.setItems(FXCollections.observableArrayList(PRESETS));
+        createPresetCombo.setPrefWidth(290);
+        createPresetCombo.setPromptText("Pick a role preset to auto-select...");
+        createPresetCombo.setOnAction(e -> applyPreset(createPresetCombo.getValue(), createRoleBoxes, createScopeMode));
+        grid.add(new Label("Role Preset"), 2, 2);
+        grid.add(createPresetCombo, 3, 2);
+
+        FlowPane affilPane = new FlowPane(12, 6);
+        for (AffiliationCode aff : AffiliationCode.values()) {
+            CheckBox cb = new CheckBox(aff.name());
+            if (aff == AffiliationCode.EMPLOYEE) cb.setSelected(true);
+            createAffilBoxes.put(aff, cb);
+            affilPane.getChildren().add(cb);
+        }
+
+        FlowPane rolePane = new FlowPane(12, 8);
+        for (OperationalRoleCode role : OperationalRoleCode.values()) {
+            CheckBox cb = new CheckBox(role.displayName());
+            createRoleBoxes.put(role, cb);
+            rolePane.getChildren().add(cb);
+        }
+
+        createScopeMode.setItems(FXCollections.observableArrayList(InventoryScopeMode.values()));
+        createScopeMode.setValue(InventoryScopeMode.INSTITUTION_WIDE);
+
+        Button createBtn = new Button("Create User Account");
+        createBtn.getStyleClass().add("action-button");
+        createBtn.setOnAction(e -> submitCreateUser());
+
+        createPresetCombo.getSelectionModel().selectFirst();
+
+        VBox roleBox = new VBox(8,
+                new Label("Roles (auto-selected from preset, freely adjustable):"),
+                rolePane,
+                new HBox(10, new Label("Inventory Scope (used for Asset Manager):"), createScopeMode)
+        );
+        roleBox.setPadding(new Insets(12));
+        roleBox.getStyleClass().add("form-panel");
+
+        VBox deptBox = new VBox(6, new Label("Department Memberships:"), createDeptPane);
+        deptBox.setPadding(new Insets(12));
+        deptBox.getStyleClass().add("form-panel");
+
+        box.getChildren().addAll(grid, new HBox(10, new Label("Affiliations:"), affilPane), roleBox, deptBox, createBtn);
+        return new Tab("Create User", box);
+    }
+
+    private Tab buildUpdateRolesTab() {
+        VBox box = new VBox(12);
+        box.setPadding(new Insets(14));
+
+        editTargetLabel.getStyleClass().add("form-heading");
+
+        editPresetCombo.setItems(FXCollections.observableArrayList(PRESETS));
+        editPresetCombo.setPrefWidth(290);
+        editPresetCombo.setPromptText("Apply role preset...");
+        editPresetCombo.setOnAction(e -> applyPreset(editPresetCombo.getValue(), editRoleBoxes, editScopeMode));
+
+        FlowPane rolePane = new FlowPane(12, 8);
+        for (OperationalRoleCode role : OperationalRoleCode.values()) {
+            CheckBox cb = new CheckBox(role.displayName());
+            editRoleBoxes.put(role, cb);
+            rolePane.getChildren().add(cb);
+        }
+
+        editScopeMode.setItems(FXCollections.observableArrayList(InventoryScopeMode.values()));
+        editScopeMode.setValue(InventoryScopeMode.INSTITUTION_WIDE);
+
+        editReasonField.setPromptText("Audit reason for role or scope update...");
+        Button saveRolesBtn = new Button("Update Roles");
+        saveRolesBtn.getStyleClass().add("action-button");
+        saveRolesBtn.setOnAction(e -> submitUpdateRoles());
+        Button saveDeptsBtn = new Button("Update Departments");
+        saveDeptsBtn.getStyleClass().add("secondary-button");
+        saveDeptsBtn.setOnAction(e -> submitUpdateDepartments());
+        Button saveScopeBtn = new Button("Update Asset Manager Scope");
+        saveScopeBtn.getStyleClass().add("secondary-button");
+        saveScopeBtn.setOnAction(e -> submitUpdateScope());
+
+        VBox roleCard = new VBox(10,
+                new HBox(10, new Label("Preset:"), editPresetCombo),
+                rolePane,
+                new HBox(10, new Label("Inventory Scope Mode:"), editScopeMode)
+        );
+        roleCard.setPadding(new Insets(12));
+        roleCard.getStyleClass().add("form-panel");
+
+        VBox deptCard = new VBox(6, new Label("Departments:"), editDeptPane);
+        deptCard.setPadding(new Insets(12));
+        deptCard.getStyleClass().add("form-panel");
+
+        HBox btnRow = new HBox(8, saveRolesBtn, saveDeptsBtn, saveScopeBtn);
+        box.getChildren().addAll(editTargetLabel, roleCard, deptCard, editReasonField, btnRow);
+        return new Tab("Update Roles & Access", box);
+    }
+
+    private Tab buildPolicyTab() {
+        VBox box = new VBox(10);
+        box.setPadding(new Insets(14));
+        Label info = new Label("Configure the server-enforced idle session timeout (5 to 120 minutes).");
+        info.getStyleClass().add("muted-text");
+        policyTimeoutField.setPromptText("e.g. 30");
+        policyTimeoutField.setMaxWidth(160);
+        Button saveBtn = new Button("Save Session Timeout");
+        saveBtn.getStyleClass().add("action-button");
+        saveBtn.setOnAction(e -> submitSessionPolicy());
+        box.getChildren().addAll(info, new HBox(10, new Label("Inactivity Timeout (minutes):"), policyTimeoutField, saveBtn));
+        return new Tab("Session Policy", box);
+    }
+
+    private void applyPreset(
+            RolePreset preset,
+            Map<OperationalRoleCode, CheckBox> roleBoxes,
+            ComboBox<InventoryScopeMode> scopeCombo
+    ) {
+        if (preset == null || "Custom Combination".equals(preset.label())) {
+            return;
+        }
+        for (Map.Entry<OperationalRoleCode, CheckBox> entry : roleBoxes.entrySet()) {
+            entry.getValue().setSelected(preset.roles().contains(entry.getKey()));
+        }
+        if (preset.institutionWideScope()) {
+            scopeCombo.setValue(InventoryScopeMode.INSTITUTION_WIDE);
+        }
+    }
+
+    private void rebuildDepartmentCheckboxes(List<DepartmentDto> departments) {
+        Set<Long> selectedCreate = collectSelectedIds(createDeptBoxes);
+        Set<Long> selectedEdit = selectedUser != null ? selectedUser.departmentIds() : collectSelectedIds(editDeptBoxes);
+
+        createDeptPane.getChildren().clear();
+        createDeptBoxes.clear();
+        editDeptPane.getChildren().clear();
+        editDeptBoxes.clear();
+
+        for (DepartmentDto d : departments) {
+            CheckBox cb1 = new CheckBox(d.code() + " - " + d.name());
+            cb1.setSelected(selectedCreate.contains(d.departmentId()));
+            createDeptBoxes.put(d.departmentId(), cb1);
+            createDeptPane.getChildren().add(cb1);
+
+            CheckBox cb2 = new CheckBox(d.code() + " - " + d.name());
+            cb2.setSelected(selectedEdit.contains(d.departmentId()));
+            editDeptBoxes.put(d.departmentId(), cb2);
+            editDeptPane.getChildren().add(cb2);
+        }
+    }
+
+    private void populateEditForm(UserSummaryDto user) {
+        this.selectedUser = user;
+        editTargetLabel.setText("Editing #" + user.userId() + " " + user.displayName() + " (" + user.username() + ")");
+        for (Map.Entry<OperationalRoleCode, CheckBox> entry : editRoleBoxes.entrySet()) {
+            entry.getValue().setSelected(user.roles().contains(entry.getKey()));
+        }
+        for (Map.Entry<Long, CheckBox> entry : editDeptBoxes.entrySet()) {
+            entry.getValue().setSelected(user.departmentIds().contains(entry.getKey()));
+        }
+        if (user.inventoryScope() != null) {
+            editScopeMode.setValue(user.inventoryScope().mode());
+        }
+        editPresetCombo.getSelectionModel().clearSelection();
+    }
+
+    private void submitCreateUser() {
+        if (!canManage || httpClient == null) return;
+        Set<AffiliationCode> affils = collectSelectedEnum(createAffilBoxes, AffiliationCode.class);
+        Set<OperationalRoleCode> roles = collectSelectedEnum(createRoleBoxes, OperationalRoleCode.class);
+        Set<Long> depts = collectSelectedIds(createDeptBoxes);
+        if (roles.isEmpty()) {
+            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, new IllegalArgumentException("Select at least one role."));
+            return;
+        }
+        InventoryScopeDto scope = roles.contains(OperationalRoleCode.ASSET_MANAGER)
+                ? new InventoryScopeDto(createScopeMode.getValue(),
+                        createScopeMode.getValue() == InventoryScopeMode.INSTITUTION_WIDE ? Set.of() : depts,
+                        Set.of())
+                : null;
+        CreateUserRequest req = new CreateUserRequest(
+                newPersonIdField.getText(), newUsernameField.getText(), newEmailField.getText(),
+                newDisplayNameField.getText(), newPasswordField.getText(),
+                affils, roles, depts, scope);
+
+        loadingStart.accept("Creating user account...");
+        httpClient.createUser(req).handle((created, err) -> {
+            DesktopErrorSupport.runOnFxThread(() -> {
+                if (err != null) {
+                    DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, err);
+                } else {
+                    newPersonIdField.clear();
+                    newUsernameField.clear();
+                    newEmailField.clear();
+                    newDisplayNameField.clear();
+                    newPasswordField.clear();
+                    DesktopErrorSupport.applySuccessFeedback(feedbackLabel, null,
+                            "Created user #" + created.userId() + " (" + created.username() + ").");
+                    refreshUsersAsync();
+                }
+                loadingEnd.accept("Ready.");
+            });
+            return null;
+        });
+    }
+
+    private void submitUpdateRoles() {
+        if (selectedUser == null || httpClient == null) {
+            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, new IllegalArgumentException("Select a user first."));
+            return;
+        }
+        Set<OperationalRoleCode> roles = collectSelectedEnum(editRoleBoxes, OperationalRoleCode.class);
+        String reason = editReasonField.getText().isBlank() ? "Updated roles via desktop console" : editReasonField.getText().trim();
+        loadingStart.accept("Updating roles...");
+        httpClient.updateUserRoles(selectedUser.userId(), new UpdateRolesRequest(roles, reason)).handle((u, err) -> {
+            DesktopErrorSupport.runOnFxThread(() -> {
+                if (err != null) {
+                    DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, err);
+                } else {
+                    DesktopErrorSupport.applySuccessFeedback(feedbackLabel, null, "Updated roles for " + u.username() + ".");
+                    refreshUsersAsync();
+                }
+                loadingEnd.accept("Ready.");
+            });
+            return null;
+        });
+    }
+
+    private void submitUpdateDepartments() {
+        if (selectedUser == null || httpClient == null) {
+            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, new IllegalArgumentException("Select a user first."));
+            return;
+        }
+        Set<Long> depts = collectSelectedIds(editDeptBoxes);
+        String reason = editReasonField.getText().isBlank() ? "Updated departments via desktop console" : editReasonField.getText().trim();
+        loadingStart.accept("Updating departments...");
+        httpClient.updateUserDepartments(selectedUser.userId(), new UpdateDepartmentsRequest(depts, reason)).handle((u, err) -> {
+            DesktopErrorSupport.runOnFxThread(() -> {
+                if (err != null) {
+                    DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, err);
+                } else {
+                    DesktopErrorSupport.applySuccessFeedback(feedbackLabel, null, "Updated departments for " + u.username() + ".");
+                    refreshUsersAsync();
+                }
+                loadingEnd.accept("Ready.");
+            });
+            return null;
+        });
+    }
+
+    private void submitUpdateScope() {
+        if (selectedUser == null || httpClient == null) {
+            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, new IllegalArgumentException("Select a user first."));
+            return;
+        }
+        Set<Long> depts = collectSelectedIds(editDeptBoxes);
+        InventoryScopeMode mode = editScopeMode.getValue();
+        InventoryScopeDto scope = new InventoryScopeDto(mode,
+                mode == InventoryScopeMode.INSTITUTION_WIDE ? Set.of() : depts, Set.of());
+        String reason = editReasonField.getText().isBlank() ? "Updated inventory scope via desktop console" : editReasonField.getText().trim();
+        loadingStart.accept("Updating inventory scope...");
+        httpClient.updateUserInventoryScope(selectedUser.userId(), new UpdateInventoryScopeRequest(scope, reason)).handle((u, err) -> {
+            DesktopErrorSupport.runOnFxThread(() -> {
+                if (err != null) {
+                    DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, err);
+                } else {
+                    DesktopErrorSupport.applySuccessFeedback(feedbackLabel, null, "Updated scope for " + u.username() + ".");
+                    refreshUsersAsync();
+                }
+                loadingEnd.accept("Ready.");
+            });
+            return null;
+        });
+    }
+
+    private void runLifecycle(boolean activate) {
+        UserSummaryDto sel = userTable.getSelectionModel().getSelectedItem();
+        if (sel == null || httpClient == null) {
+            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, new IllegalArgumentException("Select a user from the table first."));
+            return;
+        }
+        String reason = lifecycleReasonField.getText().isBlank() ? "Updated from desktop console" : lifecycleReasonField.getText().trim();
+        loadingStart.accept(activate ? "Activating user..." : "Deactivating user...");
+        if (activate) {
+            httpClient.activateUser(sel.userId(), reason).handle((u, err) -> {
+                DesktopErrorSupport.runOnFxThread(() -> {
+                    if (err != null) DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, err);
+                    else {
+                        DesktopErrorSupport.applySuccessFeedback(feedbackLabel, null, "Activated " + u.username() + ".");
+                        refreshUsersAsync();
+                    }
+                    loadingEnd.accept("Ready.");
+                });
+                return null;
+            });
+        } else {
+            httpClient.deactivateUser(sel.userId(), reason).handle((r, err) -> {
+                DesktopErrorSupport.runOnFxThread(() -> {
+                    if (err != null) DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, err);
+                    else {
+                        DesktopErrorSupport.applySuccessFeedback(feedbackLabel, null,
+                                "Deactivated " + r.user().username() + ".");
+                        refreshUsersAsync();
+                    }
+                    loadingEnd.accept("Ready.");
+                });
+                return null;
+            });
+        }
+    }
+
+    private void submitSessionPolicy() {
+        if (httpClient == null) return;
+        try {
+            int minutes = Integer.parseInt(policyTimeoutField.getText().trim());
+            loadingStart.accept("Updating session policy...");
+            httpClient.updateAuthPolicy(new AuthPolicyUpdateRequest(minutes)).handle((res, err) -> {
+                DesktopErrorSupport.runOnFxThread(() -> {
+                    if (err != null) DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, err);
+                    else DesktopErrorSupport.applySuccessFeedback(feedbackLabel, null,
+                            "Session timeout updated to " + res.sessionInactivityTimeoutMinutes() + " minutes.");
+                    loadingEnd.accept("Ready.");
+                });
+                return null;
+            });
+        } catch (NumberFormatException ex) {
+            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, new IllegalArgumentException("Enter a whole number between 5 and 120."));
+        }
+    }
+
+    private static <E extends Enum<E>> Set<E> collectSelectedEnum(Map<E, CheckBox> boxes, Class<E> cls) {
+        Set<E> out = EnumSet.noneOf(cls);
+        for (Map.Entry<E, CheckBox> e : boxes.entrySet()) {
+            if (e.getValue().isSelected()) out.add(e.getKey());
+        }
+        return out;
+    }
+
+    private static Set<Long> collectSelectedIds(Map<Long, CheckBox> boxes) {
+        Set<Long> out = new LinkedHashSet<>();
+        for (Map.Entry<Long, CheckBox> e : boxes.entrySet()) {
+            if (e.getValue().isSelected()) out.add(e.getKey());
+        }
+        return out;
+    }
+
+    private static TableColumn<UserSummaryDto, String> col(
+            String title, java.util.function.Function<UserSummaryDto, String> fn) {
+        TableColumn<UserSummaryDto, String> c = new TableColumn<>(title);
+        c.setCellValueFactory(d -> new SimpleStringProperty(fn.apply(d.getValue())));
+        return c;
+    }
+}

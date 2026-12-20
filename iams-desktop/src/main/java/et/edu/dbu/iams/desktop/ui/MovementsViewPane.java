@@ -110,7 +110,7 @@ public final class MovementsViewPane {
         VBox container = new VBox(14);
         container.setPadding(new Insets(16));
 
-        Label heading = new Label("M05 Individual Asset & Quantity-Stock Movements");
+        Label heading = new Label("Individual Asset & Quantity-Stock Movements");
         heading.getStyleClass().add("section-heading");
 
         // --- Individual Assets Table & Detail ---

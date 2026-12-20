@@ -142,6 +142,7 @@ public class MainShellController {
     private Label passwordFeedbackLabel;
 
     // Capability-gated Users & Governance view
+    private UsersGovernanceViewPane usersGovernanceViewPane;
     private ScrollPane usersGovernanceView;
     private TextField userSearchField;
     private TextArea usersResultArea;
@@ -237,17 +238,27 @@ public class MainShellController {
         if (auditLogViewPane != null) {
             auditLogViewPane.setHttpClient(httpClient);
         }
+        if (usersGovernanceViewPane != null) {
+            usersGovernanceViewPane.setHttpClient(httpClient);
+        }
     }
 
     @FXML
     public void initialize() {
-        titleLabel.setText("Institutional Asset Management System (IAMS)");
-        subtitleLabel.setText("Debre Berhan University • Release 1.0");
+        titleLabel.setText("IAMS");
+        subtitleLabel.setText("");
+        subtitleLabel.setVisible(false);
+        subtitleLabel.setManaged(false);
+        if (backendUrlLabel != null) {
+            backendUrlLabel.setVisible(false);
+            backendUrlLabel.setManaged(false);
+        }
 
         buildFoundationView();
         buildAccessView();
         buildSessionProfileView();
         buildUsersGovernanceView();
+        usersGovernanceViewPane = new UsersGovernanceViewPane(this::beginLoading, this::endLoading);
         departmentsViewPane = new DepartmentsViewPane(this::beginLoading, this::endLoading);
         locationsViewPane = new LocationsViewPane(this::beginLoading, this::endLoading);
         catalogueViewPane = new CatalogueViewPane(this::beginLoading, this::endLoading);
@@ -578,8 +589,13 @@ public class MainShellController {
     private void applyAuthenticatedSession(SessionInfoResponse session) {
         this.currentSession = session;
         if (sessionUserLabel != null) {
-            String roleSummary = session.roles().stream().map(Enum::name).collect(Collectors.joining(", "));
-            sessionUserLabel.setText(session.displayName() + " (" + session.username() + ") [" + roleSummary + "]");
+            String roleSummary = session.roles().stream().map(r -> r.displayName()).collect(Collectors.joining(", "));
+            sessionUserLabel.setText(session.displayName() + "  |  " + roleSummary);
+            sessionUserLabel.setVisible(true);
+            sessionUserLabel.setManaged(true);
+        }
+        if (usersGovernanceViewPane != null) {
+            usersGovernanceViewPane.setCanManage(session.capabilities().contains(CapabilityCode.USER_ACCOUNT_MANAGE));
         }
         if (logoutButton != null) {
             logoutButton.setVisible(true);
@@ -655,6 +671,8 @@ public class MainShellController {
         this.currentSession = null;
         if (sessionUserLabel != null) {
             sessionUserLabel.setText("Not signed in");
+            sessionUserLabel.setVisible(false);
+            sessionUserLabel.setManaged(false);
         }
         if (logoutButton != null) {
             logoutButton.setVisible(false);
@@ -694,12 +712,6 @@ public class MainShellController {
 
     private void rebuildNavigationForSession(SessionInfoResponse session) {
         navigationItems.clear();
-        navigationItems.add(new NavigationItem(
-                NAV_FOUNDATION_ID,
-                "Foundation Status",
-                "System & Connectivity",
-                () -> foundationView
-        ));
         if (session == null) {
             navigationItems.add(new NavigationItem(
                     NAV_ACCESS_ID,
@@ -710,15 +722,9 @@ public class MainShellController {
             return;
         }
         navigationItems.add(new NavigationItem(
-                NAV_SESSION_ID,
-                "My Session",
-                "Profile & Password",
-                () -> sessionProfileView
-        ));
-        navigationItems.add(new NavigationItem(
                 NAV_DASHBOARD_ID,
                 "Dashboard & Reports",
-                "KPIs, Charts & CSV Exports",
+                "KPIs, Charts & Exports",
                 () -> dashboardReportsViewPane.getView()
         ));
         navigationItems.add(new NavigationItem(
@@ -730,17 +736,22 @@ public class MainShellController {
         Set<CapabilityCode> caps = session.capabilities();
         if (caps.contains(CapabilityCode.ORG_POLICY_READ) || caps.contains(CapabilityCode.ORG_POLICY_MANAGE)) {
             boolean canManageOrg = caps.contains(CapabilityCode.ORG_POLICY_MANAGE);
+            navigationItems.add(NavigationItem.header("org-header", "ORGANIZATION"));
             navigationItems.add(new NavigationItem(
                     NAV_DEPARTMENTS_ID,
-                    "Organization • Departments",
+                    "Departments",
                     canManageOrg ? "Manage Departments" : "Department Directory",
-                    () -> departmentsViewPane.getView()
+                    () -> departmentsViewPane.getView(),
+                    false,
+                    true
             ));
             navigationItems.add(new NavigationItem(
                     NAV_LOCATIONS_ID,
-                    "Organization • Locations",
-                    canManageOrg ? "Manage Physical Hierarchy" : "Location Hierarchy Browser",
-                    () -> locationsViewPane.getView()
+                    "Locations",
+                    canManageOrg ? "Physical Hierarchy" : "Location Browser",
+                    () -> locationsViewPane.getView(),
+                    false,
+                    true
             ));
         }
         if (caps.contains(CapabilityCode.ASSET_CATALOGUE_READ)
@@ -750,14 +761,14 @@ public class MainShellController {
             navigationItems.add(new NavigationItem(
                     NAV_CATALOGUE_ID,
                     "Asset Catalogue",
-                    canManageCat ? "Manage Categories & Types" : "Browse Asset Catalogue",
+                    canManageCat ? "Categories & Asset Types" : "Browse Catalogue",
                     () -> catalogueViewPane.getView()
             ));
             navigationItems.add(new NavigationItem(
                     NAV_ACQUISITIONS_ID,
                     "Acquisitions",
                     canManageCat
-                            ? "Acquisitions, Deliveries & Notes"
+                            ? "Deliveries & Notes"
                             : (caps.contains(CapabilityCode.ACQUISITION_COST_CORRECTION_APPROVE)
                                     ? "Approve Cost Corrections"
                                     : "Acquisition Provenance"),
@@ -770,7 +781,7 @@ public class MainShellController {
             navigationItems.add(new NavigationItem(
                     NAV_INVENTORY_ID,
                     "Inventory & Stock",
-                    canRegister ? "Register Assets, Stock & Ledger" : "Scoped Inventory & Ledger",
+                    canRegister ? "Register Assets & Ledger" : "Scoped Inventory",
                     () -> inventoryViewPane.getView()
             ));
         }
@@ -779,7 +790,7 @@ public class MainShellController {
             navigationItems.add(new NavigationItem(
                     NAV_ALLOCATIONS_ID,
                     "Allocations & Batches",
-                    canAllocate ? "Allocate Pool Assets & Stock" : "Allocation Batches",
+                    canAllocate ? "Pool Assets & Stock" : "Allocation Batches",
                     () -> allocationsViewPane.getView()
             ));
         }
@@ -791,7 +802,7 @@ public class MainShellController {
             navigationItems.add(new NavigationItem(
                     NAV_MOVEMENTS_ID,
                     "Movements & Custody",
-                    "Asset Moves, Custody & Stock",
+                    "Moves, Custody & Stock",
                     () -> movementsViewPane.getView()
             ));
         }
@@ -803,7 +814,7 @@ public class MainShellController {
             navigationItems.add(new NavigationItem(
                     NAV_TRANSFERS_ID,
                     "Asset Transfers",
-                    "Permanent, Temporary & Approvals",
+                    "Permanent & Temporary",
                     () -> transfersViewPane.getView()
             ));
         }
@@ -814,7 +825,7 @@ public class MainShellController {
             navigationItems.add(new NavigationItem(
                     NAV_PROVISION_REQUESTS_ID,
                     "Provision Requests",
-                    "Requests, 2-Stage Approvals & Fulfill",
+                    "Requests & Approvals",
                     () -> provisionRequestsViewPane.getView()
             ));
             navigationItems.add(new NavigationItem(
@@ -837,8 +848,8 @@ public class MainShellController {
                 || caps.contains(CapabilityCode.DISPOSAL_READ)) {
             navigationItems.add(new NavigationItem(
                     NAV_OPERATIONS_ID,
-                    "Incidents, Maint & Disposal",
-                    "Holds, 5-State Repairs & Retire",
+                    "Incidents & Maintenance",
+                    "Holds, Repairs & Disposal",
                     () -> operationsViewPane.getView()
             ));
         }
@@ -848,7 +859,7 @@ public class MainShellController {
             navigationItems.add(new NavigationItem(
                     NAV_AUDIT_LOG_ID,
                     "Audit Log Inspector",
-                    "Read-Only Trail & CSV Export",
+                    "Activity Trail & Export",
                     () -> auditLogViewPane.getView()
             ));
         }
@@ -856,10 +867,22 @@ public class MainShellController {
             navigationItems.add(new NavigationItem(
                     NAV_USERS_ID,
                     "Users & Governance",
-                    caps.contains(CapabilityCode.USER_ACCOUNT_MANAGE) ? "Manage Accounts & Policy" : "Directory Read",
-                    () -> usersGovernanceView
+                    caps.contains(CapabilityCode.USER_ACCOUNT_MANAGE) ? "Accounts, Roles & Policy" : "Directory Read",
+                    () -> usersGovernanceViewPane.getView()
             ));
         }
+        navigationItems.add(new NavigationItem(
+                NAV_SESSION_ID,
+                "My Session",
+                "Profile & Password",
+                () -> sessionProfileView
+        ));
+        navigationItems.add(new NavigationItem(
+                NAV_FOUNDATION_ID,
+                "System Status",
+                "Connectivity & Checks",
+                () -> foundationView
+        ));
     }
 
     private void configureNavigation() {
@@ -871,23 +894,35 @@ public class MainShellController {
                 if (empty || item == null) {
                     setText(null);
                     setGraphic(null);
+                    setDisable(false);
+                } else if (item.sectionHeader()) {
+                    Label hdr = new Label(item.title());
+                    hdr.getStyleClass().add("nav-group-label");
+                    setGraphic(hdr);
+                    setText(null);
+                    setDisable(true);
                 } else {
                     VBox box = new VBox(2);
+                    box.getStyleClass().add(item.indented() ? "nav-cell-indented" : "nav-cell-box");
                     Label name = new Label(item.title());
                     name.getStyleClass().add("nav-item-title");
                     Label sub = new Label(item.subtitle() != null ? item.subtitle() : "");
                     sub.getStyleClass().add("nav-item-subtitle");
                     box.getChildren().addAll(name, sub);
                     setGraphic(box);
+                    setText(null);
+                    setDisable(false);
                 }
             }
         });
 
         navigationListView.getSelectionModel().selectedItemProperty().addListener((obs, oldItem, newItem) -> {
-            if (newItem != null) {
+            if (newItem != null && !newItem.sectionHeader()) {
                 Node view = newItem.viewSupplier().get();
                 contentPane.getChildren().setAll(view);
-                if (NAV_DEPARTMENTS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
+                if (NAV_USERS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
+                    usersGovernanceViewPane.refreshAllAsync();
+                } else if (NAV_DEPARTMENTS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
                     departmentsViewPane.refreshDepartmentsAsync();
                 } else if (NAV_LOCATIONS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
                     locationsViewPane.refreshLocationsAsync();
@@ -1258,8 +1293,8 @@ public class MainShellController {
             Map<String, HealthCheckItem> checks = ready.checks();
             HealthCheckItem db = checks.get("database");
             HealthCheckItem mig = checks.get("migrations");
-            dbCheckValue.setText(db != null ? db.status().name() + " — " + db.message() : "Not reported");
-            migrationCheckValue.setText(mig != null ? mig.status().name() + " — " + mig.message() : "Not reported");
+            dbCheckValue.setText(db != null ? db.status().name() + " - " + db.message() : "Not reported");
+            migrationCheckValue.setText(mig != null ? mig.status().name() + " - " + mig.message() : "Not reported");
         } else {
             readyStatusValue.setText("UNAVAILABLE");
             dbCheckValue.setText("Unavailable");

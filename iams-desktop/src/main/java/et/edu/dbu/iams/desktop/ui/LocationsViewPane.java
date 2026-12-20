@@ -90,7 +90,7 @@ public final class LocationsViewPane {
         container.setPadding(new Insets(20));
         container.getStyleClass().add("content-card");
 
-        Label heading = new Label("Organization — Physical Locations");
+        Label heading = new Label("Physical Locations");
         heading.getStyleClass().add("section-heading");
 
         Label intro = new Label("Browse institutional sites, buildings, floors, rooms, and storage areas. "
@@ -483,7 +483,7 @@ public final class LocationsViewPane {
         if (editingLocationId == null) {
             ParentOption selectedParent = parentInputBox.getValue();
             if (selectedParent == null) {
-                feedbackLabel.setText("Select a valid parent location or '(Root — No Parent)'.");
+                feedbackLabel.setText("Select a valid parent location or '(Root - No Parent)'.");
                 return CompletableFuture.failedFuture(new IllegalStateException("Parent option is not resolved"));
             }
             return createLocationAsync(
@@ -821,7 +821,7 @@ public final class LocationsViewPane {
 
     public record ParentOption(Long locationId, String label) {
         public static ParentOption root() {
-            return new ParentOption(null, "(Root — No Parent)");
+            return new ParentOption(null, "(Root - No Parent)");
         }
 
         @Override

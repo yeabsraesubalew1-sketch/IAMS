@@ -124,13 +124,17 @@ public class DashboardReportsViewPane {
 
     private void addKpi(int col, int row, String label, Object value) {
         VBox card = new VBox(4);
-        card.setPadding(new Insets(10, 14, 10, 14));
-        card.getStyleClass().add("status-panel");
-        card.setMinWidth(165);
-        Label k = new Label(label);
-        k.getStyleClass().add("nav-item-subtitle");
+        String accent = switch (row) {
+            case 0 -> "kpi-accent-blue";
+            case 1 -> "kpi-accent-teal";
+            default -> (col >= 2 ? "kpi-accent-amber" : "kpi-accent-rose");
+        };
+        card.getStyleClass().addAll("kpi-card", accent);
+        card.setMinWidth(180);
+        Label k = new Label(label.toUpperCase());
+        k.getStyleClass().add("kpi-card-title");
         Label v = new Label(String.valueOf(value));
-        v.getStyleClass().add("section-heading");
+        v.getStyleClass().add("kpi-card-value");
         card.getChildren().addAll(k, v);
         kpiGrid.add(card, col, row);
     }

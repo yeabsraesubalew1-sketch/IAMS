@@ -129,7 +129,7 @@ public final class TransfersViewPane {
         VBox container = new VBox(14);
         container.setPadding(new Insets(16));
 
-        Label heading = new Label("M05 Interdepartmental Individual-Asset Transfers");
+        Label heading = new Label("Interdepartmental Individual-Asset Transfers");
         heading.getStyleClass().add("section-heading");
 
         // --- Queue & Filters ---

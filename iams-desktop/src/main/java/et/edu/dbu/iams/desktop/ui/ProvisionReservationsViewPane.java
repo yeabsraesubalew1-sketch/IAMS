@@ -50,7 +50,7 @@ public class ProvisionReservationsViewPane {
         root.setPadding(new Insets(18));
         root.getStyleClass().add("content-card");
 
-        Label heading = new Label("Provision Reservations & Expiry (M06)");
+        Label heading = new Label("Provision Reservations & Expiry");
         heading.getStyleClass().add("section-heading");
         conflictRefreshBtn.setVisible(false);
         conflictRefreshBtn.setManaged(false);

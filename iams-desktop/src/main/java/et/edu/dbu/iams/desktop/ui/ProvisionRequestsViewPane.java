@@ -116,7 +116,7 @@ public class ProvisionRequestsViewPane {
         container.setPadding(new Insets(18));
         container.getStyleClass().add("content-card");
 
-        Label heading = new Label("Resource Provisioning & Fulfillment (M06)");
+        Label heading = new Label("Resource Provisioning & Fulfillment");
         heading.getStyleClass().add("section-heading");
         Label subtitle = new Label("Single-department multi-line requests, 3-person 2-stage SoD approvals, reservations, and staged fulfillment.");
         subtitle.getStyleClass().add("muted-text");
@@ -267,7 +267,7 @@ public class ProvisionRequestsViewPane {
 
         stage1Panel.getStyleClass().add("form-panel");
         stage1Panel.setPadding(new Insets(10));
-        Label h1 = new Label("Stage 1 — Department Supervisor Review (SoD != Requester)");
+        Label h1 = new Label("Stage 1 - Department Supervisor Review");
         h1.getStyleClass().add("form-heading");
         Button s1Approve = new Button("S1 Approve");
         s1Approve.getStyleClass().add("action-button");
@@ -280,7 +280,7 @@ public class ProvisionRequestsViewPane {
 
         stage2Panel.getStyleClass().add("form-panel");
         stage2Panel.setPadding(new Insets(10));
-        Label h2 = new Label("Stage 2 — Asset Manager Review, Proposals, Reservations & Fulfillment (3-Person SoD)");
+        Label h2 = new Label("Stage 2 - Asset Manager Review, Proposals, Reservations & Fulfillment");
         h2.getStyleClass().add("form-heading");
 
         priorityRankField.setPromptText("Priority #");
@@ -388,7 +388,7 @@ public class ProvisionRequestsViewPane {
                 .append(h.actionSlot()).append(": ").append(h.decision())
                 .append(" (").append(h.fromState()).append(" -> ").append(h.toState()).append(") by ")
                 .append(h.actorDisplayName())
-                .append(h.reason() != null ? " — " + h.reason() : "").append("\n"));
+                .append(h.reason() != null ? " - " + h.reason() : "").append("\n"));
         detail.fulfillments().forEach(f -> sb.append("[FULFILL] ").append(f.fulfillmentCode())
                 .append(" batch=").append(f.bulkAllocationBatchCode())
                 .append(" qty=").append(f.quantityFulfilled()).append("\n"));

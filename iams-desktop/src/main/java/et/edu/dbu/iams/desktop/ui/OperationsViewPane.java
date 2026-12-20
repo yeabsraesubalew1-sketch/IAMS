@@ -46,7 +46,7 @@ public class OperationsViewPane {
         this.loadingEnd = loadingEnd;
         root.setPadding(new Insets(18));
         root.getStyleClass().add("content-card");
-        Label heading = new Label("Incidents, Maintenance & Controlled Disposal (M09 / M10)");
+        Label heading = new Label("Incidents, Maintenance & Controlled Disposal");
         heading.getStyleClass().add("section-heading");
         feedbackLabel.setWrapText(true);
 

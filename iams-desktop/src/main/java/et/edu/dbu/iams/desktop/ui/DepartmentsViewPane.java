@@ -73,7 +73,7 @@ public final class DepartmentsViewPane {
         container.setPadding(new Insets(20));
         container.getStyleClass().add("content-card");
 
-        Label heading = new Label("Organization — Departments");
+        Label heading = new Label("Departments");
         heading.getStyleClass().add("section-heading");
 
         Label intro = new Label("Manage flat institutional departments. Archived departments cannot be used for new assignments.");
@@ -224,7 +224,7 @@ public final class DepartmentsViewPane {
                         } else {
                             resetForm();
                             feedbackLabel.setText("Created department #" + created.departmentId()
-                                    + " (" + created.code() + " — " + created.name() + ").");
+                                    + " (" + created.code() + " - " + created.name() + ").");
                             endLoading.accept("Department created.");
                             refreshDepartmentsAsync();
                         }
@@ -250,7 +250,7 @@ public final class DepartmentsViewPane {
                         } else {
                             populateEditorFor(updated);
                             feedbackLabel.setText("Updated department #" + updated.departmentId()
-                                    + " (" + updated.code() + " — " + updated.name() + ").");
+                                    + " (" + updated.code() + " - " + updated.name() + ").");
                             endLoading.accept("Department updated.");
                             refreshDepartmentsAsync();
                         }
@@ -313,7 +313,7 @@ public final class DepartmentsViewPane {
         }
         Alert confirm = new Alert(Alert.AlertType.CONFIRMATION);
         confirm.setTitle("Archive Department");
-        confirm.setHeaderText("Archive department '" + selected.code() + " — " + selected.name() + "'?");
+        confirm.setHeaderText("Archive department '" + selected.code() + " - " + selected.name() + "'?");
         confirm.setContentText("Archived departments retain historical identity but cannot be used for new assignments.");
         Optional<ButtonType> choice = confirm.showAndWait();
         if (choice.isPresent() && choice.get() == ButtonType.OK) {

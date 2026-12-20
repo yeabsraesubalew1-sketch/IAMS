@@ -43,9 +43,9 @@ public class AuditLogViewPane {
         this.loadingEnd = loadingEnd;
         root.setPadding(new Insets(18));
         root.getStyleClass().add("content-card");
-        Label heading = new Label("Read-Only Audit Trail Inspector (M07)");
+        Label heading = new Label("Audit Log Inspector");
         heading.getStyleClass().add("section-heading");
-        Label note = new Label("Append-only audit log enforced by DB triggers and HTTP 405 on mutating verbs.");
+        Label note = new Label("Read-only append-only activity log with category indicators and filtered CSV export.");
         note.getStyleClass().add("muted-text");
 
         categoryBox.getItems().addAll("", "BUSINESS", "AUTHENTICATION", "AUTHORIZATION_DENIAL");
@@ -58,12 +58,60 @@ public class AuditLogViewPane {
         Button exportBtn = new Button("Export CSV");
         exportBtn.setOnAction(e -> exportCsv());
 
-        table.setPrefHeight(270);
+        table.setPrefHeight(290);
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+
+        TableColumn<AuditLogListResponse.AuditLogEntryDto, String> catCol = new TableColumn<>("Category");
+        catCol.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().eventCategory()));
+        catCol.setCellFactory(tc -> new javafx.scene.control.TableCell<>() {
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setGraphic(null);
+                    setText(null);
+                } else {
+                    Label pill = new Label(item.replace("_", " "));
+                    String cls = switch (item) {
+                        case "AUTHENTICATION" -> "pill-auth";
+                        case "AUTHORIZATION_DENIAL" -> "pill-denial";
+                        default -> "pill-business";
+                    };
+                    pill.getStyleClass().addAll("pill-badge", cls);
+                    setGraphic(pill);
+                    setText(null);
+                }
+            }
+        });
+
+        TableColumn<AuditLogListResponse.AuditLogEntryDto, String> actorCol = new TableColumn<>("Actor");
+        actorCol.setCellValueFactory(d -> new SimpleStringProperty(
+                d.getValue().actorType() + (d.getValue().institutionalPersonId() != null
+                        ? " (" + d.getValue().institutionalPersonId() + ")" : "")));
+        actorCol.setCellFactory(tc -> new javafx.scene.control.TableCell<>() {
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setGraphic(null);
+                    setText(null);
+                } else if (item.startsWith("SYSTEM")) {
+                    Label pill = new Label(item);
+                    pill.getStyleClass().addAll("pill-badge", "pill-system");
+                    setGraphic(pill);
+                    setText(null);
+                } else {
+                    setGraphic(null);
+                    setText(item);
+                }
+            }
+        });
+
         table.getColumns().addAll(List.of(
                 col("ID", r -> String.valueOf(r.eventId())),
                 col("UTC Time", r -> String.valueOf(r.occurredAtUtc())),
-                col("Actor", r -> r.actorType() + (r.institutionalPersonId() != null ? " (" + r.institutionalPersonId() + ")" : "")),
-                col("Category", r -> r.eventCategory()),
+                actorCol,
+                catCol,
                 col("Action", r -> r.actionType()),
                 col("Entity", r -> r.targetEntityType() + "#" + r.targetEntityId()),
                 col("Reason", r -> r.reason() != null ? r.reason() : "")

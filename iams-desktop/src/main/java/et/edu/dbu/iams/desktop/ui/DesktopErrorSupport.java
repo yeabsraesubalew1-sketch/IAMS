@@ -51,7 +51,7 @@ final class DesktopErrorSupport {
                 case 403 -> "Insufficient permission or scope (403): " + baseMsg + detailsText + req;
                 case 404 -> "Resource unavailable (404): " + baseMsg + req;
                 case 409 -> "Workflow conflict / stale state (409): " + baseMsg + detailsText
-                        + " — Use Refresh to load the latest state." + req;
+                        + " - Use Refresh to load the latest state." + req;
                 default -> {
                     if (status >= 500) {
                         yield "Server error (" + status + "): " + baseMsg + req;
