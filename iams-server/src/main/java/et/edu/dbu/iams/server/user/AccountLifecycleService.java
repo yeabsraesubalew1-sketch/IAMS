@@ -66,6 +66,16 @@ public class AccountLifecycleService {
     private final AuthorizationService authorizationService;
     private final AuditWriter auditWriter;
     private final Clock clock;
+    private volatile et.edu.dbu.iams.server.integration.ProvisionDeactivationGuard provisionDeactivationGuard =
+            et.edu.dbu.iams.server.integration.ProvisionDeactivationGuard.NO_OP;
+
+    public void setProvisionDeactivationGuard(
+            et.edu.dbu.iams.server.integration.ProvisionDeactivationGuard guard
+    ) {
+        this.provisionDeactivationGuard = guard != null
+                ? guard
+                : et.edu.dbu.iams.server.integration.ProvisionDeactivationGuard.NO_OP;
+    }
 
     public AccountLifecycleService(
             TransactionManager transactionManager,
@@ -236,6 +246,18 @@ public class AccountLifecycleService {
                             Map.of("transferCodes", transferBlocks.blockingSupervisorTransferCodes())
                     );
                 }
+                if (!targetDepartments.isEmpty()) {
+                    List<String> blockingRequests = provisionDeactivationGuard.findAndLockBlockingProvisionRequestCodes(
+                            connection, targetUserId, target.institutionalPersonIdCanonical(), targetDepartments);
+                    if (!blockingRequests.isEmpty()) {
+                        throw new ApiException(
+                                409,
+                                ApiErrorCodes.CONFLICT,
+                                "Cannot deactivate sole eligible Department Supervisor for open provision requests.",
+                                Map.of("provisionRequestCodes", blockingRequests)
+                        );
+                    }
+                }
             }
 
             // 5. Technician / Inspector workflow reassignment / escalation in the same transaction
@@ -320,6 +342,10 @@ public class AccountLifecycleService {
             UserAccountRecord target = accountRepository.lockByIdForUpdate(connection, targetUserId)
                     .orElseThrow(() -> ApiException.notFound("User account not found."));
 
+            if (et.edu.dbu.iams.server.integration.InventoryAssetLifecycleGateway
+                    .SYSTEM_SCHEDULER_USERNAME.equals(target.usernameCanonical())) {
+                throw ApiException.forbidden("The non-login system scheduler account cannot be activated.");
+            }
             if (target.accountStatus() == AccountStatus.ACTIVE) {
                 throw ApiException.conflict("User account is already active.");
             }

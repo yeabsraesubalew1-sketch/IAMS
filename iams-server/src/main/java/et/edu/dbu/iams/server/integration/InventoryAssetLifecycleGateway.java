@@ -92,6 +92,8 @@ public interface InventoryAssetLifecycleGateway {
             TypedAssetLockRequest request
     );
 
+    String SYSTEM_SCHEDULER_USERNAME = "__iams_system_scheduler__";
+
     /**
      * Validates and applies a state mutation to an individual asset on the caller's transaction
      * connection, executing non-locking pre-reads first, then locking affected
@@ -102,6 +104,29 @@ public interface InventoryAssetLifecycleGateway {
      * {@code individual_asset}.
      */
     IndividualAssetRecord updateAssetState(Connection connection, AssetStateMutation mutation);
+
+    /**
+     * Applies a state mutation against an asset already locked via {@link #lockDependenciesAndTypesForUpdate}
+     * with ZERO additional {@code SELECT ... FOR UPDATE} calls, preserving top-down lock order after Level 14/15 writes.
+     */
+    IndividualAssetRecord updatePreLockedAssetState(
+            Connection connection,
+            TypedAssetLockResult preLocked,
+            AssetStateMutation mutation
+    );
+
+    /**
+     * Releases a Central Pool {@code RESERVED -> UNALLOCATED} hold on behalf of the non-login
+     * system scheduler account ({@code __iams_system_scheduler__}) for {@code FR-PRV-07} expiry.
+     * Caller must already hold Level 2..13 locks on the asset and system user.
+     */
+    IndividualAssetRecord releaseReservedAssetBySystem(
+            Connection connection,
+            TypedAssetLockResult preLocked,
+            long assetId,
+            long systemUserId,
+            Instant updatedAtUtc
+    );
 
     record AssetLockRequest(
             List<Long> actingUserIds,

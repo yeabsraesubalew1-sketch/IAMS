@@ -25,6 +25,28 @@ public class UserMembershipRepository {
         return findActiveDepartmentsForUsers(connection, Set.of(userId)).getOrDefault(userId, Set.of());
     }
 
+    public Set<Long> findActiveDepartmentIdsForShare(Connection connection, long userId) {
+        String sql = """
+                SELECT department_id
+                FROM user_department_membership
+                WHERE revoked_at_utc IS NULL AND user_id = ?
+                ORDER BY department_id ASC
+                FOR SHARE
+                """;
+        Set<Long> result = new LinkedHashSet<>();
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            stmt.setLong(1, userId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    result.add(rs.getLong("department_id"));
+                }
+            }
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to load user department memberships for share.", ex);
+        }
+        return result.isEmpty() ? Set.of() : Collections.unmodifiableSet(result);
+    }
+
     public Map<Long, Set<Long>> findActiveDepartmentsForUsers(Connection connection, Set<Long> userIds) {
         if (userIds == null || userIds.isEmpty()) {
             return Map.of();

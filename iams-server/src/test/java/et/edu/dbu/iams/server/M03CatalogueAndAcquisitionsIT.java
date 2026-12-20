@@ -163,8 +163,8 @@ class M03CatalogueAndAcquisitionsIT {
         }
 
         MigrateResult migrateResult = MigrationRunner.migrate(dbUrl, migrationUser, migrationPassword);
-        assertEquals(8, migrateResult.migrationsExecuted,
-                "Expected V1 -> V8 migrations to execute");
+        assertTrue(migrateResult.migrationsExecuted >= 8,
+                "Expected at least V1 -> V8 migrations to execute");
 
         runtimeConfig = ServerConfig.fromSources(
                 Map.of(
@@ -440,7 +440,56 @@ class M03CatalogueAndAcquisitionsIT {
         )), wideMgrCookie);
         assertEquals(503, failProv.status());
 
-        // With stub M06 ProvisionRequestLineDirectory, creation succeeds
+        // V9+ live FK fk_acq_line_prov_req_line: seed a real APPROVED provision_request_line
+        long realProvLineId;
+        try (Connection c = DriverManager.getConnection(dbUrl, migrationUser, migrationPassword)) {
+            long deptId;
+            try (PreparedStatement ps = c.prepareStatement("SELECT department_id FROM department LIMIT 1");
+                 ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                deptId = rs.getLong(1);
+            }
+            long u1;
+            long u2;
+            long u3;
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT user_id FROM user_account WHERE username_canonical <> '__iams_system_scheduler__' ORDER BY user_id ASC LIMIT 3");
+                 ResultSet rs = ps.executeQuery()) {
+                rs.next(); u1 = rs.getLong(1);
+                rs.next(); u2 = rs.getLong(1);
+                rs.next(); u3 = rs.getLong(1);
+            }
+            long reqId;
+            try (PreparedStatement ps = c.prepareStatement(
+                    "INSERT INTO provision_request (request_code, primary_department_id, title, justification, "
+                            + "approval_state, fulfillment_state, approval_cycle, requester_user_id, requester_person_id, "
+                            + "stage1_approver_user_id, stage1_approver_person_id, stage1_decided_at_utc, "
+                            + "stage2_approver_user_id, stage2_approver_person_id, stage2_decided_at_utc, "
+                            + "version, created_at_utc, updated_at_utc) VALUES ('PRV-M03-TEST', ?, 'M03 FK Test', 'Verify FK', "
+                            + "'APPROVED', 'NOT_STARTED', 1, ?, 'M03-REQ-P', ?, 'M03-S1-P', UTC_TIMESTAMP(6), "
+                            + "?, 'M03-S2-P', UTC_TIMESTAMP(6), 0, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))",
+                    java.sql.Statement.RETURN_GENERATED_KEYS)) {
+                ps.setLong(1, deptId);
+                ps.setLong(2, u1);
+                ps.setLong(3, u2);
+                ps.setLong(4, u3);
+                ps.executeUpdate();
+                try (ResultSet keys = ps.getGeneratedKeys()) { keys.next(); reqId = keys.getLong(1); }
+            }
+            try (PreparedStatement ps = c.prepareStatement(
+                    "INSERT INTO provision_request_line (request_id, line_number, is_removed, line_kind, asset_type_id, "
+                            + "proposed_type_status, requested_quantity, approved_quantity, reserved_quantity, fulfilled_quantity, "
+                            + "cancelled_quantity, line_fulfillment_state, created_at_utc, updated_at_utc) "
+                            + "VALUES (?, 1, 0, 'CATALOGUE_TYPE', ?, 'NOT_APPLICABLE', 2, 2, 0, 0, 0, 'NOT_STARTED', "
+                            + "UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))",
+                    java.sql.Statement.RETURN_GENERATED_KEYS)) {
+                ps.setLong(1, reqId);
+                ps.setLong(2, laptopTypeId);
+                ps.executeUpdate();
+                try (ResultSet keys = ps.getGeneratedKeys()) { keys.next(); realProvLineId = keys.getLong(1); }
+            }
+        }
+        // With stub M06 ProvisionRequestLineDirectory referencing the real V9 FK row, creation succeeds
         ServerServices stubM06Services = ServerServices.create(
                 runtimeConfig,
                 runtimeDbManager,
@@ -458,11 +507,21 @@ class M03CatalogueAndAcquisitionsIT {
                 new CreateAcquisitionRequest(
                         null, AcquisitionType.PURCHASE, LocalDate.of(2026, 12, 5), "M06 Prov PO", null,
                         List.of(new CreateAcquisitionLineRequest(
-                                laptopTypeId, new BigDecimal("42000.00"), "ETB", 2, 0, null, null, null, 777L, null))
+                                laptopTypeId, new BigDecimal("42000.00"), "ETB", 2, 0, null, null, null, realProvLineId, null))
                 ),
                 UUID.randomUUID().toString()
         );
-        assertEquals(777L, createdWithProv.lines().get(0).originatingProvisionRequestLineId());
+        assertEquals(realProvLineId, createdWithProv.lines().get(0).originatingProvisionRequestLineId());
+        // Nonexistent ID 777L must still be rejected by real DB FK constraint fk_acq_line_prov_req_line
+        assertThrows(RuntimeException.class, () -> stubM06Services.acquisitionService().createAcquisition(
+                wideMgrPrincipal,
+                new CreateAcquisitionRequest(
+                        null, AcquisitionType.PURCHASE, LocalDate.of(2026, 12, 5), "M06 Bad FK PO", null,
+                        List.of(new CreateAcquisitionLineRequest(
+                                laptopTypeId, new BigDecimal("42000.00"), "ETB", 2, 0, null, null, null, 777L, null))
+                ),
+                UUID.randomUUID().toString()
+        ));
 
         // OPENING_INVENTORY with historical deliveryDate < acquisitionDate succeeds; future deliveryDate -> 400
         var openRes = dispatch("POST", "/api/v1/acquisitions", JsonCodec.toJson(new CreateAcquisitionRequest(
@@ -1511,6 +1570,16 @@ class M03CatalogueAndAcquisitionsIT {
     }
 
     private static void dropAllTestTables(Statement stmt) throws SQLException {
+        stmt.execute("DROP TABLE IF EXISTS disposal_record");
+        stmt.execute("DROP TABLE IF EXISTS maintenance_task");
+        stmt.execute("DROP TABLE IF EXISTS incident_report");
+        stmt.execute("DROP TABLE IF EXISTS m09_code_sequence");
+        stmt.execute("DROP TABLE IF EXISTS notification");
+        stmt.execute("DROP TABLE IF EXISTS provision_fulfillment");
+        stmt.execute("DROP TABLE IF EXISTS provision_reservation_extension");
+        stmt.execute("DROP TABLE IF EXISTS provision_reservation_item");
+        stmt.execute("DROP TABLE IF EXISTS provision_reservation");
+        stmt.execute("DROP TABLE IF EXISTS provision_approval_history");
         stmt.execute("DROP TABLE IF EXISTS movement_and_custody_history");
         stmt.execute("DROP TABLE IF EXISTS asset_transfer_approval");
         stmt.execute("DROP TABLE IF EXISTS asset_transfer");
@@ -1524,6 +1593,10 @@ class M03CatalogueAndAcquisitionsIT {
         stmt.execute("DROP TABLE IF EXISTS acquisition_correction_note");
         stmt.execute("DROP TABLE IF EXISTS acquisition_delivery");
         stmt.execute("DROP TABLE IF EXISTS acquisition_line");
+        stmt.execute("DROP TABLE IF EXISTS provision_request_line");
+        stmt.execute("DROP TABLE IF EXISTS provision_request");
+        stmt.execute("DROP TABLE IF EXISTS provision_policy_override");
+        stmt.execute("DROP TABLE IF EXISTS m06_code_sequence");
         stmt.execute("DROP TABLE IF EXISTS acquisition");
         stmt.execute("DROP TABLE IF EXISTS acquisition_code_sequence");
         stmt.execute("DROP TABLE IF EXISTS asset_type");

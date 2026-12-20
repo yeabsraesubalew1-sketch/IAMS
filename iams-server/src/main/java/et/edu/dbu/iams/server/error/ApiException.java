@@ -51,6 +51,10 @@ public class ApiException extends RuntimeException {
         return details;
     }
 
+    public static ApiException validation(String message) {
+        return validation(message, Map.of());
+    }
+
     public static ApiException validation(String message, Map<String, Object> details) {
         return new ApiException(400, ApiErrorCodes.VALIDATION_ERROR, message, details);
     }

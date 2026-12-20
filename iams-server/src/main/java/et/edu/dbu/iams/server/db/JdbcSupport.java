@@ -37,6 +37,10 @@ public final class JdbcSupport {
         return ts != null ? ts.toInstant() : null;
     }
 
+    public static Instant getUtcTimestamp(ResultSet rs, String column) throws SQLException {
+        return getUtcInstant(rs, column);
+    }
+
     public static boolean isDuplicateKey(SQLException ex) {
         return "23000".equals(ex.getSQLState()) && ex.getErrorCode() == MYSQL_ERR_DUPLICATE_KEY;
     }

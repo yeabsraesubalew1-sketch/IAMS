@@ -117,8 +117,93 @@ public record ServerServices(
         InventoryQueryService inventoryQueryService,
         AllocationService allocationService,
         InventoryMovementService inventoryMovementService,
-        TransferWorkflowService transferWorkflowService
+        TransferWorkflowService transferWorkflowService,
+        et.edu.dbu.iams.server.provisioning.ProvisionPolicyService provisionPolicyService,
+        et.edu.dbu.iams.server.provisioning.ProvisionRequestService provisionRequestService,
+        et.edu.dbu.iams.server.provisioning.ProvisionReservationAndFulfillmentService provisionReservationService,
+        et.edu.dbu.iams.server.notification.NotificationService notificationService,
+        et.edu.dbu.iams.server.audit.AuditLogQueryService auditLogQueryService,
+        et.edu.dbu.iams.server.operations.OperationsService operationsService,
+        et.edu.dbu.iams.server.reporting.ReportingService reportingService
 ) {
+    public ServerServices(
+            TransactionManager transactionManager,
+            AuditWriter auditWriter,
+            AuthorizationDenialRecorder denialRecorder,
+            AuthorizationService authorizationService,
+            SessionService sessionService,
+            AuthenticationService authenticationService,
+            BootstrapService bootstrapService,
+            SystemPolicyRepository policyRepository,
+            UserAccountService userAccountService,
+            AccountLifecycleService accountLifecycleService,
+            DepartmentService departmentService,
+            LocationService locationService,
+            AssetCategoryService assetCategoryService,
+            AssetTypeService assetTypeService,
+            AcquisitionService acquisitionService,
+            AcquisitionRegistrationGateway acquisitionRegistrationGateway,
+            CorrectionAdjustmentService correctionAdjustmentService,
+            InventoryAssetLifecycleGateway inventoryAssetLifecycleGateway,
+            StockLedgerGateway stockLedgerGateway,
+            InventoryRegistrationService inventoryRegistrationService,
+            InventoryQueryService inventoryQueryService,
+            AllocationService allocationService,
+            InventoryMovementService inventoryMovementService,
+            TransferWorkflowService transferWorkflowService,
+            et.edu.dbu.iams.server.provisioning.ProvisionPolicyService provisionPolicyService,
+            et.edu.dbu.iams.server.provisioning.ProvisionRequestService provisionRequestService,
+            et.edu.dbu.iams.server.provisioning.ProvisionReservationAndFulfillmentService provisionReservationService
+    ) {
+        this(
+                transactionManager, auditWriter, denialRecorder, authorizationService,
+                sessionService, authenticationService, bootstrapService, policyRepository,
+                userAccountService, accountLifecycleService, departmentService, locationService,
+                assetCategoryService, assetTypeService, acquisitionService, acquisitionRegistrationGateway,
+                correctionAdjustmentService, inventoryAssetLifecycleGateway, stockLedgerGateway,
+                inventoryRegistrationService, inventoryQueryService, allocationService,
+                inventoryMovementService, transferWorkflowService,
+                provisionPolicyService, provisionRequestService, provisionReservationService,
+                null, null, null, null
+        );
+    }
+    public ServerServices(
+            TransactionManager transactionManager,
+            AuditWriter auditWriter,
+            AuthorizationDenialRecorder denialRecorder,
+            AuthorizationService authorizationService,
+            SessionService sessionService,
+            AuthenticationService authenticationService,
+            BootstrapService bootstrapService,
+            SystemPolicyRepository policyRepository,
+            UserAccountService userAccountService,
+            AccountLifecycleService accountLifecycleService,
+            DepartmentService departmentService,
+            LocationService locationService,
+            AssetCategoryService assetCategoryService,
+            AssetTypeService assetTypeService,
+            AcquisitionService acquisitionService,
+            AcquisitionRegistrationGateway acquisitionRegistrationGateway,
+            CorrectionAdjustmentService correctionAdjustmentService,
+            InventoryAssetLifecycleGateway inventoryAssetLifecycleGateway,
+            StockLedgerGateway stockLedgerGateway,
+            InventoryRegistrationService inventoryRegistrationService,
+            InventoryQueryService inventoryQueryService,
+            AllocationService allocationService,
+            InventoryMovementService inventoryMovementService,
+            TransferWorkflowService transferWorkflowService
+    ) {
+        this(
+                transactionManager, auditWriter, denialRecorder, authorizationService,
+                sessionService, authenticationService, bootstrapService, policyRepository,
+                userAccountService, accountLifecycleService, departmentService, locationService,
+                assetCategoryService, assetTypeService, acquisitionService, acquisitionRegistrationGateway,
+                correctionAdjustmentService, inventoryAssetLifecycleGateway, stockLedgerGateway,
+                inventoryRegistrationService, inventoryQueryService, allocationService,
+                inventoryMovementService, transferWorkflowService,
+                null, null, null
+        );
+    }
     public ServerServices(
             TransactionManager transactionManager,
             AuditWriter auditWriter,
@@ -415,9 +500,11 @@ public record ServerServices(
                 new FailClosedOpenWorkflowAssignmentGateway(),
                 new FailClosedEscalationQueueGateway(),
                 new JdbcAssetTypeInventoryReferenceQuery(),
-                new FailClosedProvisionRequestLineDirectory(),
+                new et.edu.dbu.iams.server.provisioning.JdbcProvisionRequestLineDirectory(
+                        new et.edu.dbu.iams.server.provisioning.ProvisionRepository()),
                 new JdbcLocationInventoryReferenceQuery(),
-                new JdbcM05DepartmentInventoryReferenceQuery(),
+                new et.edu.dbu.iams.server.provisioning.CompositeDepartmentInventoryReferenceQuery(
+                        new JdbcM05DepartmentInventoryReferenceQuery()),
                 new JdbcM05MandatoryCustodianChangeGuardQuery(),
                 Clock.systemUTC()
         );
@@ -790,6 +877,56 @@ public record ServerServices(
                 config.institutionalTimezone()
         );
 
+        // Wire M06 Resource Provisioning & Fulfillment services + deactivation guard
+        boolean m06Enabled = !(provisionRequestLineDirectory instanceof FailClosedProvisionRequestLineDirectory);
+        et.edu.dbu.iams.server.provisioning.ProvisionPolicyService provisionPolicyService = null;
+        et.edu.dbu.iams.server.provisioning.ProvisionRequestService provisionRequestService = null;
+        et.edu.dbu.iams.server.provisioning.ProvisionReservationAndFulfillmentService provisionReservationService = null;
+        if (m06Enabled) {
+            et.edu.dbu.iams.server.provisioning.JdbcM06DeactivationProvisionGuard m06Guard =
+                    new et.edu.dbu.iams.server.provisioning.JdbcM06DeactivationProvisionGuard();
+            userAccountService.setProvisionDeactivationGuard(m06Guard);
+            accountLifecycleService.setProvisionDeactivationGuard(m06Guard);
+            et.edu.dbu.iams.server.provisioning.M06CodeSequenceRepository m06SeqRepo =
+                    new et.edu.dbu.iams.server.provisioning.M06CodeSequenceRepository();
+            et.edu.dbu.iams.server.provisioning.ProvisionPolicyRepository m06PolicyRepo =
+                    new et.edu.dbu.iams.server.provisioning.ProvisionPolicyRepository();
+            et.edu.dbu.iams.server.provisioning.ProvisionRepository m06Repo =
+                    new et.edu.dbu.iams.server.provisioning.ProvisionRepository();
+            et.edu.dbu.iams.server.movement.JdbcProvisionFulfillmentGateway fulfillmentGateway =
+                    new et.edu.dbu.iams.server.movement.JdbcProvisionFulfillmentGateway(
+                            m05CodeSequenceRepository, bulkAllocationRepository,
+                            movementHistoryRepository, config.institutionalTimezone());
+            provisionPolicyService = new et.edu.dbu.iams.server.provisioning.ProvisionPolicyService(
+                    txManager, m06PolicyRepo, assetCategoryRepository, authorizationService, auditWriter, clock);
+            provisionRequestService = new et.edu.dbu.iams.server.provisioning.ProvisionRequestService(
+                    txManager, m06SeqRepo, m06Repo, accountRepository, roleRepository, membershipRepository,
+                    scopeRepository, departmentRepository, assetTypeRepository, assetTypeService,
+                    inventoryAssetLifecycleGateway, stockLedgerGateway, authorizationService, auditWriter,
+                    clock, config.institutionalTimezone());
+            provisionReservationService = new et.edu.dbu.iams.server.provisioning.ProvisionReservationAndFulfillmentService(
+                    txManager, m06SeqRepo, m06PolicyRepo, m06Repo, inventoryAssetLifecycleGateway,
+                    stockLedgerGateway, fulfillmentGateway, accountRepository, roleRepository,
+                    membershipRepository, departmentRepository, authorizationService, auditWriter,
+                    clock, config.institutionalTimezone());
+            et.edu.dbu.iams.server.notification.JdbcNotificationPublisher publisher =
+                    new et.edu.dbu.iams.server.notification.JdbcNotificationPublisher();
+            provisionRequestService.setNotificationPublisher(publisher);
+            provisionReservationService.setNotificationPublisher(publisher);
+        }
+
+        et.edu.dbu.iams.server.notification.NotificationService notificationService =
+                new et.edu.dbu.iams.server.notification.NotificationService(txManager, clock);
+        et.edu.dbu.iams.server.audit.AuditLogQueryService auditLogQueryService =
+                new et.edu.dbu.iams.server.audit.AuditLogQueryService(txManager, authorizationService);
+        et.edu.dbu.iams.server.operations.OperationsService operationsService =
+                new et.edu.dbu.iams.server.operations.OperationsService(
+                        txManager, individualAssetRepository, quantityStockRepository,
+                        inventoryAssetLifecycleGateway, stockLedgerGateway, roleRepository,
+                        authorizationService, auditWriter, clock, config.institutionalTimezone());
+        et.edu.dbu.iams.server.reporting.ReportingService reportingService =
+                new et.edu.dbu.iams.server.reporting.ReportingService(txManager);
+
         return new ServerServices(
                 txManager,
                 auditWriter,
@@ -814,7 +951,14 @@ public record ServerServices(
                 inventoryQueryService,
                 allocationService,
                 inventoryMovementService,
-                transferWorkflowService
+                transferWorkflowService,
+                provisionPolicyService,
+                provisionRequestService,
+                provisionReservationService,
+                notificationService,
+                auditLogQueryService,
+                operationsService,
+                reportingService
         );
     }
 }

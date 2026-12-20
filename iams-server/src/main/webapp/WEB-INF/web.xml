@@ -245,6 +245,83 @@
         <url-pattern>/api/v1/inventory/transfers/*</url-pattern>
     </servlet-mapping>
 
+    <!-- M06 Resource Provisioning & Fulfillment Servlets -->
+    <servlet>
+        <servlet-name>ProvisionRequestsServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.provisioning.ProvisionRequestsServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>ProvisionRequestsServlet</servlet-name>
+        <url-pattern>/api/v1/provision-requests</url-pattern>
+        <url-pattern>/api/v1/provision-requests/*</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
+        <servlet-name>ProvisionReservationsServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.provisioning.ProvisionReservationsServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>ProvisionReservationsServlet</servlet-name>
+        <url-pattern>/api/v1/provision-reservations</url-pattern>
+        <url-pattern>/api/v1/provision-reservations/*</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
+        <servlet-name>ProvisionPoliciesServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.provisioning.ProvisionPoliciesServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>ProvisionPoliciesServlet</servlet-name>
+        <url-pattern>/api/v1/provision-policies</url-pattern>
+        <url-pattern>/api/v1/provision-policies/*</url-pattern>
+    </servlet-mapping>
+
+    <!-- M07 Notifications & Read-Only Audit Logs -->
+    <servlet>
+        <servlet-name>NotificationsServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.notification.NotificationsServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>NotificationsServlet</servlet-name>
+        <url-pattern>/api/v1/notifications</url-pattern>
+        <url-pattern>/api/v1/notifications/*</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
+        <servlet-name>AuditLogsServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.audit.AuditLogsServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>AuditLogsServlet</servlet-name>
+        <url-pattern>/api/v1/audit-logs</url-pattern>
+        <url-pattern>/api/v1/audit-logs/*</url-pattern>
+    </servlet-mapping>
+
+    <!-- M09 Incidents & Maintenance + M10 Controlled Disposal -->
+    <servlet>
+        <servlet-name>OperationsServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.operations.OperationsServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>OperationsServlet</servlet-name>
+        <url-pattern>/api/v1/incidents</url-pattern>
+        <url-pattern>/api/v1/incidents/*</url-pattern>
+        <url-pattern>/api/v1/maintenance-tasks</url-pattern>
+        <url-pattern>/api/v1/maintenance-tasks/*</url-pattern>
+        <url-pattern>/api/v1/disposals</url-pattern>
+        <url-pattern>/api/v1/disposals/*</url-pattern>
+    </servlet-mapping>
+
+    <!-- Reporting Dashboard & CSV Exports -->
+    <servlet>
+        <servlet-name>ReportingServlet</servlet-name>
+        <servlet-class>et.edu.dbu.iams.server.servlet.reporting.ReportingServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>ReportingServlet</servlet-name>
+        <url-pattern>/api/v1/reports/*</url-pattern>
+    </servlet-mapping>
+
     <servlet>
         <servlet-name>ApiNotFoundServlet</servlet-name>
         <servlet-class>et.edu.dbu.iams.server.servlet.ApiNotFoundServlet</servlet-class>

@@ -936,6 +936,266 @@ public final class IamsHttpClient {
                 request, AssetTransferDetailDto.class);
     }
 
+    // --- M06 Resource Provisioning & Fulfillment ---
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionRequestListResponse> listProvisionRequests(
+            Long departmentId,
+            et.edu.dbu.iams.contracts.ProvisionApprovalState approvalState,
+            et.edu.dbu.iams.contracts.ProvisionFulfillmentState fulfillmentState,
+            boolean pendingProposalOnly,
+            boolean mineOnly,
+            String search,
+            int page,
+            int size
+    ) {
+        StringBuilder path = new StringBuilder("/api/v1/provision-requests?page=" + page + "&size=" + size);
+        if (departmentId != null) path.append("&departmentId=").append(departmentId);
+        if (approvalState != null) path.append("&approvalState=").append(approvalState.name());
+        if (fulfillmentState != null) path.append("&fulfillmentState=").append(fulfillmentState.name());
+        if (pendingProposalOnly) path.append("&pendingProposalOnly=true");
+        if (mineOnly) path.append("&mineOnly=true");
+        if (search != null && !search.isBlank()) {
+            path.append("&q=").append(URLEncoder.encode(search.trim(), StandardCharsets.UTF_8));
+        }
+        return sendAsync("GET", path.toString(), null, et.edu.dbu.iams.contracts.ProvisionRequestListResponse.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionRequestDetailDto> getProvisionRequestDetail(long reqId) {
+        return sendAsync("GET", "/api/v1/provision-requests/" + reqId, null,
+                et.edu.dbu.iams.contracts.ProvisionRequestDetailDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionRequestDetailDto> createProvisionRequest(
+            et.edu.dbu.iams.contracts.CreateProvisionRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/provision-requests", request,
+                et.edu.dbu.iams.contracts.ProvisionRequestDetailDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionRequestDetailDto> submitProvisionRequest(
+            long reqId, long expectedVersion, String note
+    ) {
+        return sendAsync("POST", "/api/v1/provision-requests/" + reqId + "/submit",
+                new et.edu.dbu.iams.contracts.VersionOnlyActionRequest(expectedVersion, note),
+                et.edu.dbu.iams.contracts.ProvisionRequestDetailDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionRequestDetailDto> resubmitProvisionRequest(
+            long reqId, long expectedVersion, String note
+    ) {
+        return sendAsync("POST", "/api/v1/provision-requests/" + reqId + "/resubmit",
+                new et.edu.dbu.iams.contracts.VersionOnlyActionRequest(expectedVersion, note),
+                et.edu.dbu.iams.contracts.ProvisionRequestDetailDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionRequestDetailDto> decideProvisionStage1(
+            long reqId, et.edu.dbu.iams.contracts.Stage1DecisionRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/provision-requests/" + reqId + "/stage1-decision",
+                request, et.edu.dbu.iams.contracts.ProvisionRequestDetailDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionRequestDetailDto> resolveProvisionProposal(
+            long reqId, long lineId, et.edu.dbu.iams.contracts.ResolveProposedTypeRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/provision-requests/" + reqId + "/lines/" + lineId + "/resolve-proposal",
+                request, et.edu.dbu.iams.contracts.ProvisionRequestDetailDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionRequestDetailDto> decideProvisionStage2(
+            long reqId, et.edu.dbu.iams.contracts.Stage2DecisionRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/provision-requests/" + reqId + "/stage2-decision",
+                request, et.edu.dbu.iams.contracts.ProvisionRequestDetailDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionRequestDetailDto> setProvisionPriority(
+            long reqId, et.edu.dbu.iams.contracts.SetProvisionPriorityRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/provision-requests/" + reqId + "/priority",
+                request, et.edu.dbu.iams.contracts.ProvisionRequestDetailDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionRequestDetailDto> copyRejectedProvisionRequest(long reqId) {
+        return sendAsync("POST", "/api/v1/provision-requests/" + reqId + "/copy-draft",
+                null, et.edu.dbu.iams.contracts.ProvisionRequestDetailDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionRequestDetailDto> cancelProvisionRequest(
+            long reqId, et.edu.dbu.iams.contracts.CancelProvisionRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/provision-requests/" + reqId + "/cancel",
+                request, et.edu.dbu.iams.contracts.ProvisionRequestDetailDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionRequestDetailDto> cancelUnfulfilledProvision(
+            long reqId, et.edu.dbu.iams.contracts.CancelUnfulfilledRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/provision-requests/" + reqId + "/cancel-unfulfilled",
+                request, et.edu.dbu.iams.contracts.ProvisionRequestDetailDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionReservationDetailDto> createProvisionReservation(
+            long reqId, long lineId, et.edu.dbu.iams.contracts.CreateProvisionReservationRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/provision-requests/" + reqId + "/lines/" + lineId + "/reservations",
+                request, et.edu.dbu.iams.contracts.ProvisionReservationDetailDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionFulfillmentResultDto> fulfillProvisionLine(
+            long reqId, long lineId, et.edu.dbu.iams.contracts.CreateProvisionFulfillmentRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/provision-requests/" + reqId + "/lines/" + lineId + "/fulfillments",
+                request, et.edu.dbu.iams.contracts.ProvisionFulfillmentResultDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionReservationListResponse> listProvisionReservations(
+            Long requestId, et.edu.dbu.iams.contracts.ProvisionReservationState state, int page, int size
+    ) {
+        StringBuilder path = new StringBuilder("/api/v1/provision-reservations?page=" + page + "&size=" + size);
+        if (requestId != null) path.append("&requestId=").append(requestId);
+        if (state != null) path.append("&state=").append(state.name());
+        return sendAsync("GET", path.toString(), null,
+                et.edu.dbu.iams.contracts.ProvisionReservationListResponse.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionReservationDetailDto> extendProvisionReservation(
+            long reservationId, et.edu.dbu.iams.contracts.ExtendReservationRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/provision-reservations/" + reservationId + "/extend",
+                request, et.edu.dbu.iams.contracts.ProvisionReservationDetailDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionReservationDetailDto> cancelProvisionReservation(
+            long reservationId, et.edu.dbu.iams.contracts.CancelReservationRequest request
+    ) {
+        return sendAsync("POST", "/api/v1/provision-reservations/" + reservationId + "/cancel",
+                request, et.edu.dbu.iams.contracts.ProvisionReservationDetailDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ExpireDueReservationsResponse> expireDueProvisionReservations(int batchSize) {
+        return sendAsync("POST", "/api/v1/provision-reservations/expire-due?batchSize=" + batchSize,
+                null, et.edu.dbu.iams.contracts.ExpireDueReservationsResponse.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionPoliciesResponse> getProvisionPolicies() {
+        return sendAsync("GET", "/api/v1/provision-policies", null,
+                et.edu.dbu.iams.contracts.ProvisionPoliciesResponse.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionPoliciesResponse.GlobalProvisionPolicyDto> updateGlobalProvisionPolicy(
+            et.edu.dbu.iams.contracts.UpdateGlobalProvisionPolicyRequest request
+    ) {
+        return sendAsync("PUT", "/api/v1/provision-policies/global", request,
+                et.edu.dbu.iams.contracts.ProvisionPoliciesResponse.GlobalProvisionPolicyDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.ProvisionPoliciesResponse.CategoryProvisionPolicyDto> updateCategoryProvisionPolicy(
+            long categoryId, et.edu.dbu.iams.contracts.UpdateCategoryProvisionPolicyRequest request
+    ) {
+        return sendAsync("PUT", "/api/v1/provision-policies/categories/" + categoryId, request,
+                et.edu.dbu.iams.contracts.ProvisionPoliciesResponse.CategoryProvisionPolicyDto.class);
+    }
+
+    // --- M07 Notifications & Audit Logs ---
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.NotificationListResponse> listNotifications(boolean unreadOnly) {
+        return sendAsync("GET", "/api/v1/notifications?unreadOnly=" + unreadOnly, null,
+                et.edu.dbu.iams.contracts.NotificationListResponse.class);
+    }
+
+    public CompletableFuture<String> markNotificationRead(long notificationId) {
+        return sendRawAsync("POST", "/api/v1/notifications/" + notificationId + "/read", null);
+    }
+
+    public CompletableFuture<String> markAllNotificationsRead() {
+        return sendRawAsync("POST", "/api/v1/notifications/read-all", null);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.AuditLogListResponse> listAuditLogs(
+            String category, String action, String entityType, int page, int size
+    ) {
+        StringBuilder path = new StringBuilder("/api/v1/audit-logs?page=" + page + "&size=" + size);
+        if (category != null && !category.isBlank()) path.append("&category=").append(URLEncoder.encode(category, StandardCharsets.UTF_8));
+        if (action != null && !action.isBlank()) path.append("&action=").append(URLEncoder.encode(action, StandardCharsets.UTF_8));
+        if (entityType != null && !entityType.isBlank()) path.append("&entityType=").append(URLEncoder.encode(entityType, StandardCharsets.UTF_8));
+        return sendAsync("GET", path.toString(), null, et.edu.dbu.iams.contracts.AuditLogListResponse.class);
+    }
+
+    public CompletableFuture<String> downloadCsvAsync(String relativePath) {
+        return sendRawAsync("GET", relativePath, null);
+    }
+
+    // --- M09 Incidents & Maintenance + M10 Disposal ---
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.OperationsContracts.IncidentListResponse> listIncidents(String status) {
+        String p = "/api/v1/incidents" + (status != null && !status.isBlank() ? "?status=" + status : "");
+        return sendAsync("GET", p, null, et.edu.dbu.iams.contracts.OperationsContracts.IncidentListResponse.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.OperationsContracts.IncidentDto> createIncident(
+            et.edu.dbu.iams.contracts.OperationsContracts.CreateIncidentRequest req) {
+        return sendAsync("POST", "/api/v1/incidents", req, et.edu.dbu.iams.contracts.OperationsContracts.IncidentDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.OperationsContracts.IncidentDto> actOnIncident(
+            long id, et.edu.dbu.iams.contracts.OperationsContracts.IncidentActionRequest req) {
+        return sendAsync("POST", "/api/v1/incidents/" + id + "/actions", req,
+                et.edu.dbu.iams.contracts.OperationsContracts.IncidentDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.OperationsContracts.MaintenanceListResponse> listMaintenanceTasks(String status) {
+        String p = "/api/v1/maintenance-tasks" + (status != null && !status.isBlank() ? "?status=" + status : "");
+        return sendAsync("GET", p, null, et.edu.dbu.iams.contracts.OperationsContracts.MaintenanceListResponse.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.OperationsContracts.MaintenanceTaskDto> createMaintenanceTask(
+            et.edu.dbu.iams.contracts.OperationsContracts.CreateMaintenanceTaskRequest req) {
+        return sendAsync("POST", "/api/v1/maintenance-tasks", req,
+                et.edu.dbu.iams.contracts.OperationsContracts.MaintenanceTaskDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.OperationsContracts.MaintenanceTaskDto> actOnMaintenanceTask(
+            long id, et.edu.dbu.iams.contracts.OperationsContracts.MaintenanceActionRequest req) {
+        return sendAsync("POST", "/api/v1/maintenance-tasks/" + id + "/actions", req,
+                et.edu.dbu.iams.contracts.OperationsContracts.MaintenanceTaskDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.OperationsContracts.DisposalListResponse> listDisposals(String status) {
+        String p = "/api/v1/disposals" + (status != null && !status.isBlank() ? "?status=" + status : "");
+        return sendAsync("GET", p, null, et.edu.dbu.iams.contracts.OperationsContracts.DisposalListResponse.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.OperationsContracts.DisposalRecordDto> proposeDisposal(
+            et.edu.dbu.iams.contracts.OperationsContracts.CreateDisposalRequest req) {
+        return sendAsync("POST", "/api/v1/disposals", req,
+                et.edu.dbu.iams.contracts.OperationsContracts.DisposalRecordDto.class);
+    }
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.OperationsContracts.DisposalRecordDto> actOnDisposal(
+            long id, et.edu.dbu.iams.contracts.OperationsContracts.DisposalActionRequest req) {
+        return sendAsync("POST", "/api/v1/disposals/" + id + "/actions", req,
+                et.edu.dbu.iams.contracts.OperationsContracts.DisposalRecordDto.class);
+    }
+
+    // --- Reporting Dashboard ---
+
+    public CompletableFuture<et.edu.dbu.iams.contracts.OperationsContracts.DashboardSummaryResponse> getDashboardSummary() {
+        return sendAsync("GET", "/api/v1/reports/dashboard", null,
+                et.edu.dbu.iams.contracts.OperationsContracts.DashboardSummaryResponse.class);
+    }
+
+    public CompletableFuture<String> sendRawAsync(String method, String relativePath, Object requestBody) {
+        HttpRequest request = buildRequest(method, relativePath, null, requestBody);
+        return httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+                .handle((resp, err) -> {
+                    if (err != null) throw unwrapTransportFailure(err);
+                    if (resp.statusCode() >= 200 && resp.statusCode() < 300) return resp.body();
+                    String reqId = resp.headers().firstValue(TransportHeaders.REQUEST_ID).orElse(null);
+                    throw buildErrorException(resp.statusCode(), resp.body(), reqId);
+                });
+    }
+
     public <T> CompletableFuture<T> sendAsync(
             String method,
             String relativePath,

@@ -612,6 +612,137 @@ public final class JdbcInventoryAssetLifecycleGateway implements InventoryAssetL
         );
     }
 
+    @Override
+    public IndividualAssetRecord updatePreLockedAssetState(
+            Connection connection,
+            TypedAssetLockResult preLocked,
+            AssetStateMutation mutation
+    ) {
+        Objects.requireNonNull(connection, "connection must not be null");
+        Objects.requireNonNull(preLocked, "preLocked must not be null");
+        Objects.requireNonNull(mutation, "mutation must not be null");
+
+        IndividualAssetRecord existing = preLocked.assets().stream()
+                .filter(a -> a.assetId() == mutation.assetId())
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException(
+                        "Asset " + mutation.assetId() + " was not pre-locked in TypedAssetLockResult."));
+        if (!preLocked.users().containsKey(mutation.updatedByUserId())) {
+            throw new IllegalStateException("updatedByUserId not pre-locked.");
+        }
+        if (!preLocked.locations().containsKey(mutation.locationId())) {
+            throw new IllegalStateException("locationId not pre-locked.");
+        }
+        if (mutation.responsibleDepartmentId() != null
+                && !preLocked.departments().containsKey(mutation.responsibleDepartmentId())) {
+            throw new IllegalStateException("responsibleDepartmentId not pre-locked.");
+        }
+        if (mutation.individualCustodianUserId() != null
+                && !preLocked.users().containsKey(mutation.individualCustodianUserId())) {
+            throw new IllegalStateException("individualCustodianUserId not pre-locked.");
+        }
+
+        if (existing.operationalState() == OperationalState.RETIRED) {
+            throw new ApiException(
+                    409,
+                    ApiErrorCodes.CONFLICT,
+                    "Retired individual asset is terminal and cannot be modified.",
+                    Map.of("assetId", existing.assetId(), "assetTag", existing.assetTag())
+            );
+        }
+
+        String normalizedHoldReason = mutation.reviewerHoldReason() != null && !mutation.reviewerHoldReason().isBlank()
+                ? mutation.reviewerHoldReason().trim()
+                : null;
+        if (mutation.reviewerHoldActive() && normalizedHoldReason == null) {
+            throw ApiException.validation(
+                    "reviewerHoldReason is required when reviewerHoldActive is true.",
+                    Map.of("field", "reviewerHoldReason")
+            );
+        }
+        if (mutation.allocationState() == AllocationState.ALLOCATED && mutation.responsibleDepartmentId() == null) {
+            throw ApiException.validation(
+                    "ALLOCATED assets require a responsibleDepartmentId.",
+                    Map.of("field", "responsibleDepartmentId")
+            );
+        }
+        if (mutation.allocationState() == AllocationState.UNALLOCATED && mutation.responsibleDepartmentId() != null) {
+            throw ApiException.validation(
+                    "UNALLOCATED Central Pool assets must have null responsibleDepartmentId.",
+                    Map.of("field", "responsibleDepartmentId")
+            );
+        }
+
+        return individualAssetRepository.updateState(
+                connection,
+                mutation.assetId(),
+                mutation.operationalState(),
+                mutation.condition(),
+                mutation.allocationState(),
+                mutation.reviewerHoldActive(),
+                normalizedHoldReason,
+                mutation.responsibleDepartmentId(),
+                mutation.individualCustodianUserId(),
+                mutation.locationId(),
+                mutation.verificationState(),
+                mutation.lastVerifiedAtUtc(),
+                mutation.retiredAtUtc(),
+                mutation.updatedByUserId(),
+                mutation.updatedAtUtc()
+        );
+    }
+
+    @Override
+    public IndividualAssetRecord releaseReservedAssetBySystem(
+            Connection connection,
+            TypedAssetLockResult preLocked,
+            long assetId,
+            long systemUserId,
+            java.time.Instant updatedAtUtc
+    ) {
+        Objects.requireNonNull(connection, "connection must not be null");
+        Objects.requireNonNull(preLocked, "preLocked must not be null");
+        Objects.requireNonNull(updatedAtUtc, "updatedAtUtc must not be null");
+
+        UserAccountRecord sysUser = preLocked.users().get(systemUserId);
+        if (sysUser == null || !SYSTEM_SCHEDULER_USERNAME.equals(sysUser.usernameCanonical())) {
+            throw new ApiException(
+                    403,
+                    ApiErrorCodes.FORBIDDEN,
+                    "System reservation release requires the dedicated non-login scheduler account."
+            );
+        }
+        IndividualAssetRecord existing = preLocked.assets().stream()
+                .filter(a -> a.assetId() == assetId)
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("Asset " + assetId + " was not pre-locked."));
+        if (existing.operationalState() == OperationalState.RETIRED) {
+            throw ApiException.conflict("Retired asset cannot have reservation released.");
+        }
+        if (existing.allocationState() != AllocationState.RESERVED || existing.responsibleDepartmentId() != null) {
+            throw ApiException.conflict(
+                    "Asset " + existing.assetTag() + " is not an active Central Pool reservation.");
+        }
+
+        return individualAssetRepository.updateState(
+                connection,
+                existing.assetId(),
+                existing.operationalState(),
+                existing.condition(),
+                AllocationState.UNALLOCATED,
+                existing.reviewerHoldActive(),
+                existing.reviewerHoldReason(),
+                null,
+                existing.individualCustodianUserId(),
+                existing.locationId(),
+                existing.verificationState(),
+                existing.lastVerifiedAtUtc(),
+                null,
+                systemUserId,
+                updatedAtUtc
+        );
+    }
+
     private static void validatePositiveIds(List<Long> ids, String field) {
         for (Long id : ids) {
             if (id == null || id <= 0) {

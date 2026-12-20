@@ -409,15 +409,23 @@ public final class JdbcStockLedgerGateway implements StockLedgerGateway {
                 command.destinationDepartmentId()
         );
 
-        // 2. Level 2: user_account FOR UPDATE & active actor check (403)
-        UserAccountRecord lockedActor = userAccountRepository.lockByIdForUpdate(connection, command.actor().userId())
-                .orElseThrow(() -> ApiException.notFound("Acting user account not found."));
-        if (lockedActor.accountStatus() != AccountStatus.ACTIVE) {
+        // 2. Level 2: user_account ASC FOR UPDATE (actor + pre-locked extra recipients)
+        Set<Long> sortedUsers = new TreeSet<>(command.extraUserIds());
+        sortedUsers.add(command.actor().userId());
+        UserAccountRecord lockedActor = null;
+        for (Long uid : sortedUsers) {
+            UserAccountRecord u = userAccountRepository.lockByIdForUpdate(connection, uid)
+                    .orElseThrow(() -> ApiException.notFound("User account not found: " + uid));
+            if (uid == command.actor().userId()) {
+                lockedActor = u;
+            }
+        }
+        if (lockedActor == null || lockedActor.accountStatus() != AccountStatus.ACTIVE) {
             throw new ApiException(
                     403,
                     ApiErrorCodes.FORBIDDEN,
                     "Acting user account is deactivated and is not permitted to mutate inventory.",
-                    Map.of("userId", lockedActor.userId())
+                    Map.of("userId", command.actor().userId())
             );
         }
 
@@ -656,6 +664,460 @@ public final class JdbcStockLedgerGateway implements StockLedgerGateway {
         );
 
         return new PairedMovementResult(sourceEntry.toDto(), destinationEntry.toDto());
+    }
+
+    @Override
+    public PreparedReservationChange prepareReservationChange(Connection connection, PrepareReservationCommand command) {
+        Objects.requireNonNull(connection, "connection must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        Objects.requireNonNull(command.occurredAtUtc(), "occurredAtUtc must not be null");
+        if (command.reservedDelta() == 0) {
+            throw ApiException.validation("reservedDelta must be non-zero.", Map.of("field", "reservedDelta"));
+        }
+        if (command.systemActorRelease() && command.reservedDelta() > 0) {
+            throw ApiException.forbidden("System actor is only permitted to release reservations (negative delta).");
+        }
+
+        // 1. Non-locking pre-reads
+        QuantityStockBucketRecord preBucket = quantityStockRepository
+                .findBucketRecordById(connection, command.bucketId())
+                .orElseThrow(() -> ApiException.notFound("Quantity stock bucket not found."));
+        AssetTypeRecord preAssetType = assetTypeRepository.findById(connection, preBucket.assetTypeId())
+                .orElseThrow(() -> ApiException.notFound("Asset type not found."));
+
+        // 2. Level 2: user_account ASC FOR UPDATE (actor + any extra notification recipients)
+        Set<Long> sortedUsers = new TreeSet<>(command.extraUserIds());
+        sortedUsers.add(command.actorUserId());
+        UserAccountRecord lockedActor = null;
+        for (Long uid : sortedUsers) {
+            UserAccountRecord u = userAccountRepository.lockByIdForUpdate(connection, uid)
+                    .orElseThrow(() -> ApiException.notFound("User account not found: " + uid));
+            if (uid == command.actorUserId()) {
+                lockedActor = u;
+            }
+        }
+        if (command.systemActorRelease()) {
+            if (!et.edu.dbu.iams.server.integration.InventoryAssetLifecycleGateway.SYSTEM_SCHEDULER_USERNAME
+                    .equals(lockedActor.usernameCanonical())) {
+                throw ApiException.forbidden("System reservation release requires dedicated scheduler account.");
+            }
+        } else if (lockedActor.accountStatus() != AccountStatus.ACTIVE) {
+            throw ApiException.forbidden("Acting user account is deactivated.");
+        }
+
+        // 3. Level 3: asset_category FOR UPDATE
+        Map<Long, AssetCategoryRecord> lockedCats = assetCategoryRepository.lockByIdsAscendingForUpdate(
+                connection, List.of(preAssetType.categoryId()));
+        if (!lockedCats.containsKey(preAssetType.categoryId())) {
+            throw ApiException.notFound("Asset category not found.");
+        }
+
+        // 4. Level 4: asset_type FOR UPDATE
+        AssetTypeRecord lockedType = assetTypeRepository.lockByIdsAscendingForUpdate(
+                connection, List.of(preAssetType.assetTypeId())).get(preAssetType.assetTypeId());
+        if (lockedType == null || lockedType.categoryId() != preAssetType.categoryId()) {
+            throw ApiException.conflict("Asset type changed concurrently; retry transaction.");
+        }
+        if (lockedType.inventoryMode() != InventoryMode.QUANTITY_TRACKED) {
+            throw ApiException.conflict("Stock reservation requires a QUANTITY_TRACKED asset type.");
+        }
+
+        // 5. Level 10: location FOR UPDATE
+        LocationRecord lockedLocation = locationRepository.lockByIdForUpdate(connection, preBucket.locationId())
+                .orElseThrow(() -> ApiException.notFound("Physical location not found."));
+        if (command.reservedDelta() > 0 && lockedLocation.status() != OrganizationStatus.ACTIVE) {
+            throw ApiException.conflict("Cannot reserve stock in an archived physical location.");
+        }
+
+        // 6. Level 11: department ASC FOR UPDATE (bucket dept + extra caller depts)
+        Set<Long> sortedDepts = new TreeSet<>(command.extraDepartmentIds());
+        if (preBucket.responsibleDepartmentId() != null) {
+            sortedDepts.add(preBucket.responsibleDepartmentId());
+        }
+        for (Long deptId : sortedDepts) {
+            departmentRepository.lockByIdForUpdate(connection, deptId)
+                    .orElseThrow(() -> ApiException.notFound("Department not found: " + deptId));
+        }
+
+        // 7. Level 12: quantity_stock_bucket FOR UPDATE
+        QuantityStockBucketRecord bucket = quantityStockRepository.lockBucketByIdForUpdate(connection, preBucket.bucketId())
+                .orElseThrow(() -> ApiException.notFound("Quantity stock bucket not found."));
+        if (bucket.responsibleDepartmentId() != null) {
+            throw ApiException.conflict("Provisioning reservations apply only to Central Institutional Pool stock.");
+        }
+        long newReserved = (long) bucket.reservedQuantity() + command.reservedDelta();
+        if (newReserved < 0 || newReserved > bucket.onHandQuantity()) {
+            throw new ApiException(
+                    409,
+                    ApiErrorCodes.CONFLICT,
+                    command.reservedDelta() > 0
+                            ? "Insufficient unreserved stock balance to reserve requested quantity."
+                            : "Cannot release more reserved stock than currently reserved.",
+                    Map.of(
+                            "bucketId", bucket.bucketId(),
+                            "onHandQuantity", bucket.onHandQuantity(),
+                            "reservedQuantity", bucket.reservedQuantity()
+                    )
+            );
+        }
+
+        return new PreparedReservationChange(
+                connection,
+                lockedType.categoryId(),
+                lockedType.assetTypeId(),
+                bucket,
+                command.reservedDelta(),
+                lockedActor.userId(),
+                lockedActor.institutionalPersonIdCanonical(),
+                command.occurredAtUtc()
+        );
+    }
+
+    @Override
+    public List<PreparedReservationChange> prepareReservationChanges(
+            Connection connection,
+            List<PrepareReservationCommand> commands
+    ) {
+        Objects.requireNonNull(connection, "connection must not be null");
+        if (commands == null || commands.isEmpty()) {
+            return List.of();
+        }
+        if (commands.size() == 1) {
+            return List.of(prepareReservationChange(connection, commands.get(0)));
+        }
+
+        // 1. Non-locking pre-reads for all commands
+        Map<Long, QuantityStockBucketRecord> preBuckets = new LinkedHashMap<>();
+        Map<Long, AssetTypeRecord> preTypes = new LinkedHashMap<>();
+        Set<Long> sortedUsers = new TreeSet<>();
+        Set<Long> sortedCats = new TreeSet<>();
+        Set<Long> sortedTypes = new TreeSet<>();
+        Set<Long> sortedLocs = new TreeSet<>();
+        Set<Long> sortedDepts = new TreeSet<>();
+        Set<Long> sortedBucketIds = new TreeSet<>();
+
+        for (PrepareReservationCommand cmd : commands) {
+            Objects.requireNonNull(cmd, "command must not be null");
+            if (cmd.bucketId() <= 0 || cmd.reservedDelta() == 0) {
+                throw ApiException.validation("bucketId must be positive and reservedDelta non-zero.");
+            }
+            QuantityStockBucketRecord preBucket = preBuckets.computeIfAbsent(cmd.bucketId(),
+                    id -> quantityStockRepository.findBucketRecordById(connection, id)
+                            .orElseThrow(() -> ApiException.notFound("Quantity stock bucket not found: " + id)));
+            AssetTypeRecord preType = preTypes.computeIfAbsent(preBucket.assetTypeId(),
+                    id -> assetTypeRepository.findById(connection, id)
+                            .orElseThrow(() -> ApiException.notFound("Asset type not found: " + id)));
+            sortedUsers.add(cmd.actorUserId());
+            sortedUsers.addAll(cmd.extraUserIds());
+            sortedCats.add(preType.categoryId());
+            sortedTypes.add(preType.assetTypeId());
+            sortedLocs.add(preBucket.locationId());
+            sortedDepts.addAll(cmd.extraDepartmentIds());
+            if (preBucket.responsibleDepartmentId() != null) {
+                sortedDepts.add(preBucket.responsibleDepartmentId());
+            }
+            sortedBucketIds.add(preBucket.bucketId());
+        }
+
+        // 2. Single strictly top-down lock pass: L2 -> L3 -> L4 -> L10 -> L11 -> L12
+        Map<Long, UserAccountRecord> lockedUsers = new LinkedHashMap<>();
+        for (Long uid : sortedUsers) {
+            lockedUsers.put(uid, userAccountRepository.lockByIdForUpdate(connection, uid)
+                    .orElseThrow(() -> ApiException.notFound("User account not found: " + uid)));
+        }
+        for (PrepareReservationCommand cmd : commands) {
+            UserAccountRecord actor = lockedUsers.get(cmd.actorUserId());
+            if (cmd.systemActorRelease()) {
+                if (!et.edu.dbu.iams.server.integration.InventoryAssetLifecycleGateway.SYSTEM_SCHEDULER_USERNAME
+                        .equals(actor.usernameCanonical())) {
+                    throw ApiException.forbidden("System reservation release requires dedicated scheduler account.");
+                }
+            } else if (actor.accountStatus() != AccountStatus.ACTIVE) {
+                throw ApiException.forbidden("Acting user account is deactivated.");
+            }
+        }
+        assetCategoryRepository.lockByIdsAscendingForUpdate(connection, sortedCats);
+        Map<Long, AssetTypeRecord> lockedTypes = assetTypeRepository.lockByIdsAscendingForUpdate(connection, sortedTypes);
+        for (AssetTypeRecord t : lockedTypes.values()) {
+            if (t.inventoryMode() != InventoryMode.QUANTITY_TRACKED) {
+                throw ApiException.conflict("Stock reservation requires a QUANTITY_TRACKED asset type.");
+            }
+        }
+        Map<Long, LocationRecord> lockedLocs = new LinkedHashMap<>();
+        for (Long lid : sortedLocs) {
+            lockedLocs.put(lid, locationRepository.lockByIdForUpdate(connection, lid)
+                    .orElseThrow(() -> ApiException.notFound("Physical location not found: " + lid)));
+        }
+        for (Long did : sortedDepts) {
+            departmentRepository.lockByIdForUpdate(connection, did)
+                    .orElseThrow(() -> ApiException.notFound("Department not found: " + did));
+        }
+        Map<Long, QuantityStockBucketRecord> lockedBuckets =
+                quantityStockRepository.lockBucketsByIdsAscendingForUpdate(connection, new java.util.ArrayList<>(sortedBucketIds));
+
+        // 3. Validate cumulative deltas per bucket & build chained PreparedReservationChange snapshots
+        Map<Long, QuantityStockBucketRecord> runningBuckets = new LinkedHashMap<>(lockedBuckets);
+        List<PreparedReservationChange> result = new java.util.ArrayList<>(commands.size());
+        for (PrepareReservationCommand cmd : commands) {
+            QuantityStockBucketRecord current = runningBuckets.get(cmd.bucketId());
+            if (current == null || current.responsibleDepartmentId() != null) {
+                throw ApiException.conflict("Provisioning reservations apply only to Central Institutional Pool stock.");
+            }
+            AssetTypeRecord type = lockedTypes.get(current.assetTypeId());
+            if (cmd.reservedDelta() > 0 && lockedLocs.get(current.locationId()).status() != OrganizationStatus.ACTIVE) {
+                throw ApiException.conflict("Cannot reserve stock in an archived physical location.");
+            }
+            long newReserved = (long) current.reservedQuantity() + cmd.reservedDelta();
+            if (newReserved < 0 || newReserved > current.onHandQuantity()) {
+                throw ApiException.conflict("Insufficient stock reservation balance for batch operation.");
+            }
+            UserAccountRecord actor = lockedUsers.get(cmd.actorUserId());
+            result.add(new PreparedReservationChange(
+                    connection, type.categoryId(), type.assetTypeId(), current,
+                    cmd.reservedDelta(), actor.userId(), actor.institutionalPersonIdCanonical(), cmd.occurredAtUtc()));
+            runningBuckets.put(cmd.bucketId(), new QuantityStockBucketRecord(
+                    current.bucketId(), current.assetTypeId(), current.locationId(),
+                    current.responsibleDepartmentId(), current.departmentScopeKey(),
+                    current.onHandQuantity(), (int) newReserved,
+                    current.verificationState(), current.lastVerifiedAtUtc(),
+                    current.createdAtUtc(), current.updatedAtUtc()));
+        }
+        return result;
+    }
+
+    @Override
+    public StockLedgerEntryDto recordPreparedReservationChange(
+            Connection connection,
+            PreparedReservationChange prepared,
+            String referenceEntityType,
+            String referenceEntityId,
+            String reasonText,
+            String requestId
+    ) {
+        Objects.requireNonNull(connection, "connection must not be null");
+        Objects.requireNonNull(prepared, "prepared must not be null");
+        try {
+            prepared.validateAndConsumeFor(connection);
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to verify transaction state for reservation change.", ex);
+        }
+        return quantityStockRepository.applyLockedBucketMovement(
+                connection,
+                prepared.bucket(),
+                StockMovementType.RESERVATION,
+                0,
+                prepared.reservedDelta(),
+                null,
+                null,
+                trimToNull(reasonText),
+                null,
+                null,
+                trimToNull(referenceEntityType),
+                trimToNull(referenceEntityId),
+                prepared.actorUserId(),
+                prepared.actorPersonId(),
+                requestId,
+                prepared.occurredAtUtc()
+        ).toDto();
+    }
+
+    @Override
+    public PreparedPairedMovement prepareReservedFulfillmentPairedMovement(
+            Connection connection,
+            PreparePairedMovementCommand command
+    ) {
+        Objects.requireNonNull(connection, "connection must not be null");
+        Objects.requireNonNull(command, "command must not be null");
+        if (command.movementType() != StockMovementType.ALLOCATION) {
+            throw ApiException.validation("Reserved fulfillment requires ALLOCATION movementType.");
+        }
+        if (command.destinationDepartmentId() == null || command.destinationDepartmentId() <= 0) {
+            throw ApiException.validation("destinationDepartmentId is required for reserved fulfillment.");
+        }
+        if (command.quantity() <= 0) {
+            throw ApiException.validation("quantity must be positive.");
+        }
+
+        QuantityStockBucketRecord preSource = quantityStockRepository
+                .findBucketRecordById(connection, command.sourceBucketId())
+                .orElseThrow(() -> ApiException.notFound("Source quantity stock bucket not found."));
+        AssetTypeRecord preAssetType = assetTypeRepository.findById(connection, preSource.assetTypeId())
+                .orElseThrow(() -> ApiException.notFound("Asset type not found."));
+        Optional<QuantityStockBucketRecord> preDestOpt = quantityStockRepository.findBucketByIdentity(
+                connection, preSource.assetTypeId(), command.destinationLocationId(), command.destinationDepartmentId());
+
+        // 2. Level 2: user_account ASC FOR UPDATE (actor + pre-locked extra recipients)
+        Set<Long> sortedUsers = new TreeSet<>(command.extraUserIds());
+        sortedUsers.add(command.actor().userId());
+        UserAccountRecord lockedActor = null;
+        for (Long uid : sortedUsers) {
+            UserAccountRecord u = userAccountRepository.lockByIdForUpdate(connection, uid)
+                    .orElseThrow(() -> ApiException.notFound("User account not found: " + uid));
+            if (uid == command.actor().userId()) {
+                lockedActor = u;
+            }
+        }
+        if (lockedActor == null || lockedActor.accountStatus() != AccountStatus.ACTIVE) {
+            throw ApiException.forbidden("Acting user account is deactivated.");
+        }
+
+        assetCategoryRepository.lockByIdsAscendingForUpdate(connection, List.of(preAssetType.categoryId()));
+        AssetTypeRecord lockedType = assetTypeRepository.lockByIdsAscendingForUpdate(
+                connection, List.of(preSource.assetTypeId())).get(preSource.assetTypeId());
+        if (lockedType == null || lockedType.inventoryMode() != InventoryMode.QUANTITY_TRACKED) {
+            throw ApiException.conflict("Reserved fulfillment requires a QUANTITY_TRACKED asset type.");
+        }
+
+        Set<Long> sortedLocIds = new TreeSet<>();
+        sortedLocIds.add(preSource.locationId());
+        sortedLocIds.add(command.destinationLocationId());
+        Map<Long, LocationRecord> lockedLocs = new LinkedHashMap<>();
+        for (Long locId : sortedLocIds) {
+            lockedLocs.put(locId, locationRepository.lockByIdForUpdate(connection, locId)
+                    .orElseThrow(() -> ApiException.notFound("Physical location not found.")));
+        }
+        if (lockedLocs.get(command.destinationLocationId()).status() != OrganizationStatus.ACTIVE) {
+            throw ApiException.conflict("Destination location is archived.");
+        }
+
+        departmentRepository.lockByIdForUpdate(connection, command.destinationDepartmentId())
+                .filter(d -> d.status() == OrganizationStatus.ACTIVE)
+                .orElseThrow(() -> ApiException.conflict("Destination department is missing or archived."));
+
+        final QuantityStockBucketRecord sourceBucket;
+        final QuantityStockBucketRecord destinationBucket;
+        final boolean destinationCreated;
+        if (preDestOpt.isPresent()) {
+            Map<Long, QuantityStockBucketRecord> locked = quantityStockRepository.lockBucketsByIdsAscendingForUpdate(
+                    connection, List.of(preSource.bucketId(), preDestOpt.get().bucketId()));
+            sourceBucket = locked.get(preSource.bucketId());
+            destinationBucket = locked.get(preDestOpt.get().bucketId());
+            destinationCreated = false;
+        } else {
+            sourceBucket = quantityStockRepository.lockBucketByIdForUpdate(connection, preSource.bucketId())
+                    .orElseThrow(() -> ApiException.notFound("Source stock bucket not found."));
+            QuantityStockRepository.LockedBucketResult created = quantityStockRepository.lockOrCreateBucket(
+                    connection, lockedType.assetTypeId(), command.destinationLocationId(),
+                    command.destinationDepartmentId(), command.occurredAtUtc());
+            destinationBucket = created.bucket();
+            destinationCreated = created.created();
+        }
+
+        if (sourceBucket.responsibleDepartmentId() != null) {
+            throw ApiException.conflict("Source bucket must belong to Central Institutional Pool.");
+        }
+        if (sourceBucket.reservedQuantity() < command.quantity() || sourceBucket.onHandQuantity() < command.quantity()) {
+            throw ApiException.conflict("Insufficient reserved stock balance for fulfillment.");
+        }
+
+        return new PreparedPairedMovement(
+                connection,
+                lockedType.categoryId(),
+                lockedType.assetTypeId(),
+                sourceBucket,
+                destinationBucket,
+                destinationCreated,
+                StockMovementType.ALLOCATION,
+                command.quantity(),
+                trimToNull(command.reasonCode()),
+                trimToNull(command.reasonText()),
+                command.actor(),
+                command.occurredAtUtc()
+        );
+    }
+
+    @Override
+    public PairedMovementResult recordPreparedReservedFulfillment(
+            Connection connection,
+            PreparedPairedMovement prepared,
+            long bulkAllocationBatchId,
+            String reservationCode,
+            String batchCode,
+            String requestId
+    ) {
+        Objects.requireNonNull(connection, "connection must not be null");
+        Objects.requireNonNull(prepared, "prepared must not be null");
+        try {
+            prepared.validateAndConsumeFor(connection);
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to verify transaction state for reserved fulfillment.", ex);
+        }
+
+        int negativeQty = Math.negateExact(prepared.quantity());
+        // Step 1: release reserved quantity on source bucket (quantity_delta=0, reserved_delta=-Q)
+        StockLedgerEntryRecord resRelease = quantityStockRepository.applyLockedBucketMovement(
+                connection,
+                prepared.sourceBucket(),
+                StockMovementType.RESERVATION,
+                0,
+                negativeQty,
+                null,
+                null,
+                "Consumed by provision fulfillment (" + batchCode + ")",
+                null,
+                null,
+                "PROVISION_RESERVATION",
+                reservationCode,
+                prepared.actor().userId(),
+                prepared.actor().institutionalPersonId(),
+                requestId,
+                prepared.occurredAtUtc()
+        );
+
+        // Reflect updated reservedQuantity on the in-memory locked snapshot before posting ALLOCATION -Q
+        QuantityStockBucketRecord afterReleaseSource = new QuantityStockBucketRecord(
+                prepared.sourceBucket().bucketId(),
+                prepared.sourceBucket().assetTypeId(),
+                prepared.sourceBucket().locationId(),
+                prepared.sourceBucket().responsibleDepartmentId(),
+                prepared.sourceBucket().departmentScopeKey(),
+                prepared.sourceBucket().onHandQuantity(),
+                Math.addExact(prepared.sourceBucket().reservedQuantity(), negativeQty),
+                prepared.sourceBucket().verificationState(),
+                prepared.sourceBucket().lastVerifiedAtUtc(),
+                prepared.sourceBucket().createdAtUtc(),
+                prepared.occurredAtUtc()
+        );
+
+        StockLedgerEntryRecord sourceOut = quantityStockRepository.applyLockedBucketMovement(
+                connection,
+                afterReleaseSource,
+                StockMovementType.ALLOCATION,
+                negativeQty,
+                0,
+                null,
+                prepared.reasonCode(),
+                prepared.reasonText(),
+                null,
+                bulkAllocationBatchId,
+                "BULK_ALLOCATION_BATCH",
+                batchCode,
+                prepared.actor().userId(),
+                prepared.actor().institutionalPersonId(),
+                requestId,
+                prepared.occurredAtUtc()
+        );
+
+        StockLedgerEntryRecord destIn = quantityStockRepository.applyLockedBucketMovement(
+                connection,
+                prepared.destinationBucket(),
+                StockMovementType.ALLOCATION,
+                prepared.quantity(),
+                0,
+                null,
+                prepared.reasonCode(),
+                prepared.reasonText(),
+                null,
+                bulkAllocationBatchId,
+                "BULK_ALLOCATION_BATCH",
+                batchCode,
+                prepared.actor().userId(),
+                prepared.actor().institutionalPersonId(),
+                requestId,
+                prepared.occurredAtUtc()
+        );
+
+        return new PairedMovementResult(sourceOut.toDto(), destIn.toDto());
     }
 
     private static void validateSingleMovementRules(SingleBucketMovementCommand command) {

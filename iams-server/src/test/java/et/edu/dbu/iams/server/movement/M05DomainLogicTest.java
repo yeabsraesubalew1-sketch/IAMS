@@ -1328,6 +1328,19 @@ class M05DomainLogicTest {
                     assets.put(cur.assetId(), updated);
                     return updated;
                 }
+
+                @Override
+                public IndividualAssetRecord updatePreLockedAssetState(
+                        Connection connection, TypedAssetLockResult preLocked, AssetStateMutation mutation) {
+                    return updateAssetState(connection, mutation);
+                }
+
+                @Override
+                public IndividualAssetRecord releaseReservedAssetBySystem(
+                        Connection connection, TypedAssetLockResult preLocked, long assetId,
+                        long systemUserId, Instant updatedAtUtc) {
+                    throw new UnsupportedOperationException();
+                }
             };
 
             StockLedgerGateway stockGateway = new StockLedgerGateway() {
@@ -1376,6 +1389,32 @@ class M05DomainLogicTest {
                             prepared.actor().userId(), prepared.actor().institutionalPersonId(), requestId,
                             prepared.occurredAtUtc());
                     return new PairedMovementResult(e1, e2);
+                }
+
+                @Override
+                public PreparedReservationChange prepareReservationChange(
+                        Connection connection, PrepareReservationCommand command) {
+                    throw new UnsupportedOperationException();
+                }
+
+                @Override
+                public StockLedgerEntryDto recordPreparedReservationChange(
+                        Connection connection, PreparedReservationChange prepared,
+                        String referenceEntityType, String referenceEntityId, String reasonText, String requestId) {
+                    throw new UnsupportedOperationException();
+                }
+
+                @Override
+                public PreparedPairedMovement prepareReservedFulfillmentPairedMovement(
+                        Connection connection, PreparePairedMovementCommand command) {
+                    throw new UnsupportedOperationException();
+                }
+
+                @Override
+                public PairedMovementResult recordPreparedReservedFulfillment(
+                        Connection connection, PreparedPairedMovement prepared,
+                        long bulkAllocationBatchId, String reservationCode, String batchCode, String requestId) {
+                    throw new UnsupportedOperationException();
                 }
             };
 

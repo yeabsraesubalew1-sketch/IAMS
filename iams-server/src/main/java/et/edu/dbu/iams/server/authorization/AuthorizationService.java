@@ -24,6 +24,37 @@ public class AuthorizationService {
         this.denialRecorder = Objects.requireNonNull(denialRecorder, "denialRecorder must not be null");
     }
 
+    public InventoryCollectionScope resolveCollectionScope(
+            AuthenticatedPrincipal principal,
+            Permission requiredPermission
+    ) {
+        if (principal == null || principal.roles().isEmpty()) {
+            return InventoryCollectionScope.departmentRestricted(Set.of());
+        }
+        Set<Long> allowedDepts = new LinkedHashSet<>();
+        Set<Long> allowedCats = new LinkedHashSet<>();
+        for (OperationalRoleCode role : principal.roles()) {
+            RolePermissionCatalog.ScopeConstraint constraint = RolePermissionCatalog.scopeFor(role, requiredPermission);
+            if (constraint == null) {
+                continue;
+            }
+            if (constraint == RolePermissionCatalog.ScopeConstraint.GLOBAL) {
+                return InventoryCollectionScope.global();
+            }
+            if (constraint == RolePermissionCatalog.ScopeConstraint.INVENTORY_SCOPE) {
+                InventoryScopeDto scope = principal.inventoryScope();
+                if (scope == null || scope.mode() == InventoryScopeMode.INSTITUTION_WIDE) {
+                    return InventoryCollectionScope.global();
+                }
+                allowedDepts.addAll(scope.departmentIds());
+                allowedCats.addAll(scope.categoryIds());
+            } else if (constraint == RolePermissionCatalog.ScopeConstraint.OWN_DEPARTMENT) {
+                allowedDepts.addAll(principal.departmentIds());
+            }
+        }
+        return InventoryCollectionScope.inventoryScoped(allowedDepts, allowedCats);
+    }
+
     public AuthorizationDecision evaluate(
             AuthenticatedPrincipal principal,
             Permission requiredPermission,

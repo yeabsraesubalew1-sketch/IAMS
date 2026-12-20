@@ -508,14 +508,6 @@ public class AcquisitionService {
                 }
             }
 
-            // Verify optional M06 provision request lines (fail closed 503 pre-M06 per OD-M03-06)
-            for (ValidatedLine line : validatedLines) {
-                if (line.originatingProvisionRequestLineId() != null) {
-                    provisionRequestLineDirectory.validateApprovedLine(
-                            connection, line.originatingProvisionRequestLineId(), line.assetTypeId());
-                }
-            }
-
             String effectiveCode = manualCode != null
                     ? manualCode
                     : acquisitionRepository.nextAcquisitionCode(connection, institutionalToday.getYear());
@@ -531,6 +523,16 @@ public class AcquisitionService {
                     principal.userId(),
                     now
             );
+
+            // Narrow insertion/FK exception (docs/database-lock-order.md §3.1):
+            // Validate optional M06 provision request lines strictly AFTER Level 5/6 new header insert
+            // and BEFORE Level 7 acquisition_line insert (which checks fk_acq_line_prov_req_line).
+            for (ValidatedLine line : validatedLines) {
+                if (line.originatingProvisionRequestLineId() != null) {
+                    provisionRequestLineDirectory.validateApprovedLine(
+                            connection, line.originatingProvisionRequestLineId(), line.assetTypeId());
+                }
+            }
 
             int totalInitialReceived = 0;
             for (ValidatedLine line : validatedLines) {

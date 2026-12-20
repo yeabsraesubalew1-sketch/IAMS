@@ -28,6 +28,29 @@ public class UserRoleRepository {
         return findActiveRolesForUsers(connection, Set.of(userId)).getOrDefault(userId, Set.of());
     }
 
+    public Set<OperationalRoleCode> findActiveRolesForShare(Connection connection, long userId) {
+        String sql = """
+                SELECT r.role_code
+                FROM user_role_assignment ura
+                INNER JOIN operational_role r ON r.role_id = ura.role_id
+                WHERE ura.revoked_at_utc IS NULL AND ura.user_id = ?
+                ORDER BY r.role_id ASC
+                FOR SHARE
+                """;
+        EnumSet<OperationalRoleCode> roles = EnumSet.noneOf(OperationalRoleCode.class);
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            stmt.setLong(1, userId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    roles.add(OperationalRoleCode.valueOf(rs.getString("role_code")));
+                }
+            }
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to load user role assignments for share.", ex);
+        }
+        return roles.isEmpty() ? Set.of() : Collections.unmodifiableSet(roles);
+    }
+
     public Map<Long, Set<OperationalRoleCode>> findActiveRolesForUsers(Connection connection, Set<Long> userIds) {
         if (userIds == null || userIds.isEmpty()) {
             return Map.of();

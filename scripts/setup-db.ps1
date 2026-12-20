@@ -1,0 +1,52 @@
+param(
+    [string]$DbHost = "127.0.0.1",
+    [int]$DbPort = 3306,
+    [string]$DbName = "iams",
+    [string]$MigratorUser = "iams_migrator",
+    [string]$RootUser = "root",
+    [switch]$SkipGrants
+)
+
+$ErrorActionPreference = "Stop"
+$RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
+Push-Location $RepoRoot
+
+function ConvertFrom-SecurePlain([Security.SecureString]$sec) {
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+    try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+}
+
+try {
+    $warClasses = Join-Path $RepoRoot "iams-server\target\iams-server\WEB-INF\classes"
+    $warLib = Join-Path $RepoRoot "iams-server\target\iams-server\WEB-INF\lib\*"
+    if (-not (Test-Path $warClasses)) {
+        Write-Host "Building IAMS project first..." -ForegroundColor Cyan
+        & ".\mvnw.cmd" test-compile package -DskipTests "-Djavafx.cachedir=target/openjfx-cache"
+        if ($LASTEXITCODE -ne 0) { throw "Maven build failed." }
+    }
+
+    if (-not $env:IAMS_MIGRATION_DB_PASSWORD) {
+        $secPass = Read-Host "Enter MySQL password for '$MigratorUser'" -AsSecureString
+        $env:IAMS_MIGRATION_DB_PASSWORD = ConvertFrom-SecurePlain $secPass
+    }
+    $env:IAMS_MIGRATION_DB_URL = "jdbc:mysql://${DbHost}:${DbPort}/${DbName}?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8"
+    $env:IAMS_MIGRATION_DB_USER = $MigratorUser
+
+    Write-Host "[1/2] Running Flyway migrations (V1 -> V11) on '$DbName'..." -ForegroundColor Cyan
+    & java -cp "$warClasses;$warLib" et.edu.dbu.iams.server.db.MigrationRunner migrate
+    if ($LASTEXITCODE -ne 0) { throw "Flyway migration failed." }
+
+    if (-not $SkipGrants) {
+        $grantFile = Join-Path $RepoRoot "infrastructure\mysql\02-grant-runtime-privileges.sql"
+        Write-Host "[2/2] Applying least-privilege runtime grants as MySQL '$RootUser'..." -ForegroundColor Cyan
+        Write-Host "Enter the MySQL '$RootUser' password when prompted:" -ForegroundColor Yellow
+        cmd /c "mysql -h $DbHost -P $DbPort -u $RootUser -p < `"$grantFile`""
+        if ($LASTEXITCODE -ne 0) { throw "Applying runtime grants failed. Re-run with MySQL admin credentials." }
+    }
+
+    Write-Host "`nDatabase setup complete for '$DbName'!" -ForegroundColor Green
+}
+finally {
+    Pop-Location
+}

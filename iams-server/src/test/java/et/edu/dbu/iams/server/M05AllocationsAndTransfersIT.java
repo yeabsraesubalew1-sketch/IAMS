@@ -205,7 +205,7 @@ class M05AllocationsAndTransfersIT {
         }
 
         MigrateResult migrate = MigrationRunner.migrate(dbUrl, migrationUser, migrationPassword);
-        assertEquals(8, migrate.migrationsExecuted);
+        assertTrue(migrate.migrationsExecuted >= 8);
 
         runtimeConfig = ServerConfig.fromSources(
                 Map.of(
@@ -922,6 +922,16 @@ class M05AllocationsAndTransfersIT {
             public IndividualAssetRecord updateAssetState(Connection c, AssetStateMutation m) {
                 return delegate.updateAssetState(c, m);
             }
+
+            @Override
+            public IndividualAssetRecord updatePreLockedAssetState(Connection c, TypedAssetLockResult preLocked, AssetStateMutation m) {
+                return delegate.updatePreLockedAssetState(c, preLocked, m);
+            }
+
+            @Override
+            public IndividualAssetRecord releaseReservedAssetBySystem(Connection c, TypedAssetLockResult preLocked, long assetId, long systemUserId, Instant updatedAtUtc) {
+                return delegate.releaseReservedAssetBySystem(c, preLocked, assetId, systemUserId, updatedAtUtc);
+            }
         };
 
         TransferWorkflowService pausingDispatchService = new TransferWorkflowService(
@@ -1537,7 +1547,13 @@ class M05AllocationsAndTransfersIT {
         AuthenticatedPrincipal custO1 = createCustodian("OVC1", Set.of(deptO1));
         AuthenticatedPrincipal custO2 = createCustodian("OVC2", Set.of(deptO2));
 
-        // Base fixedClock is 2026-12-18: create transfers with return dates 2026-12-19, 2026-12-20, 2026-12-25
+        // Relative dates anchored to Africa/Addis_Ababa today so the test never drifts with wall-clock time
+        ZoneId addis = ZoneId.of("Africa/Addis_Ababa");
+        LocalDate baseDay = LocalDate.now(addis);
+        LocalDate dueOverdue = baseDay.plusDays(1);
+        LocalDate evalToday = baseDay.plusDays(2);
+        LocalDate dueFuture = baseDay.plusDays(7);
+
         long aOverdue = registerAndAllocateLaptopTo(deptO1, locO1, custO1.userId(), "OVD-ACT");
         long aToday = registerAndAllocateLaptopTo(deptO1, locO1, custO1.userId(), "OVD-BND");
         long aFuture = registerAndAllocateLaptopTo(deptO1, locO1, custO1.userId(), "OVD-FUT");
@@ -1545,25 +1561,26 @@ class M05AllocationsAndTransfersIT {
         long aPerm = registerAndAllocateLaptopTo(deptO1, locO1, custO1.userId(), "OVD-PRM");
 
         AssetTransferDto tOverdue = createApproveDispatchAccept(aOverdue, TransferMode.TEMPORARY, deptO2, locO2,
-                custO1, supO1, supO2, custO2, LocalDate.of(2026, 12, 19), "Overdue active");
+                custO1, supO1, supO2, custO2, dueOverdue, "Overdue active");
         AssetTransferDto tToday = createApproveDispatchAccept(aToday, TransferMode.TEMPORARY, deptO2, locO2,
-                custO1, supO1, supO2, custO2, LocalDate.of(2026, 12, 20), "Boundary today");
+                custO1, supO1, supO2, custO2, evalToday, "Boundary today");
         AssetTransferDto tFuture = createApproveDispatchAccept(aFuture, TransferMode.TEMPORARY, deptO2, locO2,
-                custO1, supO1, supO2, custO2, LocalDate.of(2026, 12, 25), "Future active");
+                custO1, supO1, supO2, custO2, dueFuture, "Future active");
         AssetTransferDto tRet = createApproveDispatchAccept(aRetPast, TransferMode.TEMPORARY, deptO2, locO2,
-                custO1, supO1, supO2, custO2, LocalDate.of(2026, 12, 19), "Returned past");
+                custO1, supO1, supO2, custO2, dueOverdue, "Returned past");
         services.transferWorkflowService().returnTransfer(
                 custO2, tRet.transferId(), new ReturnTransferRequest(locO1, AssetCondition.GOOD, "Returned", tRet.version()), "req-ovret");
         AssetTransferDto tPerm = createApproveDispatchAccept(aPerm, TransferMode.PERMANENT, deptO2, locO2,
                 custO1, supO1, supO2, custO2, null, "Permanent xfer");
 
-        // Evaluate at 2026-12-19T21:30:00Z == 2026-12-20T00:30:00+03:00 (Africa/Addis_Ababa is 2026-12-20 while UTC is still 2026-12-19!)
-        Clock addisDec20Clock = Clock.fixed(Instant.parse("2026-12-19T21:30:00Z"), ZoneId.of("Africa/Addis_Ababa"));
+        // Evaluate at evalToday 00:30+03:00 (Africa/Addis_Ababa is evalToday while UTC is still evalToday-1!)
+        Instant addisEvalInstant = evalToday.atTime(0, 30).atZone(addis).toInstant();
+        Clock addisDec20Clock = Clock.fixed(addisEvalInstant, addis);
         TransferWorkflowService asOfDec20 = new TransferWorkflowService(
                 services.transactionManager(), new M05CodeSequenceRepository(), new AssetTransferRepository(),
                 new MovementHistoryRepository(), services.inventoryAssetLifecycleGateway(),
                 new UserRoleRepository(), new UserMembershipRepository(), services.authorizationService(),
-                services.auditWriter(), addisDec20Clock, ZoneId.of("Africa/Addis_Ababa"));
+                services.auditWriter(), addisDec20Clock, addis);
 
         // 1. overdueOnly=true: ONLY ACTIVE temporary with expectedReturnDate < 2026-12-20 (excludes boundary today, future, RETURNED past-due, and PERMANENT)
         AssetTransferListResponse ovdOnly = asOfDec20.listTransfers(
@@ -1699,6 +1716,20 @@ class M05AllocationsAndTransfersIT {
                     afterAssetStateHook.run();
                 }
                 return res;
+            }
+
+            @Override
+            public IndividualAssetRecord updatePreLockedAssetState(Connection c, TypedAssetLockResult preLocked, AssetStateMutation m) {
+                IndividualAssetRecord res = delegate.updatePreLockedAssetState(c, preLocked, m);
+                if (afterAssetStateHook != null) {
+                    afterAssetStateHook.run();
+                }
+                return res;
+            }
+
+            @Override
+            public IndividualAssetRecord releaseReservedAssetBySystem(Connection c, TypedAssetLockResult preLocked, long assetId, long systemUserId, Instant updatedAtUtc) {
+                return delegate.releaseReservedAssetBySystem(c, preLocked, assetId, systemUserId, updatedAtUtc);
             }
         };
         return new TransferWorkflowService(
@@ -1878,6 +1909,16 @@ class M05AllocationsAndTransfersIT {
     }
 
     private static void dropAllTestTables(Statement stmt) throws SQLException {
+        stmt.execute("DROP TABLE IF EXISTS disposal_record");
+        stmt.execute("DROP TABLE IF EXISTS maintenance_task");
+        stmt.execute("DROP TABLE IF EXISTS incident_report");
+        stmt.execute("DROP TABLE IF EXISTS m09_code_sequence");
+        stmt.execute("DROP TABLE IF EXISTS notification");
+        stmt.execute("DROP TABLE IF EXISTS provision_fulfillment");
+        stmt.execute("DROP TABLE IF EXISTS provision_reservation_extension");
+        stmt.execute("DROP TABLE IF EXISTS provision_reservation_item");
+        stmt.execute("DROP TABLE IF EXISTS provision_reservation");
+        stmt.execute("DROP TABLE IF EXISTS provision_approval_history");
         stmt.execute("DROP TABLE IF EXISTS movement_and_custody_history");
         stmt.execute("DROP TABLE IF EXISTS asset_transfer_approval");
         stmt.execute("DROP TABLE IF EXISTS asset_transfer");
@@ -1891,6 +1932,10 @@ class M05AllocationsAndTransfersIT {
         stmt.execute("DROP TABLE IF EXISTS acquisition_correction_note");
         stmt.execute("DROP TABLE IF EXISTS acquisition_delivery");
         stmt.execute("DROP TABLE IF EXISTS acquisition_line");
+        stmt.execute("DROP TABLE IF EXISTS provision_request_line");
+        stmt.execute("DROP TABLE IF EXISTS provision_request");
+        stmt.execute("DROP TABLE IF EXISTS provision_policy_override");
+        stmt.execute("DROP TABLE IF EXISTS m06_code_sequence");
         stmt.execute("DROP TABLE IF EXISTS acquisition");
         stmt.execute("DROP TABLE IF EXISTS acquisition_code_sequence");
         stmt.execute("DROP TABLE IF EXISTS asset_type");

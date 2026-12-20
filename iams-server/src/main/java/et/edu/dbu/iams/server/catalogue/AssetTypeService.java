@@ -20,6 +20,7 @@ import et.edu.dbu.iams.server.integration.AssetTypeInventoryReferenceQuery;
 import et.edu.dbu.iams.server.integration.DefaultMandatoryCustodianChangeGuardQuery;
 import et.edu.dbu.iams.server.integration.MandatoryCustodianChangeGuardQuery;
 
+import java.sql.Connection;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -199,47 +200,87 @@ public class AssetTypeService {
         String description = CatalogueNormalizer.normalizeOptionalDescription(request.description(), "description");
         Instant now = clock.instant();
 
-        return transactionManager.executeInTransaction(connection -> {
-            // Lock order: 1. asset_category
-            AssetCategoryRecord category = categoryRepository.lockByIdForUpdate(connection, categoryId)
-                    .orElseThrow(() -> ApiException.notFound("Target asset category not found."));
-            if (category.status() == OrganizationStatus.ARCHIVED) {
-                throw ApiException.conflict("Cannot create an asset type under an archived category.");
-            }
+        return transactionManager.executeInTransaction(connection ->
+                createAssetTypeOnConnection(connection, principal, request, now, requestId).toDto());
+    }
 
-            AssetTypeRecord created = assetTypeRepository.insert(
-                    connection,
-                    categoryId,
-                    code,
-                    codeCanonical,
-                    name,
-                    nameCanonical,
-                    manufacturer,
-                    manufacturerCanonical,
-                    model,
-                    modelCanonical,
-                    description,
-                    request.inventoryMode(),
-                    request.borrowEligible(),
-                    request.mandatoryCustodian(),
-                    principal.userId(),
-                    now
-            );
-            auditWriter.append(connection, AuditEvent.builder()
-                    .occurredAt(now)
-                    .actorType("USER")
-                    .actingUserId(principal.userId())
-                    .institutionalPersonId(principal.institutionalPersonId())
-                    .category(AuditCategory.BUSINESS)
-                    .actionType("ASSET_TYPE_CREATED")
-                    .targetEntityType(TARGET_ENTITY_TYPE)
-                    .targetEntityId(String.valueOf(created.assetTypeId()))
-                    .afterSummary(summaryMap(created))
-                    .reason("Asset type created")
-                    .requestId(requestId)
-                    .build());
-            return created.toDto();
-        });
+    /**
+     * Connection-scoped helper allowing M06 proposed-type resolution to create a new {@code AssetType}
+     * atomically inside the caller's outer transaction (Level 3 -> Level 4 before Level 15 writes).
+     */
+    public AssetTypeRecord createAssetTypeOnConnection(
+            Connection connection,
+            AuthenticatedPrincipal principal,
+            CreateAssetTypeRequest request,
+            Instant now,
+            String requestId
+    ) throws et.edu.dbu.iams.server.audit.AuditWriteException {
+        if (request == null || request.categoryId() == null || request.categoryId() <= 0) {
+            throw ApiException.validation("categoryId must be a positive identifier.", Map.of("field", "categoryId"));
+        }
+        long categoryId = request.categoryId();
+        authorizationService.requireAuthorized(
+                principal,
+                Permission.ASSET_CATALOGUE_MANAGE,
+                ResourceScope.forInventory(null, categoryId),
+                SeparationOfDutiesContext.none(),
+                TARGET_ENTITY_TYPE,
+                "NEW",
+                requestId
+        );
+        if (request.inventoryMode() == null) {
+            throw ApiException.validation("inventoryMode is required.", Map.of("field", "inventoryMode"));
+        }
+        validateQuantityModePolicy(request.inventoryMode(), request.borrowEligible(), request.mandatoryCustodian());
+
+        String code = CatalogueNormalizer.normalizeOptionalCode(request.code(), "code");
+        String codeCanonical = CatalogueNormalizer.canonicalCode(code);
+        String name = CatalogueNormalizer.normalizeRequiredName(request.name(), "name");
+        String nameCanonical = CatalogueNormalizer.canonicalName(name);
+        String manufacturer = CatalogueNormalizer.normalizeOptionalManufacturerOrModel(request.manufacturer(), "manufacturer");
+        String manufacturerCanonical = CatalogueNormalizer.canonicalManufacturerOrModel(manufacturer);
+        String model = CatalogueNormalizer.normalizeOptionalManufacturerOrModel(request.model(), "model");
+        String modelCanonical = CatalogueNormalizer.canonicalManufacturerOrModel(model);
+        String description = CatalogueNormalizer.normalizeOptionalDescription(request.description(), "description");
+
+        AssetCategoryRecord category = categoryRepository.lockByIdForUpdate(connection, categoryId)
+                .orElseThrow(() -> ApiException.notFound("Target asset category not found."));
+        if (category.status() == OrganizationStatus.ARCHIVED) {
+            throw ApiException.conflict("Cannot create an asset type under an archived category.");
+        }
+
+        AssetTypeRecord created = assetTypeRepository.insert(
+                connection,
+                categoryId,
+                code,
+                codeCanonical,
+                name,
+                nameCanonical,
+                manufacturer,
+                manufacturerCanonical,
+                model,
+                modelCanonical,
+                description,
+                request.inventoryMode(),
+                request.borrowEligible(),
+                request.mandatoryCustodian(),
+                principal.userId(),
+                now
+        );
+        auditWriter.append(connection, AuditEvent.builder()
+                .occurredAt(now)
+                .actorType("USER")
+                .actingUserId(principal.userId())
+                .institutionalPersonId(principal.institutionalPersonId())
+                .category(AuditCategory.BUSINESS)
+                .actionType("ASSET_TYPE_CREATED")
+                .targetEntityType(TARGET_ENTITY_TYPE)
+                .targetEntityId(String.valueOf(created.assetTypeId()))
+                .afterSummary(summaryMap(created))
+                .reason("Asset type created")
+                .requestId(requestId)
+                .build());
+        return created;
     }
 
     public AssetTypeDto updateAssetType(

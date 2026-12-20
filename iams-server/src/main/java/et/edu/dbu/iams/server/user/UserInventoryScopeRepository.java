@@ -29,6 +29,58 @@ public class UserInventoryScopeRepository {
         return Optional.ofNullable(findScopesForUsers(connection, Set.of(userId)).get(userId));
     }
 
+    public Optional<InventoryScopeDto> findScopeForShare(Connection connection, long userId) {
+        String scopeSql = """
+                SELECT scope_id, scope_mode
+                FROM asset_manager_scope
+                WHERE user_id = ?
+                FOR SHARE
+                """;
+        long scopeId;
+        InventoryScopeMode mode;
+        try (PreparedStatement stmt = connection.prepareStatement(scopeSql)) {
+            stmt.setLong(1, userId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                scopeId = rs.getLong("scope_id");
+                mode = InventoryScopeMode.valueOf(rs.getString("scope_mode"));
+            }
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to load asset manager scope for share.", ex);
+        }
+
+        Set<Long> depts = new LinkedHashSet<>();
+        try (PreparedStatement stmt = connection.prepareStatement(
+                "SELECT department_id FROM asset_manager_scope_department WHERE scope_id = ? ORDER BY department_id ASC FOR SHARE")) {
+            stmt.setLong(1, scopeId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    depts.add(rs.getLong("department_id"));
+                }
+            }
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to load asset manager department scopes for share.", ex);
+        }
+
+        Set<Long> cats = new LinkedHashSet<>();
+        if (hasCategoryScopeTable(connection)) {
+            try (PreparedStatement stmt = connection.prepareStatement(
+                    "SELECT category_id FROM asset_manager_scope_category WHERE scope_id = ? ORDER BY category_id ASC FOR SHARE")) {
+                stmt.setLong(1, scopeId);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        cats.add(rs.getLong("category_id"));
+                    }
+                }
+            } catch (SQLException ex) {
+                throw new DatabaseException("Failed to load asset manager category scopes for share.", ex);
+            }
+        }
+        return Optional.of(new InventoryScopeDto(mode, depts, cats));
+    }
+
     public Map<Long, InventoryScopeDto> findScopesForUsers(Connection connection, Set<Long> userIds) {
         if (userIds == null || userIds.isEmpty()) {
             return Map.of();

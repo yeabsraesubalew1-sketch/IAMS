@@ -66,6 +66,13 @@ public class MainShellController {
     public static final String NAV_ALLOCATIONS_ID = "allocations";
     public static final String NAV_MOVEMENTS_ID = "inventory-movements";
     public static final String NAV_TRANSFERS_ID = "asset-transfers";
+    public static final String NAV_PROVISION_REQUESTS_ID = "provision-requests";
+    public static final String NAV_PROVISION_RESERVATIONS_ID = "provision-reservations";
+    public static final String NAV_PROVISION_POLICIES_ID = "provision-policies";
+    public static final String NAV_DASHBOARD_ID = "dashboard-reports";
+    public static final String NAV_NOTIFICATIONS_ID = "notifications-inbox";
+    public static final String NAV_OPERATIONS_ID = "incidents-maint-disposal";
+    public static final String NAV_AUDIT_LOG_ID = "audit-log-inspector";
 
     private static final Logger log = LoggerFactory.getLogger(MainShellController.class);
     private static final DateTimeFormatter TIME_FMT =
@@ -159,6 +166,17 @@ public class MainShellController {
     private MovementsViewPane movementsViewPane;
     private TransfersViewPane transfersViewPane;
 
+    // M06 Resource Provisioning & Fulfillment views
+    private ProvisionRequestsViewPane provisionRequestsViewPane;
+    private ProvisionReservationsViewPane provisionReservationsViewPane;
+    private ProvisionPoliciesViewPane provisionPoliciesViewPane;
+
+    // M07, M09/M10 & Reporting views
+    private DashboardReportsViewPane dashboardReportsViewPane;
+    private NotificationsViewPane notificationsViewPane;
+    private OperationsViewPane operationsViewPane;
+    private AuditLogViewPane auditLogViewPane;
+
     public void initializeContext(DesktopConfig config, IamsHttpClient httpClient) {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.httpClient = Objects.requireNonNull(httpClient, "httpClient must not be null");
@@ -198,6 +216,27 @@ public class MainShellController {
         if (transfersViewPane != null) {
             transfersViewPane.setHttpClient(httpClient);
         }
+        if (provisionRequestsViewPane != null) {
+            provisionRequestsViewPane.setHttpClient(httpClient);
+        }
+        if (provisionReservationsViewPane != null) {
+            provisionReservationsViewPane.setHttpClient(httpClient);
+        }
+        if (provisionPoliciesViewPane != null) {
+            provisionPoliciesViewPane.setHttpClient(httpClient);
+        }
+        if (dashboardReportsViewPane != null) {
+            dashboardReportsViewPane.setHttpClient(httpClient);
+        }
+        if (notificationsViewPane != null) {
+            notificationsViewPane.setHttpClient(httpClient);
+        }
+        if (operationsViewPane != null) {
+            operationsViewPane.setHttpClient(httpClient);
+        }
+        if (auditLogViewPane != null) {
+            auditLogViewPane.setHttpClient(httpClient);
+        }
     }
 
     @FXML
@@ -217,6 +256,13 @@ public class MainShellController {
         allocationsViewPane = new AllocationsViewPane(this::beginLoading, this::endLoading);
         movementsViewPane = new MovementsViewPane(this::beginLoading, this::endLoading);
         transfersViewPane = new TransfersViewPane(this::beginLoading, this::endLoading);
+        provisionRequestsViewPane = new ProvisionRequestsViewPane(this::beginLoading, this::endLoading);
+        provisionReservationsViewPane = new ProvisionReservationsViewPane(this::beginLoading, this::endLoading);
+        provisionPoliciesViewPane = new ProvisionPoliciesViewPane(this::beginLoading, this::endLoading);
+        dashboardReportsViewPane = new DashboardReportsViewPane(this::beginLoading, this::endLoading);
+        notificationsViewPane = new NotificationsViewPane(this::beginLoading, this::endLoading);
+        operationsViewPane = new OperationsViewPane(this::beginLoading, this::endLoading);
+        auditLogViewPane = new AuditLogViewPane(this::beginLoading, this::endLoading);
         if (httpClient != null) {
             departmentsViewPane.setHttpClient(httpClient);
             locationsViewPane.setHttpClient(httpClient);
@@ -226,6 +272,13 @@ public class MainShellController {
             allocationsViewPane.setHttpClient(httpClient);
             movementsViewPane.setHttpClient(httpClient);
             transfersViewPane.setHttpClient(httpClient);
+            provisionRequestsViewPane.setHttpClient(httpClient);
+            provisionReservationsViewPane.setHttpClient(httpClient);
+            provisionPoliciesViewPane.setHttpClient(httpClient);
+            dashboardReportsViewPane.setHttpClient(httpClient);
+            notificationsViewPane.setHttpClient(httpClient);
+            operationsViewPane.setHttpClient(httpClient);
+            auditLogViewPane.setHttpClient(httpClient);
         }
         configureNavigation();
 
@@ -578,6 +631,18 @@ public class MainShellController {
                             || caps.contains(CapabilityCode.TRANSFER_APPROVE)
                             || caps.contains(CapabilityCode.ALLOCATION_MANAGE));
         }
+        if (provisionRequestsViewPane != null) {
+            provisionRequestsViewPane.setCapabilities(
+                    caps.contains(CapabilityCode.PROVISION_CREATE),
+                    caps.contains(CapabilityCode.PROVISION_STAGE1_APPROVE),
+                    caps.contains(CapabilityCode.PROVISION_STAGE2_APPROVE),
+                    caps.contains(CapabilityCode.ALLOCATION_MANAGE));
+        }
+        if (provisionReservationsViewPane != null) {
+            provisionReservationsViewPane.setCapabilities(
+                    caps.contains(CapabilityCode.PROVISION_STAGE2_APPROVE),
+                    caps.contains(CapabilityCode.ORG_POLICY_MANAGE));
+        }
         rebuildNavigationForSession(session);
         selectNavigationItem(NAV_SESSION_ID);
     }
@@ -649,6 +714,18 @@ public class MainShellController {
                 "My Session",
                 "Profile & Password",
                 () -> sessionProfileView
+        ));
+        navigationItems.add(new NavigationItem(
+                NAV_DASHBOARD_ID,
+                "Dashboard & Reports",
+                "KPIs, Charts & CSV Exports",
+                () -> dashboardReportsViewPane.getView()
+        ));
+        navigationItems.add(new NavigationItem(
+                NAV_NOTIFICATIONS_ID,
+                "Notifications",
+                "In-App Alerts Inbox",
+                () -> notificationsViewPane.getView()
         ));
         Set<CapabilityCode> caps = session.capabilities();
         if (caps.contains(CapabilityCode.ORG_POLICY_READ) || caps.contains(CapabilityCode.ORG_POLICY_MANAGE)) {
@@ -730,6 +807,51 @@ public class MainShellController {
                     () -> transfersViewPane.getView()
             ));
         }
+        if (caps.contains(CapabilityCode.PROVISION_READ)
+                || caps.contains(CapabilityCode.PROVISION_CREATE)
+                || caps.contains(CapabilityCode.PROVISION_STAGE1_APPROVE)
+                || caps.contains(CapabilityCode.PROVISION_STAGE2_APPROVE)) {
+            navigationItems.add(new NavigationItem(
+                    NAV_PROVISION_REQUESTS_ID,
+                    "Provision Requests",
+                    "Requests, 2-Stage Approvals & Fulfill",
+                    () -> provisionRequestsViewPane.getView()
+            ));
+            navigationItems.add(new NavigationItem(
+                    NAV_PROVISION_RESERVATIONS_ID,
+                    "Reservations & Expiry",
+                    "Timed Holds & Extensions",
+                    () -> provisionReservationsViewPane.getView()
+            ));
+        }
+        if (caps.contains(CapabilityCode.ORG_POLICY_MANAGE)) {
+            navigationItems.add(new NavigationItem(
+                    NAV_PROVISION_POLICIES_ID,
+                    "Provision Policies",
+                    "Global & Category Defaults",
+                    () -> provisionPoliciesViewPane.getView()
+            ));
+        }
+        if (caps.contains(CapabilityCode.INCIDENT_REPORT)
+                || caps.contains(CapabilityCode.MAINTENANCE_READ)
+                || caps.contains(CapabilityCode.DISPOSAL_READ)) {
+            navigationItems.add(new NavigationItem(
+                    NAV_OPERATIONS_ID,
+                    "Incidents, Maint & Disposal",
+                    "Holds, 5-State Repairs & Retire",
+                    () -> operationsViewPane.getView()
+            ));
+        }
+        if (caps.contains(CapabilityCode.AUDIT_READ_ALL)
+                || caps.contains(CapabilityCode.AUDIT_READ_INVENTORY_WORKFLOW)
+                || caps.contains(CapabilityCode.AUDIT_READ_DEPARTMENT)) {
+            navigationItems.add(new NavigationItem(
+                    NAV_AUDIT_LOG_ID,
+                    "Audit Log Inspector",
+                    "Read-Only Trail & CSV Export",
+                    () -> auditLogViewPane.getView()
+            ));
+        }
         if (caps.contains(CapabilityCode.USER_ACCOUNT_READ) || caps.contains(CapabilityCode.USER_ACCOUNT_MANAGE)) {
             navigationItems.add(new NavigationItem(
                     NAV_USERS_ID,
@@ -781,6 +903,20 @@ public class MainShellController {
                     movementsViewPane.refreshAllAsync();
                 } else if (NAV_TRANSFERS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
                     transfersViewPane.refreshAllAsync();
+                } else if (NAV_PROVISION_REQUESTS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
+                    provisionRequestsViewPane.refreshAllAsync();
+                } else if (NAV_PROVISION_RESERVATIONS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
+                    provisionReservationsViewPane.refreshAllAsync();
+                } else if (NAV_PROVISION_POLICIES_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
+                    provisionPoliciesViewPane.refreshAllAsync();
+                } else if (NAV_DASHBOARD_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
+                    dashboardReportsViewPane.refreshAllAsync();
+                } else if (NAV_NOTIFICATIONS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
+                    notificationsViewPane.refreshAllAsync();
+                } else if (NAV_OPERATIONS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
+                    operationsViewPane.refreshAllAsync();
+                } else if (NAV_AUDIT_LOG_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
+                    auditLogViewPane.refreshAllAsync();
                 }
             }
         });

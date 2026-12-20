@@ -68,6 +68,16 @@ public class UserAccountService {
     private final AuthorizationService authorizationService;
     private final AuditWriter auditWriter;
     private final Clock clock;
+    private volatile et.edu.dbu.iams.server.integration.ProvisionDeactivationGuard provisionDeactivationGuard =
+            et.edu.dbu.iams.server.integration.ProvisionDeactivationGuard.NO_OP;
+
+    public void setProvisionDeactivationGuard(
+            et.edu.dbu.iams.server.integration.ProvisionDeactivationGuard guard
+    ) {
+        this.provisionDeactivationGuard = guard != null
+                ? guard
+                : et.edu.dbu.iams.server.integration.ProvisionDeactivationGuard.NO_OP;
+    }
 
     public UserAccountService(
             TransactionManager transactionManager,
@@ -191,7 +201,10 @@ public class UserAccountService {
                     searchQuery,
                     useInstitutionWideQuery,
                     effectiveDepts
-            );
+            ).stream()
+                    .filter(a -> !et.edu.dbu.iams.server.integration.InventoryAssetLifecycleGateway
+                            .SYSTEM_SCHEDULER_USERNAME.equals(a.usernameCanonical()))
+                    .toList();
             return new UserListResponse(assembleSummaries(connection, accounts));
         });
     }
@@ -715,6 +728,16 @@ public class UserAccountService {
                                     "dispatchedTransferCodes", refs.dispatchedDestinationTransferCodes(),
                                     "activeTransferCodes", refs.activeTemporaryDestinationTransferCodes()
                             )
+                    );
+                }
+                List<String> blockingRequests = provisionDeactivationGuard.findAndLockBlockingProvisionRequestCodes(
+                        connection, targetUserId, target.institutionalPersonIdCanonical(), removedDepartmentIds);
+                if (!blockingRequests.isEmpty()) {
+                    throw new ApiException(
+                            409,
+                            et.edu.dbu.iams.contracts.ApiErrorCodes.CONFLICT,
+                            "Cannot remove department membership while user is the sole eligible supervisor for open provision requests.",
+                            Map.of("provisionRequestCodes", blockingRequests)
                     );
                 }
             }

@@ -19,6 +19,7 @@ public class AppBootstrapListener implements ServletContextListener {
     public static final String CONFIG_ATTR = "iams.serverConfig";
     public static final String DB_MANAGER_ATTR = "iams.databaseManager";
     public static final String SERVICES_ATTR = "iams.serverServices";
+    public static final String EXPIRY_SCHEDULER_ATTR = "iams.expiryScheduler";
 
     private static final Logger log = LoggerFactory.getLogger(AppBootstrapListener.class);
 
@@ -36,6 +37,18 @@ public class AppBootstrapListener implements ServletContextListener {
             try {
                 ServerServices services = ServerServices.createDefault(config, databaseManager);
                 context.setAttribute(SERVICES_ATTR, services);
+                if (services.provisionReservationService() != null) {
+                    long intervalMin = parsePositiveLongEnv("IAMS_PROVISION_EXPIRY_INTERVAL_MINUTES", 15L);
+                    int batchSize = (int) parsePositiveLongEnv("IAMS_PROVISION_EXPIRY_BATCH_SIZE", 100L);
+                    boolean enabled = !"false".equalsIgnoreCase(System.getenv("IAMS_PROVISION_EXPIRY_ENABLED"));
+                    if (enabled) {
+                        et.edu.dbu.iams.server.provisioning.ReservationExpiryScheduler scheduler =
+                                new et.edu.dbu.iams.server.provisioning.ReservationExpiryScheduler(
+                                        services.provisionReservationService(), intervalMin, batchSize);
+                        scheduler.start();
+                        context.setAttribute(EXPIRY_SCHEDULER_ATTR, scheduler);
+                    }
+                }
                 log.info("IAMS backend application services initialized.");
             } catch (RuntimeException ex) {
                 log.error("Failed to initialize backend services; protected endpoints will fail closed.", ex);
@@ -48,6 +61,14 @@ public class AppBootstrapListener implements ServletContextListener {
     @Override
     public void contextDestroyed(ServletContextEvent sce) {
         ServletContext context = sce.getServletContext();
+        Object sched = context.getAttribute(EXPIRY_SCHEDULER_ATTR);
+        if (sched instanceof AutoCloseable closeable) {
+            try {
+                closeable.close();
+            } catch (Exception ex) {
+                log.debug("Expiry scheduler shutdown notice: {}", ex.getMessage());
+            }
+        }
         Object attr = context.getAttribute(DB_MANAGER_ATTR);
         if (attr instanceof DatabaseManager databaseManager) {
             databaseManager.close();
@@ -85,5 +106,18 @@ public class AppBootstrapListener implements ServletContextListener {
     public static ServerServices getServices(ServletContext context) {
         Object attr = context.getAttribute(SERVICES_ATTR);
         return attr instanceof ServerServices services ? services : null;
+    }
+
+    private static long parsePositiveLongEnv(String name, long defaultValue) {
+        String raw = System.getenv(name);
+        if (raw == null || raw.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            long val = Long.parseLong(raw.trim());
+            return val > 0 ? val : defaultValue;
+        } catch (NumberFormatException ex) {
+            return defaultValue;
+        }
     }
 }

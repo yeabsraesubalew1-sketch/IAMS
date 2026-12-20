@@ -1169,6 +1169,16 @@ class M02OrganizationAndLocationsIT {
     private static void dropAllTestTables(Statement stmt) throws SQLException {
         stmt.execute("DROP TABLE IF EXISTS it_loc_qsb_fixture");
         stmt.execute("DROP TABLE IF EXISTS it_loc_asset_fixture");
+        stmt.execute("DROP TABLE IF EXISTS disposal_record");
+        stmt.execute("DROP TABLE IF EXISTS maintenance_task");
+        stmt.execute("DROP TABLE IF EXISTS incident_report");
+        stmt.execute("DROP TABLE IF EXISTS m09_code_sequence");
+        stmt.execute("DROP TABLE IF EXISTS notification");
+        stmt.execute("DROP TABLE IF EXISTS provision_fulfillment");
+        stmt.execute("DROP TABLE IF EXISTS provision_reservation_extension");
+        stmt.execute("DROP TABLE IF EXISTS provision_reservation_item");
+        stmt.execute("DROP TABLE IF EXISTS provision_reservation");
+        stmt.execute("DROP TABLE IF EXISTS provision_approval_history");
         stmt.execute("DROP TABLE IF EXISTS movement_and_custody_history");
         stmt.execute("DROP TABLE IF EXISTS asset_transfer_approval");
         stmt.execute("DROP TABLE IF EXISTS asset_transfer");
@@ -1182,6 +1192,10 @@ class M02OrganizationAndLocationsIT {
         stmt.execute("DROP TABLE IF EXISTS acquisition_correction_note");
         stmt.execute("DROP TABLE IF EXISTS acquisition_delivery");
         stmt.execute("DROP TABLE IF EXISTS acquisition_line");
+        stmt.execute("DROP TABLE IF EXISTS provision_request_line");
+        stmt.execute("DROP TABLE IF EXISTS provision_request");
+        stmt.execute("DROP TABLE IF EXISTS provision_policy_override");
+        stmt.execute("DROP TABLE IF EXISTS m06_code_sequence");
         stmt.execute("DROP TABLE IF EXISTS acquisition");
         stmt.execute("DROP TABLE IF EXISTS acquisition_code_sequence");
         stmt.execute("DROP TABLE IF EXISTS asset_type");

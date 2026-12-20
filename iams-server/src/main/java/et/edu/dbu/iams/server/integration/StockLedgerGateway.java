@@ -58,6 +58,143 @@ public interface StockLedgerGateway {
             String requestId
     );
 
+    /**
+     * M06 Split-phase Phase 1 (Levels 2..12): locks user, category, type, location, department,
+     * and Central Pool {@code quantity_stock_bucket} for a reservation delta (+Q to reserve, -Q to release).
+     * When {@code systemActorRelease} is true, only negative {@code reservedDelta} is permitted
+     * and {@code actorUserId} must be the dedicated non-login scheduler row.
+     */
+    PreparedReservationChange prepareReservationChange(Connection connection, PrepareReservationCommand command);
+
+    /**
+     * M06 Split-phase Phase 2 (Level 18): consumes {@code prepared} once and inserts the {@code RESERVATION} ledger row.
+     */
+    StockLedgerEntryDto recordPreparedReservationChange(
+            Connection connection,
+            PreparedReservationChange prepared,
+            String referenceEntityType,
+            String referenceEntityId,
+            String reasonText,
+            String requestId
+    );
+
+    /**
+     * M06 Split-phase Phase 1 (Levels 2..12) for fulfilling FROM an existing Central Pool reservation:
+     * allows consuming {@code reservedQuantity} directly (requiring {@code reserved >= quantity} and {@code onHand >= quantity}).
+     */
+    PreparedPairedMovement prepareReservedFulfillmentPairedMovement(
+            Connection connection,
+            PreparePairedMovementCommand command
+    );
+
+    /**
+     * M06 Split-phase Phase 2 (Level 18): atomically posts {@code RESERVATION -Q} on source bucket
+     * followed by paired {@code ALLOCATION -Q/+Q} entries with {@code FOR SHARE} reconciliation.
+     */
+    PairedMovementResult recordPreparedReservedFulfillment(
+            Connection connection,
+            PreparedPairedMovement prepared,
+            long bulkAllocationBatchId,
+            String reservationCode,
+            String batchCode,
+            String requestId
+    );
+
+    /**
+     * Batch variant of {@link #prepareReservationChange} acquiring ALL Level 2..12 locks across
+     * multiple stock buckets in ONE strictly top-down pass (preventing L12->L2 inversions).
+     */
+    default java.util.List<PreparedReservationChange> prepareReservationChanges(
+            Connection connection,
+            java.util.List<PrepareReservationCommand> commands
+    ) {
+        java.util.List<PreparedReservationChange> out = new java.util.ArrayList<>(commands.size());
+        for (PrepareReservationCommand cmd : commands) {
+            out.add(prepareReservationChange(connection, cmd));
+        }
+        return out;
+    }
+
+    record PrepareReservationCommand(
+            long bucketId,
+            int reservedDelta,
+            long actorUserId,
+            String actorPersonId,
+            boolean systemActorRelease,
+            Instant occurredAtUtc,
+            java.util.List<Long> extraUserIds,
+            java.util.List<Long> extraDepartmentIds
+    ) {
+        public PrepareReservationCommand {
+            extraUserIds = extraUserIds == null ? java.util.List.of() : java.util.List.copyOf(extraUserIds);
+            extraDepartmentIds = extraDepartmentIds == null ? java.util.List.of() : java.util.List.copyOf(extraDepartmentIds);
+        }
+
+        public PrepareReservationCommand(
+                long bucketId,
+                int reservedDelta,
+                long actorUserId,
+                String actorPersonId,
+                boolean systemActorRelease,
+                Instant occurredAtUtc
+        ) {
+            this(bucketId, reservedDelta, actorUserId, actorPersonId, systemActorRelease,
+                    occurredAtUtc, java.util.List.of(), java.util.List.of());
+        }
+    }
+
+    final class PreparedReservationChange {
+        private final Connection boundConnection;
+        private final AtomicBoolean consumed = new AtomicBoolean(false);
+        private final long categoryId;
+        private final long assetTypeId;
+        private final QuantityStockBucketRecord bucket;
+        private final int reservedDelta;
+        private final long actorUserId;
+        private final String actorPersonId;
+        private final Instant occurredAtUtc;
+
+        public PreparedReservationChange(
+                Connection boundConnection,
+                long categoryId,
+                long assetTypeId,
+                QuantityStockBucketRecord bucket,
+                int reservedDelta,
+                long actorUserId,
+                String actorPersonId,
+                Instant occurredAtUtc
+        ) {
+            this.boundConnection = Objects.requireNonNull(boundConnection, "boundConnection must not be null");
+            this.categoryId = categoryId;
+            this.assetTypeId = assetTypeId;
+            this.bucket = Objects.requireNonNull(bucket, "bucket must not be null");
+            this.reservedDelta = reservedDelta;
+            this.actorUserId = actorUserId;
+            this.actorPersonId = Objects.requireNonNull(actorPersonId, "actorPersonId must not be null");
+            this.occurredAtUtc = Objects.requireNonNull(occurredAtUtc, "occurredAtUtc must not be null");
+        }
+
+        public long categoryId() { return categoryId; }
+        public long assetTypeId() { return assetTypeId; }
+        public QuantityStockBucketRecord bucket() { return bucket; }
+        public int reservedDelta() { return reservedDelta; }
+        public long actorUserId() { return actorUserId; }
+        public String actorPersonId() { return actorPersonId; }
+        public Instant occurredAtUtc() { return occurredAtUtc; }
+
+        public void validateAndConsumeFor(Connection connection) throws SQLException {
+            if (connection != boundConnection) {
+                throw new IllegalStateException("PreparedReservationChange cannot be used on a different connection.");
+            }
+            if (connection.isClosed() || connection.getAutoCommit()) {
+                throw new IllegalStateException("PreparedReservationChange requires an active transaction.");
+            }
+            if (!consumed.compareAndSet(false, true)) {
+                throw new IllegalStateException("PreparedReservationChange has already been consumed.");
+            }
+        }
+    }
+
     record PreparePairedMovementCommand(
             long sourceBucketId,
             long destinationLocationId,
@@ -67,8 +204,27 @@ public interface StockLedgerGateway {
             String reasonCode,
             String reasonText,
             AuthenticatedPrincipal actor,
-            Instant occurredAtUtc
+            Instant occurredAtUtc,
+            java.util.List<Long> extraUserIds
     ) {
+        public PreparePairedMovementCommand {
+            extraUserIds = extraUserIds == null ? java.util.List.of() : java.util.List.copyOf(extraUserIds);
+        }
+
+        public PreparePairedMovementCommand(
+                long sourceBucketId,
+                long destinationLocationId,
+                Long destinationDepartmentId,
+                StockMovementType movementType,
+                int quantity,
+                String reasonCode,
+                String reasonText,
+                AuthenticatedPrincipal actor,
+                Instant occurredAtUtc
+        ) {
+            this(sourceBucketId, destinationLocationId, destinationDepartmentId, movementType,
+                    quantity, reasonCode, reasonText, actor, occurredAtUtc, java.util.List.of());
+        }
     }
 
     final class PreparedPairedMovement {
