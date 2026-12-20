@@ -1,6 +1,4 @@
 param(
-    [ValidateSet("issue-challenge", "create-admin")]
-    [string]$Mode = "issue-challenge",
     [string]$DbHost = "127.0.0.1",
     [int]$DbPort = 3306,
     [string]$DbName = "iams",
@@ -8,7 +6,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
+$RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Push-Location $RepoRoot
 
 function ConvertFrom-SecurePlain([Security.SecureString]$sec) {
@@ -21,7 +19,7 @@ try {
     $warClasses = Join-Path $RepoRoot "iams-server\target\iams-server\WEB-INF\classes"
     $warLib = Join-Path $RepoRoot "iams-server\target\iams-server\WEB-INF\lib\*"
     if (-not (Test-Path $warClasses)) {
-        throw "Build artifacts missing. Run '.\scripts\start-server.ps1 -Build' first."
+        throw "Build artifacts missing. Run '.\scripts\run\start-server.ps1 -Build' first."
     }
 
     if (-not $env:IAMS_DB_PASSWORD) {
@@ -31,8 +29,8 @@ try {
     $env:IAMS_DB_URL = "jdbc:mysql://${DbHost}:${DbPort}/${DbName}?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8"
     $env:IAMS_DB_USER = $RuntimeUser
 
-    & java -cp "$warClasses;$warLib" et.edu.dbu.iams.server.auth.BootstrapAdminCommand $Mode
-    if ($LASTEXITCODE -ne 0) { throw "Bootstrap command failed." }
+    & java -cp "$warClasses;$warLib" et.edu.dbu.iams.server.auth.BootstrapAdminCommand issue-challenge
+    if ($LASTEXITCODE -ne 0) { throw "Issue challenge failed." }
 }
 finally {
     Pop-Location
