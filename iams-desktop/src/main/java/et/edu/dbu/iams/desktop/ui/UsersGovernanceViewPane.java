@@ -197,6 +197,7 @@ public class UsersGovernanceViewPane {
         box.setPadding(new Insets(12));
 
         searchField.setPromptText("Search by username, email, or person ID...");
+        searchField.setOnAction(e -> refreshUsersAsync());
         Button searchBtn = new Button("Search");
         searchBtn.getStyleClass().add("action-button");
         searchBtn.setOnAction(e -> refreshUsersAsync());
@@ -204,6 +205,7 @@ public class UsersGovernanceViewPane {
         HBox.setHgrow(searchField, Priority.ALWAYS);
 
         userTable.setPrefHeight(290);
+        userTable.setPlaceholder(new Label("No user accounts found."));
         userTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
 
         TableColumn<UserSummaryDto, String> idCol = col("ID", u -> String.valueOf(u.userId()));

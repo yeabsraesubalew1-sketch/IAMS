@@ -1,5 +1,16 @@
 /* IAMS Modern Design System */
 
+.root {
+    -fx-base: #f8fafc;
+    -fx-accent: #2563eb;
+    -fx-focus-color: #2563eb;
+    -fx-faint-focus-color: rgba(37, 99, 235, 0.14);
+    -fx-font-family: "Segoe UI", "Inter", "SF Pro Text", "Arial", sans-serif;
+    -fx-font-size: 13px;
+    -fx-font-smoothing-type: gray;
+    -fx-text-fill: #0f172a;
+}
+
 .root-pane {
     -fx-font-family: "Segoe UI", "Inter", "SF Pro Text", "Arial", sans-serif;
     -fx-font-size: 13px;
@@ -151,6 +162,98 @@
 
 .scroll-pane, .scroll-pane > .viewport {
     -fx-background-color: transparent;
+}
+
+.scroll-pane, .scroll-pane:focused, .list-view:focused, .table-view:focused, .tab-pane:focused {
+    -fx-background-insets: 0;
+    -fx-border-color: transparent;
+}
+
+.table-view:focused {
+    -fx-border-color: #cbd5e1;
+    -fx-border-radius: 10;
+}
+
+/* ==================== MODERN SLIM SCROLLBARS ==================== */
+.scroll-bar:vertical,
+.scroll-bar:horizontal {
+    -fx-background-color: transparent;
+    -fx-background-insets: 0;
+    -fx-padding: 2;
+}
+
+.scroll-bar:vertical {
+    -fx-pref-width: 10;
+    -fx-min-width: 10;
+}
+
+.scroll-bar:horizontal {
+    -fx-pref-height: 10;
+    -fx-min-height: 10;
+}
+
+.scroll-bar:vertical .track,
+.scroll-bar:horizontal .track {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
+    -fx-background-radius: 6;
+}
+
+.scroll-bar:vertical .thumb,
+.scroll-bar:horizontal .thumb {
+    -fx-background-color: rgba(100, 116, 139, 0.34);
+    -fx-background-insets: 1;
+    -fx-background-radius: 6;
+}
+
+.scroll-bar:vertical .thumb:hover,
+.scroll-bar:horizontal .thumb:hover {
+    -fx-background-color: rgba(71, 85, 105, 0.58);
+}
+
+.scroll-bar:vertical .thumb:pressed,
+.scroll-bar:horizontal .thumb:pressed {
+    -fx-background-color: rgba(37, 99, 235, 0.72);
+}
+
+.scroll-bar .increment-button,
+.scroll-bar .decrement-button {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
+    -fx-padding: 0;
+    -fx-pref-width: 0;
+    -fx-pref-height: 0;
+    -fx-min-width: 0;
+    -fx-min-height: 0;
+}
+
+.scroll-bar .increment-arrow,
+.scroll-bar .decrement-arrow {
+    -fx-shape: " ";
+    -fx-padding: 0;
+    -fx-background-color: transparent;
+}
+
+.scroll-pane > .corner,
+.table-view .virtual-flow .corner,
+.list-view .virtual-flow .corner {
+    -fx-background-color: transparent;
+}
+
+/* Dark scrollbar inside sidebar */
+.sidebar .scroll-bar:vertical .thumb,
+.sidebar .scroll-bar:horizontal .thumb {
+    -fx-background-color: rgba(148, 163, 184, 0.24);
+}
+
+.sidebar .scroll-bar:vertical .thumb:hover,
+.sidebar .scroll-bar:horizontal .thumb:hover {
+    -fx-background-color: rgba(148, 163, 184, 0.48);
+}
+
+.sidebar .scroll-bar:vertical .thumb:pressed,
+.sidebar .scroll-bar:horizontal .thumb:pressed {
+    -fx-background-color: rgba(96, 165, 250, 0.65);
 }
 
 .content-card {
@@ -478,3 +581,127 @@
 .default-color3.chart-pie, .default-color3.chart-bar { -fx-pie-color: #d97706; -fx-bar-fill: #d97706; }
 .default-color4.chart-pie, .default-color4.chart-bar { -fx-pie-color: #e11d48; -fx-bar-fill: #e11d48; }
 .default-color5.chart-pie, .default-color5.chart-bar { -fx-pie-color: #0284c7; -fx-bar-fill: #0284c7; }
+
+/* ==================== ROOT-LEVEL CONTROL POLISH ==================== */
+.button:disabled, .action-button:disabled, .secondary-button:disabled, .danger-button:disabled {
+    -fx-opacity: 0.55;
+    -fx-cursor: default;
+}
+
+.action-button:pressed {
+    -fx-background-color: #1e40af;
+}
+
+.secondary-button:pressed {
+    -fx-background-color: #e2e8f0;
+}
+
+.danger-button:pressed {
+    -fx-background-color: #991b1b;
+}
+
+.check-box .box {
+    -fx-background-color: #ffffff;
+    -fx-border-color: #94a3b8;
+    -fx-border-radius: 5;
+    -fx-background-radius: 5;
+    -fx-padding: 3;
+}
+
+.check-box:hover .box {
+    -fx-border-color: #2563eb;
+}
+
+.check-box:selected .box {
+    -fx-background-color: #2563eb;
+    -fx-border-color: #2563eb;
+}
+
+.check-box:selected .mark {
+    -fx-background-color: #ffffff;
+}
+
+.combo-box-popup .list-view {
+    -fx-background-color: #ffffff;
+    -fx-border-color: #cbd5e1;
+    -fx-border-radius: 8;
+    -fx-background-radius: 8;
+    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.14), 14, 0, 0, 4);
+    -fx-padding: 4;
+}
+
+.combo-box-popup .list-cell {
+    -fx-background-color: transparent;
+    -fx-background-radius: 6;
+    -fx-padding: 6 10 6 10;
+    -fx-text-fill: #0f172a;
+}
+
+.combo-box-popup .list-cell:hover {
+    -fx-background-color: #f1f5f9;
+}
+
+.combo-box-popup .list-cell:filled:selected {
+    -fx-background-color: #eff6ff;
+    -fx-text-fill: #1d4ed8;
+    -fx-font-weight: bold;
+}
+
+.combo-box .arrow-button {
+    -fx-background-color: transparent;
+}
+
+.date-picker {
+    -fx-background-color: #ffffff;
+    -fx-border-color: #cbd5e1;
+    -fx-border-radius: 8;
+    -fx-background-radius: 8;
+}
+
+.date-picker .text-field {
+    -fx-border-color: transparent;
+    -fx-background-color: transparent;
+}
+
+.date-picker .arrow-button {
+    -fx-background-color: transparent;
+    -fx-cursor: hand;
+}
+
+.tooltip {
+    -fx-background-color: #0f172a;
+    -fx-text-fill: #f8fafc;
+    -fx-background-radius: 6;
+    -fx-font-size: 11.5px;
+    -fx-padding: 5 9 5 9;
+    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.25), 10, 0, 0, 3);
+}
+
+.separator .line {
+    -fx-border-color: #e2e8f0;
+    -fx-border-width: 1 0 0 0;
+}
+
+.split-pane {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+}
+
+.split-pane > .split-pane-divider {
+    -fx-background-color: #e2e8f0;
+    -fx-padding: 0 1 0 1;
+}
+
+.progress-indicator {
+    -fx-progress-color: #2563eb;
+}
+
+.table-view .placeholder .label {
+    -fx-text-fill: #94a3b8;
+    -fx-font-size: 12.5px;
+}
+
+.dialog-pane {
+    -fx-background-color: #ffffff;
+    -fx-font-family: "Segoe UI", "Inter", "SF Pro Text", "Arial", sans-serif;
+}

@@ -47,7 +47,7 @@ public class IamsDesktopApp extends Application {
             scene.getStylesheets().add(cssUrl.toExternalForm());
         }
 
-        primaryStage.setTitle("IAMS — Institutional Asset Management System");
+        primaryStage.setTitle("IAMS - Institutional Asset Management System");
         primaryStage.setMinWidth(minWidth);
         primaryStage.setMinHeight(minHeight);
         primaryStage.setScene(scene);

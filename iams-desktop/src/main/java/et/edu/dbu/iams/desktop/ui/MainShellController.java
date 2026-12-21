@@ -275,6 +275,7 @@ public class MainShellController {
         operationsViewPane = new OperationsViewPane(this::beginLoading, this::endLoading);
         auditLogViewPane = new AuditLogViewPane(this::beginLoading, this::endLoading);
         if (httpClient != null) {
+            usersGovernanceViewPane.setHttpClient(httpClient);
             departmentsViewPane.setHttpClient(httpClient);
             locationsViewPane.setHttpClient(httpClient);
             catalogueViewPane.setHttpClient(httpClient);
@@ -1029,7 +1030,11 @@ public class MainShellController {
 
         Button loginButton = new Button("Sign In");
         loginButton.getStyleClass().add("action-button");
-        loginButton.setOnAction(e -> loginAsync(loginIdentifierField.getText(), loginPasswordField.getText()));
+        loginButton.setDefaultButton(true);
+        Runnable submitLogin = () -> loginAsync(loginIdentifierField.getText(), loginPasswordField.getText());
+        loginButton.setOnAction(e -> submitLogin.run());
+        loginIdentifierField.setOnAction(e -> submitLogin.run());
+        loginPasswordField.setOnAction(e -> submitLogin.run());
 
         accessFeedbackLabel = new Label();
         accessFeedbackLabel.setWrapText(true);
