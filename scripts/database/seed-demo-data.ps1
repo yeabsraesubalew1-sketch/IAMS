@@ -26,11 +26,30 @@ function Resolve-OptionalPlain([string]$envName, [string]$prompt) {
 
 function Invoke-Api($sess, [string]$method, [string]$path, $body = $null) {
     $uri = "$BaseUrl$path"
-    if ($null -ne $body) {
-        $json = $body | ConvertTo-Json -Depth 10
-        return Invoke-RestMethod -Method $method -Uri $uri -WebSession $sess -ContentType "application/json" -Body $json
+    try {
+        if ($null -ne $body) {
+            $json = $body | ConvertTo-Json -Depth 10
+            return Invoke-RestMethod -Method $method -Uri $uri -WebSession $sess -ContentType "application/json" -Body $json
+        }
+        return Invoke-RestMethod -Method $method -Uri $uri -WebSession $sess
     }
-    return Invoke-RestMethod -Method $method -Uri $uri -WebSession $sess
+    catch {
+        $detail = ""
+        if ($_.Exception.Response) {
+            try {
+                $stream = $_.Exception.Response.GetResponseStream()
+                if ($stream) {
+                    $reader = New-Object System.IO.StreamReader($stream)
+                    $detail = $reader.ReadToEnd()
+                    $reader.Close()
+                }
+            } catch { }
+        }
+        if ($detail) {
+            throw "$method $path failed: $($_.Exception.Message) -> $detail"
+        }
+        throw "$method $path failed: $($_.Exception.Message)"
+    }
 }
 
 function Login-Session([string]$user, [string]$pass) {
@@ -201,7 +220,7 @@ if ($acq1 -and $acq2) {
             @{ assetTag = "DBU-LT-103"; serialNumber = "SN-DL-103"; locationId = $locStore.locationId; condition = "GOOD" },
             @{ assetTag = "DBU-LT-104"; serialNumber = "SN-DL-104"; locationId = $locStore.locationId; condition = "FAIR" },
             @{ assetTag = "DBU-LT-105"; serialNumber = "SN-DL-105"; locationId = $locStore.locationId; condition = "NEW" },
-            @{ assetTag = "DBU-LT-106"; serialNumber = "SN-DL-106"; locationId = $locStore.locationId; condition = "DAMAGED" }
+            @{ assetTag = "DBU-LT-106"; serialNumber = "SN-DL-106"; locationId = $locStore.locationId; condition = "FAIR" }
         )
     }
     $regDt = Invoke-Api $mgr "POST" "/api/v1/inventory/assets" @{
