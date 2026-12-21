@@ -64,6 +64,13 @@ final class DesktopErrorSupport {
                 unwrapped != null ? unwrapped.getMessage() : null, "Unexpected client error.");
     }
 
+    static void clearFeedback(Label feedbackLabel) {
+        if (feedbackLabel != null) {
+            feedbackLabel.getStyleClass().removeAll("error-banner-text", "success-banner-text", "muted-text");
+            feedbackLabel.setText("");
+        }
+    }
+
     static void applySuccessFeedback(Label feedbackLabel, Button refreshSuggestionButton, String message) {
         feedbackLabel.getStyleClass().removeAll("error-banner-text", "muted-text");
         if (!feedbackLabel.getStyleClass().contains("success-banner-text")) {

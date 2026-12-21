@@ -157,6 +157,10 @@ public class UsersGovernanceViewPane {
         this.canManage = canManage;
     }
 
+    public void clearFeedback() {
+        DesktopErrorSupport.clearFeedback(feedbackLabel);
+    }
+
     public void refreshAllAsync() {
         if (httpClient == null) return;
         refreshUsersAsync();
@@ -178,6 +182,7 @@ public class UsersGovernanceViewPane {
                 if (err != null) {
                     DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, err);
                 } else {
+                    DesktopErrorSupport.clearFeedback(feedbackLabel);
                     userRows.setAll(resp.users());
                     if (selectedUser != null) {
                         resp.users().stream()

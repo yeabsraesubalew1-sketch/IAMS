@@ -48,6 +48,9 @@ public class DashboardReportsViewPane {
         heading.getStyleClass().add("section-heading");
         Label note = new Label("Server-scoped live KPIs, JavaFX visualizations, and RFC 4180 CSV exports for all 4 report families.");
         note.getStyleClass().add("muted-text");
+        feedbackLabel.setWrapText(true);
+        feedbackLabel.visibleProperty().bind(feedbackLabel.textProperty().isNotEmpty());
+        feedbackLabel.managedProperty().bind(feedbackLabel.textProperty().isNotEmpty());
 
         kpiGrid.setHgap(10);
         kpiGrid.setVgap(10);
@@ -79,15 +82,18 @@ public class DashboardReportsViewPane {
 
     public Node getView() { return rootScroll; }
     public void setHttpClient(IamsHttpClient c) { this.httpClient = c; }
+    public void clearFeedback() { DesktopErrorSupport.clearFeedback(feedbackLabel); }
 
     public void refreshAllAsync() {
         if (httpClient == null) return;
+        DesktopErrorSupport.clearFeedback(feedbackLabel);
         loadingStart.accept("Loading dashboard metrics...");
         httpClient.getDashboardSummary().handle((d, err) -> {
             DesktopErrorSupport.runOnFxThread(() -> {
                 if (err != null) {
                     DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, err);
                 } else {
+                    DesktopErrorSupport.clearFeedback(feedbackLabel);
                     renderDashboard(d);
                 }
                 loadingEnd.accept("Dashboard ready.");

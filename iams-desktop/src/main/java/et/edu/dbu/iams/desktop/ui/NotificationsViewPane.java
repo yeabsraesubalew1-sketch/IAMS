@@ -60,6 +60,7 @@ public class NotificationsViewPane {
 
     public Node getView() { return root; }
     public void setHttpClient(IamsHttpClient c) { this.httpClient = c; }
+    public void clearFeedback() { DesktopErrorSupport.clearFeedback(feedbackLabel); }
 
     public void refreshAllAsync() {
         if (httpClient == null) return;
@@ -68,6 +69,7 @@ public class NotificationsViewPane {
             DesktopErrorSupport.runOnFxThread(() -> {
                 if (err != null) DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, err);
                 else {
+                    DesktopErrorSupport.clearFeedback(feedbackLabel);
                     rows.setAll(resp.items());
                     summaryLabel.setText("In-App Notifications (" + resp.unreadCount() + " unread)");
                 }

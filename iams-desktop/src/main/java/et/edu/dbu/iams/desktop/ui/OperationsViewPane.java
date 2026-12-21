@@ -58,9 +58,11 @@ public class OperationsViewPane {
 
     public Node getView() { return root; }
     public void setHttpClient(IamsHttpClient c) { this.httpClient = c; }
+    public void clearFeedback() { DesktopErrorSupport.clearFeedback(feedbackLabel); }
 
     public void refreshAllAsync() {
         if (httpClient == null) return;
+        DesktopErrorSupport.clearFeedback(feedbackLabel);
         loadingStart.accept("Loading operations...");
         httpClient.listIncidents(null).handle((r, e) -> {
             DesktopErrorSupport.runOnFxThread(() -> {

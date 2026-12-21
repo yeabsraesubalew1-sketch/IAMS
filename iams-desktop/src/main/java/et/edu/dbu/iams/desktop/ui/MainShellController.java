@@ -597,7 +597,12 @@ public class MainShellController {
         }
         if (usersGovernanceViewPane != null) {
             usersGovernanceViewPane.setCanManage(session.capabilities().contains(CapabilityCode.USER_ACCOUNT_MANAGE));
+            usersGovernanceViewPane.clearFeedback();
         }
+        if (dashboardReportsViewPane != null) dashboardReportsViewPane.clearFeedback();
+        if (notificationsViewPane != null) notificationsViewPane.clearFeedback();
+        if (operationsViewPane != null) operationsViewPane.clearFeedback();
+        if (auditLogViewPane != null) auditLogViewPane.clearFeedback();
         if (logoutButton != null) {
             logoutButton.setVisible(true);
             logoutButton.setManaged(true);
