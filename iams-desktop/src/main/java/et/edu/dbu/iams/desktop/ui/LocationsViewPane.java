@@ -31,11 +31,16 @@ import javafx.scene.layout.VBox;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
@@ -49,6 +54,13 @@ public final class LocationsViewPane {
     private static final String ALL_OPTION = "ALL";
     private static final DateTimeFormatter TIME_FMT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault());
+    private static final Set<LocationType> ROOT_PERMITTED_TYPES = EnumSet.of(
+            LocationType.SITE,
+            LocationType.BUILDING,
+            LocationType.STORAGE_AREA,
+            LocationType.OTHER
+    );
+    private static final Map<LocationType, Set<LocationType>> PERMITTED_PARENT_TYPES = buildPermittedParentTypes();
 
     private final Consumer<String> beginLoading;
     private final Consumer<String> endLoading;
@@ -166,9 +178,15 @@ public final class LocationsViewPane {
         typeInputBox = new ComboBox<>(FXCollections.observableArrayList(LocationType.values()));
         typeInputBox.setValue(LocationType.SITE);
         typeInputBox.setMaxWidth(Double.MAX_VALUE);
+        typeInputBox.valueProperty().addListener((obs, oldType, newType) -> {
+            if (parentDirectoryAvailable) {
+                rebuildParentOptions(directoryLocations);
+            }
+        });
 
         parentInputBox = new ComboBox<>(FXCollections.observableArrayList(ParentOption.root()));
         parentInputBox.setValue(ParentOption.root());
+        parentInputBox.setPromptText("No legal parent available for selected type");
         parentInputBox.setMaxWidth(Double.MAX_VALUE);
 
         nameField = new TextField();
@@ -598,13 +616,16 @@ public final class LocationsViewPane {
         codeField.clear();
         descriptionArea.clear();
         archiveReasonField.clear();
+        if (parentDirectoryAvailable) {
+            rebuildParentOptions(directoryLocations);
+        }
         if (currentSelection != null && currentSelection.getValue() != null) {
             LocationDto parent = currentSelection.getValue();
             if (!selectExistingOption(parent.locationId())) {
-                parentInputBox.setValue(ParentOption.root());
+                selectDefaultParentForType(typeInputBox.getValue());
             }
         } else {
-            parentInputBox.setValue(ParentOption.root());
+            selectDefaultParentForType(typeInputBox.getValue());
         }
     }
 
@@ -665,10 +686,29 @@ public final class LocationsViewPane {
     private void rebuildParentOptions(List<LocationDto> directory) {
         ParentOption previous = parentInputBox.getValue();
         Long previousId = previous != null ? previous.locationId() : null;
+        LocationType selectedType = typeInputBox.getValue() != null ? typeInputBox.getValue() : LocationType.SITE;
+        Set<LocationType> allowedParentTypes = PERMITTED_PARENT_TYPES.getOrDefault(selectedType, Set.of());
+        Long existingParentId = editingOriginalLocation != null ? editingOriginalLocation.parentLocationId() : null;
+
+        Map<Long, Long> parentById = new HashMap<>();
+        for (LocationDto dto : directory) {
+            parentById.put(dto.locationId(), dto.parentLocationId());
+        }
 
         List<ParentOption> options = new ArrayList<>();
-        options.add(ParentOption.root());
+        if (ROOT_PERMITTED_TYPES.contains(selectedType)) {
+            options.add(ParentOption.root());
+        }
         for (LocationDto dto : directory) {
+            if (!allowedParentTypes.contains(dto.locationType())) {
+                continue;
+            }
+            if (dto.status() == OrganizationStatus.ARCHIVED && !Objects.equals(dto.locationId(), existingParentId)) {
+                continue;
+            }
+            if (editingLocationId != null && isSelfOrDescendant(dto.locationId(), editingLocationId, parentById)) {
+                continue;
+            }
             options.add(new ParentOption(
                     dto.locationId(),
                     "[" + dto.locationType().name() + "] " + dto.hierarchyPath()
@@ -681,19 +721,58 @@ public final class LocationsViewPane {
             if (previous != null && selectExistingOption(previousId)) {
                 parentResolutionBlocked = false;
                 updateSaveButtonDisabled();
-            } else {
+            } else if (selectedType == editingOriginalLocation.locationType()) {
                 resolveAndSelectParentForExisting(editingOriginalLocation);
+            } else {
+                selectDefaultParentForType(selectedType);
+                parentResolutionBlocked = false;
+                updateSaveButtonDisabled();
             }
             return;
         }
 
-        if (previousId != null && selectExistingOption(previousId)) {
+        if (previous != null && selectExistingOption(previousId)) {
             parentResolutionBlocked = false;
         } else {
-            parentInputBox.setValue(ParentOption.root());
+            selectDefaultParentForType(selectedType);
             parentResolutionBlocked = false;
         }
         updateSaveButtonDisabled();
+    }
+
+    private void selectDefaultParentForType(LocationType childType) {
+        if (childType != null && ROOT_PERMITTED_TYPES.contains(childType) && selectExistingOption(null)) {
+            return;
+        }
+        if (!parentInputBox.getItems().isEmpty()) {
+            parentInputBox.setValue(parentInputBox.getItems().get(0));
+        } else {
+            parentInputBox.setValue(null);
+        }
+    }
+
+    private static boolean isSelfOrDescendant(long candidateId, long targetId, Map<Long, Long> parentById) {
+        Long cursor = candidateId;
+        Set<Long> visited = new HashSet<>();
+        while (cursor != null && visited.add(cursor)) {
+            if (cursor == targetId) {
+                return true;
+            }
+            cursor = parentById.get(cursor);
+        }
+        return false;
+    }
+
+    private static Map<LocationType, Set<LocationType>> buildPermittedParentTypes() {
+        EnumMap<LocationType, Set<LocationType>> map = new EnumMap<>(LocationType.class);
+        map.put(LocationType.SITE, Set.of());
+        map.put(LocationType.BUILDING, EnumSet.of(LocationType.SITE));
+        map.put(LocationType.FLOOR, EnumSet.of(LocationType.BUILDING));
+        map.put(LocationType.ROOM, EnumSet.of(LocationType.FLOOR, LocationType.BUILDING));
+        map.put(LocationType.STORAGE_AREA, EnumSet.of(LocationType.SITE, LocationType.BUILDING, LocationType.FLOOR));
+        map.put(LocationType.OTHER, EnumSet.of(
+                LocationType.SITE, LocationType.BUILDING, LocationType.FLOOR, LocationType.ROOM));
+        return map;
     }
 
     private void resolveAndSelectParentForExisting(LocationDto dto) {

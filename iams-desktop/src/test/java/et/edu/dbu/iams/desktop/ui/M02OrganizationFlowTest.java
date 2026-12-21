@@ -533,6 +533,93 @@ class M02OrganizationFlowTest {
         assertEquals(4L, locations.get(5L).parentLocationId());
     }
 
+    @Test
+    void parentLocationDropdownFiltersToLegalParentsBySelectedType() throws Exception {
+        Instant now = Instant.parse("2026-12-09T12:00:00Z");
+        List<LocationDto> all = List.of(
+                new LocationDto(1L, null, null, LocationType.SITE, "Main Campus", "MAIN", null,
+                        OrganizationStatus.ACTIVE, "Main Campus", 0, 1, 1, now, now),
+                new LocationDto(2L, 1L, "Main Campus", LocationType.BUILDING, "Block A", "BLK-A", null,
+                        OrganizationStatus.ACTIVE, "Main Campus / Block A", 1, 1, 1, now, now),
+                new LocationDto(3L, 2L, "Block A", LocationType.FLOOR, "Floor 1", "F1", null,
+                        OrganizationStatus.ACTIVE, "Main Campus / Block A / Floor 1", 2, 1, 1, now, now),
+                new LocationDto(4L, 3L, "Floor 1", LocationType.ROOM, "Room 101", "R101", null,
+                        OrganizationStatus.ACTIVE, "Main Campus / Block A / Floor 1 / Room 101", 3, 0, 0, now, now),
+                new LocationDto(5L, null, null, LocationType.SITE, "Old Campus", "OLD", null,
+                        OrganizationStatus.ARCHIVED, "Old Campus", 0, 0, 0, now, now)
+        );
+
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        int port = server.getAddress().getPort();
+        server.createContext("/api/v1/auth/login", ex -> {
+            ex.getResponseHeaders().add("Set-Cookie", "IAMS_SESSION=org-sess-3; Path=/api/v1; HttpOnly");
+            ex.getResponseHeaders().add("Content-Type", TransportHeaders.CONTENT_TYPE_JSON);
+            ex.getResponseHeaders().add(TransportHeaders.REQUEST_ID, "req-login-3");
+            SessionInfoResponse info = new SessionInfoResponse(
+                    1L, "DBU-ADM-1", "admin", "System Admin",
+                    Set.of(OperationalRoleCode.INSTITUTIONAL_ADMINISTRATOR),
+                    Set.of(AffiliationCode.EMPLOYEE),
+                    Set.of(), null,
+                    Set.of(CapabilityCode.ORG_POLICY_READ, CapabilityCode.ORG_POLICY_MANAGE),
+                    30
+            );
+            writeJson(ex, 200, MAPPER.writeValueAsString(info));
+        });
+        server.createContext("/api/v1/locations", ex -> {
+            ex.getResponseHeaders().add("Content-Type", TransportHeaders.CONTENT_TYPE_JSON);
+            ex.getResponseHeaders().add(TransportHeaders.REQUEST_ID, "req-loc-3");
+            writeJson(ex, 200, MAPPER.writeValueAsString(new LocationListResponse(all)));
+        });
+        server.start();
+
+        DesktopConfig config = new DesktopConfig(
+                URI.create("http://127.0.0.1:" + port), Duration.ofSeconds(2), Duration.ofSeconds(5));
+        IamsHttpClient client = new IamsHttpClient(config);
+        var loaded = runOnFxAndWait(() -> IamsDesktopApp.loadShell(config, client));
+        MainShellController controller = loaded.controller();
+        runOnFxAndWait(() -> controller.loginAsync("admin", "StrongPassw0rd123")).get(5, TimeUnit.SECONDS);
+
+        LocationsViewPane locPane = controller.getLocationsViewPane();
+        runOnFxAndWait(locPane::refreshLocationsAsync).get(5, TimeUnit.SECONDS);
+
+        // SITE -> Root only
+        runOnFxAndWait(() -> { locPane.getTypeInputBox().setValue(LocationType.SITE); return null; });
+        List<Long> siteParents = runOnFxAndWait(() -> locPane.getParentInputBox().getItems().stream()
+                .map(LocationsViewPane.ParentOption::locationId).toList());
+        assertEquals(java.util.Collections.singletonList(null), siteParents);
+
+        // BUILDING -> Root + active SITE only (archived Old Campus excluded)
+        runOnFxAndWait(() -> { locPane.getTypeInputBox().setValue(LocationType.BUILDING); return null; });
+        List<Long> bldParents = runOnFxAndWait(() -> locPane.getParentInputBox().getItems().stream()
+                .map(LocationsViewPane.ParentOption::locationId).toList());
+        assertEquals(java.util.Arrays.asList(null, 1L), bldParents);
+
+        // FLOOR -> BUILDING only (no Root)
+        runOnFxAndWait(() -> { locPane.getTypeInputBox().setValue(LocationType.FLOOR); return null; });
+        List<Long> flrParents = runOnFxAndWait(() -> locPane.getParentInputBox().getItems().stream()
+                .map(LocationsViewPane.ParentOption::locationId).toList());
+        assertEquals(List.of(2L), flrParents);
+        assertEquals(2L, runOnFxAndWait(() -> locPane.getParentInputBox().getValue().locationId()));
+
+        // ROOM -> BUILDING and FLOOR only (no Root)
+        runOnFxAndWait(() -> { locPane.getTypeInputBox().setValue(LocationType.ROOM); return null; });
+        List<Long> rmParents = runOnFxAndWait(() -> locPane.getParentInputBox().getItems().stream()
+                .map(LocationsViewPane.ParentOption::locationId).toList());
+        assertEquals(List.of(2L, 3L), rmParents);
+
+        // STORAGE_AREA -> Root + active SITE, BUILDING, FLOOR
+        runOnFxAndWait(() -> { locPane.getTypeInputBox().setValue(LocationType.STORAGE_AREA); return null; });
+        List<Long> stParents = runOnFxAndWait(() -> locPane.getParentInputBox().getItems().stream()
+                .map(LocationsViewPane.ParentOption::locationId).toList());
+        assertEquals(java.util.Arrays.asList(null, 1L, 2L, 3L), stParents);
+
+        // OTHER -> Root + active SITE, BUILDING, FLOOR, ROOM
+        runOnFxAndWait(() -> { locPane.getTypeInputBox().setValue(LocationType.OTHER); return null; });
+        List<Long> othParents = runOnFxAndWait(() -> locPane.getParentInputBox().getItems().stream()
+                .map(LocationsViewPane.ParentOption::locationId).toList());
+        assertEquals(java.util.Arrays.asList(null, 1L, 2L, 3L, 4L), othParents);
+    }
+
     private static Map<String, String> parseQueryParams(String rawQuery) {
         Map<String, String> map = new HashMap<>();
         if (rawQuery == null || rawQuery.isBlank()) {
