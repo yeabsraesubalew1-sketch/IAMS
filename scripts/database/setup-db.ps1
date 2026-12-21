@@ -13,10 +13,12 @@ $exitCode = 0
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Push-Location $RepoRoot
 
-function ConvertFrom-SecurePlain([Security.SecureString]$sec) {
-    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-    try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
-    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+function Get-RequiredEnv([string]$name) {
+    foreach ($scope in @("Process", "User", "Machine")) {
+        $val = [Environment]::GetEnvironmentVariable($name, $scope)
+        if (-not [string]::IsNullOrEmpty($val)) { return $val }
+    }
+    throw "Environment variable '$name' is not set. Set it first, e.g.: `$env:$name = '<value>'"
 }
 
 try {
@@ -28,10 +30,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Maven build failed." }
     }
 
-    if (-not $env:IAMS_MIGRATION_DB_PASSWORD) {
-        $secPass = Read-Host "Enter MySQL password for '$MigratorUser'" -AsSecureString
-        $env:IAMS_MIGRATION_DB_PASSWORD = ConvertFrom-SecurePlain $secPass
-    }
+    $env:IAMS_MIGRATION_DB_PASSWORD = Get-RequiredEnv "IAMS_MIGRATION_DB_PASSWORD"
     $env:IAMS_MIGRATION_DB_URL = "jdbc:mysql://${DbHost}:${DbPort}/${DbName}?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8"
     $env:IAMS_MIGRATION_DB_USER = $MigratorUser
 
@@ -42,9 +41,14 @@ try {
     if (-not $SkipGrants) {
         $grantFile = Join-Path $RepoRoot "infrastructure\mysql\02-grant-runtime-privileges.sql"
         Write-Host "[2/2] Applying least-privilege runtime grants as MySQL '$RootUser'..." -ForegroundColor Cyan
-        Write-Host "Enter the MySQL '$RootUser' password when prompted:" -ForegroundColor Yellow
-        cmd /c "mysql -h $DbHost -P $DbPort -u $RootUser -p < `"$grantFile`""
-        if ($LASTEXITCODE -ne 0) { throw "Applying runtime grants failed. Re-run with MySQL admin credentials." }
+        $env:MYSQL_PWD = Get-RequiredEnv "IAMS_MYSQL_ROOT_PASSWORD"
+        try {
+            cmd /c "mysql -h $DbHost -P $DbPort -u $RootUser < `"$grantFile`""
+            if ($LASTEXITCODE -ne 0) { throw "Applying runtime grants failed. Re-run with MySQL admin credentials." }
+        }
+        finally {
+            Remove-Item Env:\MYSQL_PWD -ErrorAction SilentlyContinue
+        }
     }
 
     Write-Host "`nDatabase setup complete for '$DbName'!" -ForegroundColor Green

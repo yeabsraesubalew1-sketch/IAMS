@@ -14,10 +14,12 @@ $exitCode = 0
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Push-Location $RepoRoot
 
-function ConvertFrom-SecurePlain([Security.SecureString]$sec) {
-    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-    try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
-    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+function Get-RequiredEnv([string]$name) {
+    foreach ($scope in @("Process", "User", "Machine")) {
+        $val = [Environment]::GetEnvironmentVariable($name, $scope)
+        if (-not [string]::IsNullOrEmpty($val)) { return $val }
+    }
+    throw "Environment variable '$name' is not set. Set it first, e.g.: `$env:$name = '<value>'"
 }
 
 try {
@@ -34,10 +36,7 @@ try {
 
     $setenvPath = Join-Path $TomcatHome "bin\setenv.bat"
     if (-not (Test-Path $setenvPath)) {
-        if (-not $env:IAMS_DB_PASSWORD) {
-            $secPass = Read-Host "No setenv.bat found. Enter MySQL password for '$RuntimeUser' (for this session)" -AsSecureString
-            $env:IAMS_DB_PASSWORD = ConvertFrom-SecurePlain $secPass
-        }
+        $env:IAMS_DB_PASSWORD = Get-RequiredEnv "IAMS_DB_PASSWORD"
         $env:IAMS_DB_URL = "jdbc:mysql://${DbHost}:${DbPort}/${DbName}?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8"
         $env:IAMS_DB_USER = $RuntimeUser
         $env:IAMS_TIMEZONE = "Africa/Addis_Ababa"

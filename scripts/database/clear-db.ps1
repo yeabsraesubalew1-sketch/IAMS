@@ -10,10 +10,12 @@ param(
 $ErrorActionPreference = "Stop"
 $exitCode = 0
 
-function ConvertFrom-SecurePlain([Security.SecureString]$sec) {
-    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-    try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
-    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+function Get-RequiredEnv([string]$name) {
+    foreach ($scope in @("Process", "User", "Machine")) {
+        $val = [Environment]::GetEnvironmentVariable($name, $scope)
+        if (-not [string]::IsNullOrEmpty($val)) { return $val }
+    }
+    throw "Environment variable '$name' is not set. Set it first, e.g.: `$env:$name = '<value>'"
 }
 
 if (-not $Force) {
@@ -30,11 +32,7 @@ if (-not $Force) {
 
 try {
 
-$migPass = $env:IAMS_MIGRATION_DB_PASSWORD
-if (-not $migPass) {
-    $sec = Read-Host "Enter MySQL password for '$MigratorUser'" -AsSecureString
-    $migPass = ConvertFrom-SecurePlain $sec
-}
+$migPass = Get-RequiredEnv "IAMS_MIGRATION_DB_PASSWORD"
 
 $sql = @"
 SET FOREIGN_KEY_CHECKS = 0;
