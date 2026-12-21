@@ -110,11 +110,13 @@
     -fx-border-width: 0;
 }
 
-.navigation-list .list-cell:filled:hover .nav-cell-box {
+.navigation-list .list-cell:filled:hover .nav-cell-box,
+.navigation-list .list-cell:filled:hover .nav-cell-indented {
     -fx-background-color: rgba(255, 255, 255, 0.08);
 }
 
-.navigation-list .list-cell:selected .nav-cell-box {
+.navigation-list .list-cell:selected .nav-cell-box,
+.navigation-list .list-cell:selected .nav-cell-indented {
     -fx-background-color: #2563eb;
     -fx-effect: dropshadow(gaussian, rgba(37, 99, 235, 0.35), 8, 0, 0, 2);
 }

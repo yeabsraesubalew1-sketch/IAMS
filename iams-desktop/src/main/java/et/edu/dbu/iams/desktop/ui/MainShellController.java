@@ -909,7 +909,10 @@ public class MainShellController {
                     setDisable(true);
                 } else {
                     VBox box = new VBox(2);
-                    box.getStyleClass().add(item.indented() ? "nav-cell-indented" : "nav-cell-box");
+                    box.getStyleClass().add("nav-cell-box");
+                    if (item.indented()) {
+                        box.getStyleClass().add("nav-cell-indented");
+                    }
                     Label name = new Label(item.title());
                     name.getStyleClass().add("nav-item-title");
                     Label sub = new Label(item.subtitle() != null ? item.subtitle() : "");
