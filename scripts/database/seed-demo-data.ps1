@@ -35,7 +35,10 @@ function Invoke-Api($sess, [string]$method, [string]$path, $body = $null) {
     }
     catch {
         $detail = ""
-        if ($_.Exception.Response) {
+        if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
+            $detail = $_.ErrorDetails.Message
+        }
+        elseif ($_.Exception.Response) {
             try {
                 $stream = $_.Exception.Response.GetResponseStream()
                 if ($stream) {
@@ -296,10 +299,10 @@ if ($acq1 -and $acq2) {
     $xf1Det = Invoke-Api $supCs "POST" "/api/v1/inventory/transfers/$($xf1Det.transfer.transferId)/dispatch" @{ notes = "Handed to EE"; expectedVersion = $xf1Det.transfer.version }
     $custEe = Login-Session "cust_ee" $demoPass
     Invoke-Api $custEe "POST" "/api/v1/inventory/transfers/$($xf1Det.transfer.transferId)/accept" @{ notes = "Received by EE"; expectedVersion = $xf1Det.transfer.version } | Out-Null
-    # Pending transfer (lt2 EE -> ME)
+    # Pending transfer (lt2 EE -> CS, using CS custodian who belongs to CS)
     Invoke-Api $custEe "POST" "/api/v1/inventory/transfers" @{
-        assetId = $lt2; transferMode = "PERMANENT"; destinationDepartmentId = $dME.departmentId
-        destinationLocationId = $locMeLab.locationId; destinationCustodianUserId = $uCustCs.userId
+        assetId = $lt2; transferMode = "PERMANENT"; destinationDepartmentId = $dCS.departmentId
+        destinationLocationId = $locCsLab.locationId; destinationCustodianUserId = $uCustCs.userId
         expectedReturnDate = $null; reason = "Rebalancing faculty laptops"
     } | Out-Null
 
