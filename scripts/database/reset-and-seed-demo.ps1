@@ -4,6 +4,7 @@ param(
     [int]$DbPort = 3306,
     [string]$DbName = "iams",
     [string]$MigratorUser = "iams_migrator",
+    [string]$TomcatHome = "",
     [switch]$Force,
     [switch]$NoPause
 )
@@ -22,7 +23,7 @@ try {
     }
 
     & (Join-Path $PSScriptRoot "clear-db.ps1") `
-        -DbHost $DbHost -DbPort $DbPort -DbName $DbName -MigratorUser $MigratorUser -Force -NoPause
+        -DbHost $DbHost -DbPort $DbPort -DbName $DbName -MigratorUser $MigratorUser -TomcatHome $TomcatHome -Force -NoPause
     if ($LASTEXITCODE -ne 0) { throw "Clear database step failed." }
 
     Write-Host "`nNow populating fresh demo data via the live API..." -ForegroundColor Cyan

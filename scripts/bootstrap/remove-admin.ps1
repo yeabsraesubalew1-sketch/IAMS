@@ -3,20 +3,14 @@ param(
     [int]$DbPort = 3306,
     [string]$DbName = "iams",
     [string]$MigratorUser = "iams_migrator",
+    [string]$TomcatHome = "",
     [switch]$Force,
     [switch]$NoPause
 )
 
 $ErrorActionPreference = "Stop"
 $exitCode = 0
-
-function Get-RequiredEnv([string]$name) {
-    foreach ($scope in @("Process", "User", "Machine")) {
-        $val = [Environment]::GetEnvironmentVariable($name, $scope)
-        if (-not [string]::IsNullOrEmpty($val)) { return $val }
-    }
-    throw "Environment variable '$name' is not set. Set it first, e.g.: `$env:$name = '<value>'"
-}
+. (Join-Path $PSScriptRoot "..\_load-setenv.ps1")
 
 if (-not $Force) {
     Write-Host "WARNING: This removes Institutional Administrator account(s) from '$DbName' and re-enables one-time bootstrap." -ForegroundColor Yellow
@@ -31,7 +25,10 @@ if (-not $Force) {
 
 try {
 
-$migPass = Get-RequiredEnv "IAMS_MIGRATION_DB_PASSWORD"
+$migPass = Resolve-IamsSecretValue `
+    -EnvVarName "IAMS_MIGRATION_DB_PASSWORD" `
+    -Prompt "Enter MySQL password for '$MigratorUser'" `
+    -TomcatHome $TomcatHome
 
 $sql = @"
 SET FOREIGN_KEY_CHECKS = 0;

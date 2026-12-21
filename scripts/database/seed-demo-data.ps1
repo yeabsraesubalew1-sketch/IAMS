@@ -6,20 +6,11 @@ param(
 $ErrorActionPreference = "Stop"
 $exitCode = 0
 
-function Get-OptionalEnv([string]$name) {
-    foreach ($scope in @("Process", "User", "Machine")) {
-        $val = [Environment]::GetEnvironmentVariable($name, $scope)
-        if (-not [string]::IsNullOrEmpty($val)) { return $val }
-    }
-    return $null
-}
-
-function Get-RequiredEnv([string]$name) {
-    $val = Get-OptionalEnv $name
-    if ([string]::IsNullOrEmpty($val)) {
-        throw "Environment variable '$name' is not set. Set it first, e.g.: `$env:$name = '<value>'"
-    }
-    return $val
+function Read-PlainSecret([string]$prompt) {
+    $sec = Read-Host $prompt -AsSecureString
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+    try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
 }
 
 function Invoke-Api($sess, [string]$method, [string]$path, $body = $null) {
@@ -51,11 +42,10 @@ function Try-Create([scriptblock]$action, [string]$label) {
 Write-Host "=== IAMS Demo Data Seeder ===" -ForegroundColor Cyan
 try {
 Write-Host "Target backend: $BaseUrl" -ForegroundColor DarkGray
-$adminUser = Get-OptionalEnv "IAMS_ADMIN_USERNAME"
-if (-not $adminUser) { $adminUser = Read-Host "Institutional Administrator username" }
-$adminPass = Get-RequiredEnv "IAMS_ADMIN_PASSWORD"
-$demoPass  = Get-RequiredEnv "IAMS_DEMO_PASSWORD"
-if ($demoPass.Length -lt 12) { throw "IAMS_DEMO_PASSWORD must be at least 12 characters." }
+$adminUser = Read-Host "Institutional Administrator username"
+$adminPass = Read-PlainSecret "Institutional Administrator password"
+$demoPass  = Read-PlainSecret "Password to assign to demo accounts (min 12 chars)"
+if ($demoPass.Length -lt 12) { throw "Demo password must be at least 12 characters." }
 
 $adm = Login-Session $adminUser $adminPass
 Write-Host "`n[1/8] Creating departments..." -ForegroundColor Cyan
