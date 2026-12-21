@@ -5,10 +5,12 @@ param(
     [string]$DbName = "iams",
     [string]$RuntimeUser = "iams_runtime",
     [int]$ServerPort = 8080,
-    [switch]$Build
+    [switch]$Build,
+    [switch]$NoPause
 )
 
 $ErrorActionPreference = "Stop"
+$exitCode = 0
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Push-Location $RepoRoot
 
@@ -69,18 +71,22 @@ try {
     }
 
     if (-not $up) {
-        Write-Host "Tomcat did not answer within 30s. Check '$TomcatHome\logs\catalina.*.log'." -ForegroundColor Red
-        exit 1
+        throw "Tomcat did not answer within 30s. Check '$TomcatHome\logs\catalina.*.log'."
     }
 
     try {
         $ready = Invoke-WebRequest -Uri $readyUrl -UseBasicParsing -TimeoutSec 5
         Write-Host "READY: $($ready.Content)" -ForegroundColor Green
     } catch {
-        Write-Host "READY check failed (check DB migrations & runtime grants!): $($_.Exception.Message)" -ForegroundColor Yellow
-        exit 1
+        throw "READY check failed (check DB migrations & runtime grants!): $($_.Exception.Message)"
     }
+}
+catch {
+    Write-Host "`nERROR: $($_.Exception.Message)" -ForegroundColor Red
+    $exitCode = 1
 }
 finally {
     Pop-Location
+    if (-not $NoPause) { Read-Host "`nPress Enter to close" | Out-Null }
+    if ($exitCode -ne 0) { exit $exitCode }
 }

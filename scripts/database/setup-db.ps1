@@ -4,10 +4,12 @@ param(
     [string]$DbName = "iams",
     [string]$MigratorUser = "iams_migrator",
     [string]$RootUser = "root",
-    [switch]$SkipGrants
+    [switch]$SkipGrants,
+    [switch]$NoPause
 )
 
 $ErrorActionPreference = "Stop"
+$exitCode = 0
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Push-Location $RepoRoot
 
@@ -47,6 +49,12 @@ try {
 
     Write-Host "`nDatabase setup complete for '$DbName'!" -ForegroundColor Green
 }
+catch {
+    Write-Host "`nERROR: $($_.Exception.Message)" -ForegroundColor Red
+    $exitCode = 1
+}
 finally {
     Pop-Location
+    if (-not $NoPause) { Read-Host "`nPress Enter to close" | Out-Null }
+    if ($exitCode -ne 0) { exit $exitCode }
 }

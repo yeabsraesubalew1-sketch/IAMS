@@ -1,8 +1,10 @@
 param(
-    [string]$BaseUrl = "http://127.0.0.1:8080/iams-server"
+    [string]$BaseUrl = "http://127.0.0.1:8080/iams-server",
+    [switch]$NoPause
 )
 
 $ErrorActionPreference = "Stop"
+$exitCode = 0
 
 function Read-PlainSecret([string]$prompt) {
     $sec = Read-Host $prompt -AsSecureString
@@ -38,6 +40,7 @@ function Try-Create([scriptblock]$action, [string]$label) {
 }
 
 Write-Host "=== IAMS Demo Data Seeder ===" -ForegroundColor Cyan
+try {
 Write-Host "Target backend: $BaseUrl" -ForegroundColor DarkGray
 $adminUser = Read-Host "Institutional Administrator username"
 $adminPass = Read-PlainSecret "Institutional Administrator password"
@@ -360,3 +363,12 @@ Write-Host "  asset_mgr     (ASSET_MANAGER - Institution-Wide)"
 Write-Host "  tech_01       (TECHNICIAN)"
 Write-Host "  inspector_01  (INSPECTOR)"
 Write-Host "  combo_user    (REQUESTER + SUPERVISOR + ASSET_MANAGER - SoD tester)"
+}
+catch {
+    Write-Host "`nERROR: $($_.Exception.Message)" -ForegroundColor Red
+    $exitCode = 1
+}
+finally {
+    if (-not $NoPause) { Read-Host "`nPress Enter to close" | Out-Null }
+    if ($exitCode -ne 0) { exit $exitCode }
+}

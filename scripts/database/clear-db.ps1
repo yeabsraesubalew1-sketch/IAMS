@@ -3,10 +3,12 @@ param(
     [int]$DbPort = 3306,
     [string]$DbName = "iams",
     [string]$MigratorUser = "iams_migrator",
-    [switch]$Force
+    [switch]$Force,
+    [switch]$NoPause
 )
 
 $ErrorActionPreference = "Stop"
+$exitCode = 0
 
 function ConvertFrom-SecurePlain([Security.SecureString]$sec) {
     $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
@@ -21,9 +23,12 @@ if (-not $Force) {
     $confirm = Read-Host "Type YES to clear '$DbName'"
     if ($confirm -ne "YES") {
         Write-Host "Cancelled." -ForegroundColor Cyan
+        if (-not $NoPause) { Read-Host "`nPress Enter to close" | Out-Null }
         exit 0
     }
 }
+
+try {
 
 $migPass = $env:IAMS_MIGRATION_DB_PASSWORD
 if (-not $migPass) {
@@ -118,3 +123,12 @@ finally {
 }
 
 Write-Host "Database '$DbName' cleared successfully (admin preserved)." -ForegroundColor Green
+}
+catch {
+    Write-Host "`nERROR: $($_.Exception.Message)" -ForegroundColor Red
+    $exitCode = 1
+}
+finally {
+    if (-not $NoPause) { Read-Host "`nPress Enter to close" | Out-Null }
+    if ($exitCode -ne 0) { exit $exitCode }
+}

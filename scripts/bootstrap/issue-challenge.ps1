@@ -2,10 +2,12 @@ param(
     [string]$DbHost = "127.0.0.1",
     [int]$DbPort = 3306,
     [string]$DbName = "iams",
-    [string]$RuntimeUser = "iams_runtime"
+    [string]$RuntimeUser = "iams_runtime",
+    [switch]$NoPause
 )
 
 $ErrorActionPreference = "Stop"
+$exitCode = 0
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Push-Location $RepoRoot
 
@@ -32,6 +34,12 @@ try {
     & java -cp "$warClasses;$warLib" et.edu.dbu.iams.server.auth.BootstrapAdminCommand issue-challenge
     if ($LASTEXITCODE -ne 0) { throw "Issue challenge failed." }
 }
+catch {
+    Write-Host "`nERROR: $($_.Exception.Message)" -ForegroundColor Red
+    $exitCode = 1
+}
 finally {
     Pop-Location
+    if (-not $NoPause) { Read-Host "`nPress Enter to close" | Out-Null }
+    if ($exitCode -ne 0) { exit $exitCode }
 }
