@@ -1,16 +1,27 @@
 param(
     [string]$BaseUrl = "http://127.0.0.1:8080/iams-server",
+    [string]$TomcatHome = "",
     [switch]$NoPause
 )
 
 $ErrorActionPreference = "Stop"
 $exitCode = 0
+. (Join-Path $PSScriptRoot "..\_load-setenv.ps1")
 
-function Read-PlainSecret([string]$prompt) {
-    $sec = Read-Host $prompt -AsSecureString
-    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-    try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
-    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+function Resolve-OptionalPlain([string]$envName, [string]$prompt) {
+    foreach ($scope in @("Process", "User", "Machine")) {
+        $val = [Environment]::GetEnvironmentVariable($envName, $scope)
+        if (-not [string]::IsNullOrEmpty($val)) { return $val }
+    }
+    $loaded = Get-IamsSetEnvValues -TomcatHome $TomcatHome
+    if ($loaded.Path -and $loaded.Values.ContainsKey($envName.ToUpperInvariant())) {
+        $val = $loaded.Values[$envName.ToUpperInvariant()]
+        if ($val) {
+            Write-Host "Using $envName from '$($loaded.Path)'." -ForegroundColor DarkGray
+            return $val
+        }
+    }
+    return Read-Host $prompt
 }
 
 function Invoke-Api($sess, [string]$method, [string]$path, $body = $null) {
@@ -42,9 +53,9 @@ function Try-Create([scriptblock]$action, [string]$label) {
 Write-Host "=== IAMS Demo Data Seeder ===" -ForegroundColor Cyan
 try {
 Write-Host "Target backend: $BaseUrl" -ForegroundColor DarkGray
-$adminUser = Read-Host "Institutional Administrator username"
-$adminPass = Read-PlainSecret "Institutional Administrator password"
-$demoPass  = Read-PlainSecret "Password to assign to demo accounts (min 12 chars)"
+$adminUser = Resolve-OptionalPlain "IAMS_ADMIN_USERNAME" "Institutional Administrator username"
+$adminPass = Resolve-IamsSecretValue -EnvVarName "IAMS_ADMIN_PASSWORD" -Prompt "Institutional Administrator password" -TomcatHome $TomcatHome
+$demoPass  = Resolve-IamsSecretValue -EnvVarName "IAMS_DEMO_PASSWORD"  -Prompt "Password to assign to demo accounts (min 12 chars)" -TomcatHome $TomcatHome
 if ($demoPass.Length -lt 12) { throw "Demo password must be at least 12 characters." }
 
 $adm = Login-Session $adminUser $adminPass

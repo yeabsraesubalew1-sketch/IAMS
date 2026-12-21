@@ -48,9 +48,11 @@ function Resolve-IamsSecretValue {
         [string]$TomcatHome = ""
     )
 
-    $existing = [Environment]::GetEnvironmentVariable($EnvVarName, "Process")
-    if ($existing) {
-        return $existing
+    foreach ($scope in @("Process", "User", "Machine")) {
+        $existing = [Environment]::GetEnvironmentVariable($EnvVarName, $scope)
+        if (-not [string]::IsNullOrEmpty($existing)) {
+            return $existing
+        }
     }
 
     $loaded = Get-IamsSetEnvValues -TomcatHome $TomcatHome

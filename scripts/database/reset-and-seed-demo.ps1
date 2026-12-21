@@ -27,7 +27,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Clear database step failed." }
 
     Write-Host "`nNow populating fresh demo data via the live API..." -ForegroundColor Cyan
-    & (Join-Path $PSScriptRoot "seed-demo-data.ps1") -BaseUrl $BaseUrl -NoPause
+    & (Join-Path $PSScriptRoot "seed-demo-data.ps1") -BaseUrl $BaseUrl -TomcatHome $TomcatHome -NoPause
     if ($LASTEXITCODE -ne 0) { throw "Seed demo data step failed." }
 }
 catch {

@@ -39,9 +39,17 @@ try {
     if (-not $SkipGrants) {
         $grantFile = Join-Path $RepoRoot "infrastructure\mysql\02-grant-runtime-privileges.sql"
         Write-Host "[2/2] Applying least-privilege runtime grants as MySQL '$RootUser'..." -ForegroundColor Cyan
-        Write-Host "Enter the MySQL '$RootUser' password when prompted:" -ForegroundColor Yellow
-        cmd /c "mysql -h $DbHost -P $DbPort -u $RootUser -p < `"$grantFile`""
-        if ($LASTEXITCODE -ne 0) { throw "Applying runtime grants failed. Re-run with MySQL admin credentials." }
+        $env:MYSQL_PWD = Resolve-IamsSecretValue `
+            -EnvVarName "IAMS_MYSQL_ROOT_PASSWORD" `
+            -Prompt "Enter MySQL password for '$RootUser'" `
+            -TomcatHome $TomcatHome
+        try {
+            cmd /c "mysql -h $DbHost -P $DbPort -u $RootUser < `"$grantFile`""
+            if ($LASTEXITCODE -ne 0) { throw "Applying runtime grants failed. Re-run with MySQL admin credentials." }
+        }
+        finally {
+            Remove-Item Env:\MYSQL_PWD -ErrorAction SilentlyContinue
+        }
     }
 
     Write-Host "`nDatabase setup complete for '$DbName'!" -ForegroundColor Green
