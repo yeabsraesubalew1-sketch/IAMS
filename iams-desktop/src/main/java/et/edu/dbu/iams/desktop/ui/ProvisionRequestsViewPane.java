@@ -138,6 +138,7 @@ public class ProvisionRequestsViewPane {
         Button refreshBtn = new Button("Search / Refresh");
         refreshBtn.getStyleClass().add("action-button");
         refreshBtn.setOnAction(e -> refreshAllAsync());
+        DesktopErrorSupport.bindEnter(this::refreshAllAsync, searchField);
         HBox filterBar = new HBox(8, stateFilter, searchField, pendingPropCheck, mineOnlyCheck, refreshBtn);
 
         buildRequestTable();

@@ -318,6 +318,8 @@ public class UsersGovernanceViewPane {
         Button createBtn = new Button("Create User Account");
         createBtn.getStyleClass().add("action-button");
         createBtn.setOnAction(e -> submitCreateUser());
+        DesktopErrorSupport.bindEnter(this::submitCreateUser,
+                newPersonIdField, newUsernameField, newEmailField, newDisplayNameField, newPasswordField);
 
         createPresetCombo.getSelectionModel().selectFirst();
 
@@ -396,6 +398,7 @@ public class UsersGovernanceViewPane {
         Button saveBtn = new Button("Save Session Timeout");
         saveBtn.getStyleClass().add("action-button");
         saveBtn.setOnAction(e -> submitSessionPolicy());
+        DesktopErrorSupport.bindEnter(this::submitSessionPolicy, policyTimeoutField);
         box.getChildren().addAll(info, new HBox(10, new Label("Inactivity Timeout (minutes):"), policyTimeoutField, saveBtn));
         return new Tab("Session Policy", box);
     }

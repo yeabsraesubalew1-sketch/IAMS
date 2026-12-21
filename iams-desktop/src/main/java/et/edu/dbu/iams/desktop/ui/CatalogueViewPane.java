@@ -132,6 +132,7 @@ public final class CatalogueViewPane {
         Button catRefreshButton = new Button("Refresh Categories");
         catRefreshButton.getStyleClass().add("action-button");
         catRefreshButton.setOnAction(e -> refreshCategoriesAsync());
+        DesktopErrorSupport.bindEnter(this::refreshCategoriesAsync, catSearchField);
 
         HBox catFilterBar = new HBox(10, catSearchField, catStatusFilterBox, catRefreshButton);
 
@@ -209,6 +210,7 @@ public final class CatalogueViewPane {
         Button typeRefreshButton = new Button("Refresh Types");
         typeRefreshButton.getStyleClass().add("action-button");
         typeRefreshButton.setOnAction(e -> refreshAssetTypesAsync());
+        DesktopErrorSupport.bindEnter(this::refreshAssetTypesAsync, typeSearchField);
 
         HBox typeFilterBar = new HBox(10, typeSearchField, typeCategoryFilterBox, typeModeFilterBox,
                 typeStatusFilterBox, typeRefreshButton);

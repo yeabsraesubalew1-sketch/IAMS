@@ -158,6 +158,8 @@ public final class TransfersViewPane {
         refreshTransfersButton = new Button("Refresh Transfers");
         refreshTransfersButton.getStyleClass().add("action-button");
         refreshTransfersButton.setOnAction(e -> refreshTransfersAsync());
+        DesktopErrorSupport.bindEnter(this::refreshTransfersAsync,
+                filterAssetIdField, filterSourceDeptField, filterDestDeptField);
         HBox filterRow = new HBox(8, filterAssetIdField, filterStatusBox, filterModeBox, filterOverdueOnlyCheck,
                 filterSourceDeptField, filterDestDeptField, refreshTransfersButton);
 

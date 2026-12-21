@@ -55,6 +55,7 @@ public class AuditLogViewPane {
         Button searchBtn = new Button("Search");
         searchBtn.getStyleClass().add("action-button");
         searchBtn.setOnAction(e -> refreshAllAsync());
+        DesktopErrorSupport.bindEnter(this::refreshAllAsync, actionField, entityTypeField);
         Button exportBtn = new Button("Export CSV");
         exportBtn.setOnAction(e -> exportCsv());
 

@@ -71,6 +71,14 @@ final class DesktopErrorSupport {
         }
     }
 
+    static void bindEnter(Runnable action, javafx.scene.control.TextField... fields) {
+        for (javafx.scene.control.TextField field : fields) {
+            if (field != null) {
+                field.setOnAction(e -> action.run());
+            }
+        }
+    }
+
     static void applySuccessFeedback(Label feedbackLabel, Button refreshSuggestionButton, String message) {
         feedbackLabel.getStyleClass().removeAll("error-banner-text", "muted-text");
         if (!feedbackLabel.getStyleClass().contains("success-banner-text")) {

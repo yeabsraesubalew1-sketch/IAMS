@@ -90,6 +90,7 @@ public final class DepartmentsViewPane {
         Button searchButton = new Button("Search / Refresh");
         searchButton.getStyleClass().add("action-button");
         searchButton.setOnAction(e -> refreshDepartmentsAsync());
+        DesktopErrorSupport.bindEnter(this::refreshDepartmentsAsync, searchField);
 
         HBox filterBar = new HBox(10, searchField, statusFilterBox, searchButton);
         HBox.setHgrow(searchField, Priority.ALWAYS);
@@ -121,6 +122,7 @@ public final class DepartmentsViewPane {
         saveButton = new Button("Create Department");
         saveButton.getStyleClass().add("action-button");
         saveButton.setOnAction(e -> saveFromForm());
+        DesktopErrorSupport.bindEnter(this::saveFromForm, codeField, nameField);
 
         clearButton = new Button("New / Clear");
         clearButton.getStyleClass().add("secondary-button");

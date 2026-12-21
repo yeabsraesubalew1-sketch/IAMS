@@ -118,6 +118,7 @@ public final class InventoryViewPane {
         Button refreshAssetsBtn = new Button("Search Assets");
         refreshAssetsBtn.getStyleClass().add("action-button");
         refreshAssetsBtn.setOnAction(e -> refreshAssetsAsync());
+        DesktopErrorSupport.bindEnter(this::refreshAssetsAsync, assetTagSearchField);
 
         HBox assetFilterRow = new HBox(10, assetTagSearchField, operationalStateFilterBox,
                 centralPoolAssetsCheck, refreshAssetsBtn);

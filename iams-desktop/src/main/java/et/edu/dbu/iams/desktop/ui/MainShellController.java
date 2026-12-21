@@ -1095,6 +1095,9 @@ public class MainShellController {
                         bootstrapPasswordField.getText()
                 )
         ));
+        DesktopErrorSupport.bindEnter(bootstrapButton::fire,
+                bootstrapPersonIdField, bootstrapUsernameField, bootstrapEmailField,
+                bootstrapDisplayNameField, bootstrapPasswordField, bootstrapChallengeField);
 
         bootstrapCard.getChildren().addAll(
                 bootHeading, bootHint,
@@ -1136,6 +1139,7 @@ public class MainShellController {
         changePwdBtn.getStyleClass().add("action-button");
         changePwdBtn.setOnAction(e ->
                 changePasswordAsync(currentPasswordField.getText(), newPasswordField.getText()));
+        DesktopErrorSupport.bindEnter(changePwdBtn::fire, currentPasswordField, newPasswordField);
 
         pwdBox.getChildren().addAll(pwdHeading, currentPasswordField, newPasswordField, changePwdBtn, passwordFeedbackLabel);
         sessionProfileView.getChildren().addAll(heading, profileSummaryLabel, pwdBox);
@@ -1151,6 +1155,7 @@ public class MainShellController {
 
         userSearchField = new TextField();
         userSearchField.setPromptText("Search username, email, or Person ID");
+        DesktopErrorSupport.bindEnter(this::refreshUsersDirectory, userSearchField);
         Button loadUsersBtn = new Button("Search Users");
         loadUsersBtn.getStyleClass().add("action-button");
         loadUsersBtn.setOnAction(e -> refreshUsersDirectory());

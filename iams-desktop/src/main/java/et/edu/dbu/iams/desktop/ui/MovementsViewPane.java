@@ -125,6 +125,7 @@ public final class MovementsViewPane {
         Button refreshAssetsBtn = new Button("Load Assets");
         refreshAssetsBtn.getStyleClass().add("action-button");
         refreshAssetsBtn.setOnAction(e -> refreshAssetsAsync());
+        DesktopErrorSupport.bindEnter(this::refreshAssetsAsync, assetTagFilterField);
         HBox assetFilterRow = new HBox(8, assetTagFilterField, refreshAssetsBtn);
         HBox.setHgrow(assetTagFilterField, Priority.ALWAYS);
 
@@ -205,6 +206,7 @@ public final class MovementsViewPane {
         Button searchHistoryBtn = new Button("Search Movements");
         searchHistoryBtn.getStyleClass().add("action-button");
         searchHistoryBtn.setOnAction(e -> searchMovementsAsync());
+        DesktopErrorSupport.bindEnter(this::searchMovementsAsync, historyAssetFilterField, historyCustodianFilterField);
 
         HBox historyFilterRow = new HBox(8, historyAssetFilterField, historyEventTypeBox,
                 historyCustodianFilterField, searchHistoryBtn);

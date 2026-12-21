@@ -131,6 +131,7 @@ public final class LocationsViewPane {
         Button refreshButton = new Button("Filter / Refresh");
         refreshButton.getStyleClass().add("action-button");
         refreshButton.setOnAction(e -> refreshLocationsAsync());
+        DesktopErrorSupport.bindEnter(this::refreshLocationsAsync, searchField);
 
         HBox filterBar = new HBox(10, searchField, typeFilterBox, statusFilterBox, rootOnlyCheck, refreshButton);
 
@@ -203,6 +204,7 @@ public final class LocationsViewPane {
         saveButton = new Button("Create Location");
         saveButton.getStyleClass().add("action-button");
         saveButton.setOnAction(e -> saveFromForm());
+        DesktopErrorSupport.bindEnter(this::saveFromForm, nameField, codeField);
 
         newLocationButton = new Button("New Location");
         newLocationButton.getStyleClass().add("secondary-button");

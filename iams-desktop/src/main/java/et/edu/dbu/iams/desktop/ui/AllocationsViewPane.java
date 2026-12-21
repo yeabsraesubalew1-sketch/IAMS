@@ -115,6 +115,7 @@ public final class AllocationsViewPane {
         refreshBatchesButton = new Button("Refresh Batches");
         refreshBatchesButton.getStyleClass().add("action-button");
         refreshBatchesButton.setOnAction(e -> refreshBatchesAsync());
+        DesktopErrorSupport.bindEnter(this::refreshBatchesAsync, filterDeptIdField);
         HBox filterRow = new HBox(8, filterDeptIdField, filterBatchKindBox, refreshBatchesButton);
         HBox.setHgrow(filterDeptIdField, Priority.ALWAYS);
 

@@ -172,6 +172,7 @@ public final class AcquisitionsViewPane {
         Button refreshButton = new Button("Refresh Acquisitions");
         refreshButton.getStyleClass().add("action-button");
         refreshButton.setOnAction(e -> refreshAllAsync());
+        DesktopErrorSupport.bindEnter(this::refreshAllAsync, searchField);
 
         acquisitionTable = buildSummaryTable();
         acquisitionTable.setPrefHeight(180);
