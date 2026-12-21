@@ -35,19 +35,17 @@ $sql = @"
 SET FOREIGN_KEY_CHECKS = 0;
 
 -- Preserve active Institutional Administrator(s) and non-login system scheduler
--- Uses session variables + FIND_IN_SET (no CREATE TEMPORARY TABLES privilege required)
-SET SESSION group_concat_max_len = 1000000;
-SELECT COALESCE(GROUP_CONCAT(k.user_id SEPARATOR ','), '0') INTO @keep_user_ids
-FROM (
-    SELECT DISTINCT user_id FROM user_account
-    WHERE username_canonical = '__iams_system_scheduler__'
-    UNION
-    SELECT DISTINCT ura.user_id
-    FROM user_role_assignment ura
-    JOIN operational_role r ON r.role_id = ura.role_id
-    WHERE r.role_code = 'INSTITUTIONAL_ADMINISTRATOR'
-      AND ura.revoked_at_utc IS NULL
-) AS k;
+DROP TABLE IF EXISTS _iams_tmp_keep_users;
+CREATE TABLE _iams_tmp_keep_users (user_id BIGINT PRIMARY KEY);
+INSERT INTO _iams_tmp_keep_users (user_id)
+SELECT DISTINCT user_id FROM user_account
+WHERE username_canonical = '__iams_system_scheduler__'
+UNION
+SELECT DISTINCT ura.user_id
+FROM user_role_assignment ura
+JOIN operational_role r ON r.role_id = ura.role_id
+WHERE r.role_code = 'INSTITUTIONAL_ADMINISTRATOR'
+  AND ura.revoked_at_utc IS NULL;
 
 -- Clear operations, notifications, provisioning, movement, inventory, acquisition, catalogue & org tables
 TRUNCATE TABLE disposal_record;
@@ -93,20 +91,17 @@ TRUNCATE TABLE department;
 TRUNCATE TABLE audit_log;
 
 -- Remove non-admin users & their dependent records
-SELECT COALESCE(GROUP_CONCAT(scope_id SEPARATOR ','), '0') INTO @del_scope_ids
-FROM asset_manager_scope
-WHERE FIND_IN_SET(user_id, @keep_user_ids) = 0;
-
-DELETE FROM asset_manager_scope_category WHERE FIND_IN_SET(scope_id, @del_scope_ids) > 0;
-DELETE FROM asset_manager_scope_department WHERE FIND_IN_SET(scope_id, @del_scope_ids) > 0;
-DELETE FROM asset_manager_scope WHERE FIND_IN_SET(user_id, @keep_user_ids) = 0;
+DELETE FROM asset_manager_scope_category;
+DELETE FROM asset_manager_scope_department;
+DELETE FROM asset_manager_scope WHERE user_id NOT IN (SELECT user_id FROM _iams_tmp_keep_users);
 DELETE FROM user_department_membership;
-DELETE FROM auth_session WHERE FIND_IN_SET(user_id, @keep_user_ids) = 0;
-DELETE FROM user_role_assignment WHERE FIND_IN_SET(user_id, @keep_user_ids) = 0;
-DELETE FROM user_affiliation WHERE FIND_IN_SET(user_id, @keep_user_ids) = 0;
-DELETE FROM user_credential WHERE FIND_IN_SET(user_id, @keep_user_ids) = 0;
-DELETE FROM user_account WHERE FIND_IN_SET(user_id, @keep_user_ids) = 0;
+DELETE FROM auth_session WHERE user_id NOT IN (SELECT user_id FROM _iams_tmp_keep_users);
+DELETE FROM user_role_assignment WHERE user_id NOT IN (SELECT user_id FROM _iams_tmp_keep_users);
+DELETE FROM user_affiliation WHERE user_id NOT IN (SELECT user_id FROM _iams_tmp_keep_users);
+DELETE FROM user_credential WHERE user_id NOT IN (SELECT user_id FROM _iams_tmp_keep_users);
+DELETE FROM user_account WHERE user_id NOT IN (SELECT user_id FROM _iams_tmp_keep_users);
 
+DROP TABLE IF EXISTS _iams_tmp_keep_users;
 SET FOREIGN_KEY_CHECKS = 1;
 
 SELECT 'PRESERVED_USERS' AS info, user_id, username, account_status FROM user_account ORDER BY user_id;
