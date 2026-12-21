@@ -99,6 +99,7 @@ public final class CatalogueViewPane {
     private final Button typeClearButton;
     private final Button typeArchiveButton;
 
+    private final Label readOnlyNoticeLabel;
     private final Label feedbackLabel;
 
     public CatalogueViewPane(Consumer<String> beginLoading, Consumer<String> endLoading) {
@@ -116,6 +117,11 @@ public final class CatalogueViewPane {
                 + "QUANTITY_TRACKED types forbid borrowing and mandatory custodians; inventory mode locks permanently after first registration.");
         intro.setWrapText(true);
         intro.getStyleClass().add("muted-text");
+
+        readOnlyNoticeLabel = new Label(
+                "Read-only mode: Asset Manager role is required to create, edit, or archive categories and asset types.");
+        readOnlyNoticeLabel.setWrapText(true);
+        readOnlyNoticeLabel.getStyleClass().addAll("pill-badge", "pill-system");
 
         // --- Categories section ---
         Label catHeading = new Label("Level 1: Asset Categories");
@@ -295,7 +301,7 @@ public final class CatalogueViewPane {
         feedbackLabel.getStyleClass().add("muted-text");
 
         container.getChildren().addAll(
-                heading, intro,
+                heading, intro, readOnlyNoticeLabel,
                 catHeading, catFilterBar, categoryTable, catEditorPanel,
                 typeHeading, typeFilterBar, typeTable, typeEditorPanel,
                 feedbackLabel
@@ -316,6 +322,8 @@ public final class CatalogueViewPane {
 
     public void setManageEnabled(boolean canManage) {
         this.canManage = canManage;
+        readOnlyNoticeLabel.setVisible(!canManage);
+        readOnlyNoticeLabel.setManaged(!canManage);
         catSaveButton.setDisable(!canManage);
         catClearButton.setDisable(!canManage);
         catArchiveButton.setDisable(!canManage);
