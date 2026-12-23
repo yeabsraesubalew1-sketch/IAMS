@@ -84,7 +84,14 @@ public class UsersGovernanceViewPane {
     private final Consumer<String> loadingStart;
     private final Consumer<String> loadingEnd;
     private final ScrollPane rootScroll;
+    private final Label readOnlyNoticeLabel = new Label("Read-only directory: Institutional Administrator role is required to create or modify accounts.");
     private final Label feedbackLabel = new Label();
+    private final TabPane tabs = new TabPane();
+    private final Tab directoryTab;
+    private final Tab createUserTab;
+    private final Tab updateRolesTab;
+    private final Tab policyTab;
+    private HBox lifeRow;
     private final TextField searchField = new TextField();
     private final ObservableList<UserSummaryDto> userRows = FXCollections.observableArrayList();
     private final TableView<UserSummaryDto> userTable = new TableView<>(userRows);
@@ -129,18 +136,23 @@ public class UsersGovernanceViewPane {
         heading.getStyleClass().add("section-heading");
         Label sub = new Label("Manage accounts, combine roles using presets, configure department scopes, and set session policy.");
         sub.getStyleClass().add("muted-text");
+        readOnlyNoticeLabel.setWrapText(true);
+        readOnlyNoticeLabel.getStyleClass().addAll("pill-badge", "pill-system");
+        readOnlyNoticeLabel.setVisible(false);
+        readOnlyNoticeLabel.setManaged(false);
         feedbackLabel.setWrapText(true);
+        feedbackLabel.visibleProperty().bind(feedbackLabel.textProperty().isNotEmpty());
+        feedbackLabel.managedProperty().bind(feedbackLabel.textProperty().isNotEmpty());
 
-        TabPane tabs = new TabPane(
-                buildDirectoryTab(),
-                buildCreateUserTab(),
-                buildUpdateRolesTab(),
-                buildPolicyTab()
-        );
+        directoryTab = buildDirectoryTab();
+        createUserTab = buildCreateUserTab();
+        updateRolesTab = buildUpdateRolesTab();
+        policyTab = buildPolicyTab();
+        tabs.getTabs().setAll(directoryTab, createUserTab, updateRolesTab, policyTab);
         tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         VBox.setVgrow(tabs, Priority.ALWAYS);
 
-        root.getChildren().addAll(heading, sub, feedbackLabel, tabs);
+        root.getChildren().addAll(heading, sub, readOnlyNoticeLabel, feedbackLabel, tabs);
         rootScroll = new ScrollPane(root);
         rootScroll.setFitToWidth(true);
     }
@@ -155,6 +167,28 @@ public class UsersGovernanceViewPane {
 
     public void setCanManage(boolean canManage) {
         this.canManage = canManage;
+        readOnlyNoticeLabel.setVisible(!canManage);
+        readOnlyNoticeLabel.setManaged(!canManage);
+        if (lifeRow != null) {
+            lifeRow.setVisible(canManage);
+            lifeRow.setManaged(canManage);
+        }
+        tabs.getTabs().clear();
+        tabs.getTabs().add(directoryTab);
+        if (canManage) {
+            tabs.getTabs().addAll(createUserTab, updateRolesTab, policyTab);
+        }
+        tabs.getSelectionModel().selectFirst();
+    }
+
+    public void clearState() {
+        userRows.clear();
+        selectedUser = null;
+        searchField.clear();
+        lifecycleReasonField.clear();
+        editReasonField.clear();
+        editTargetLabel.setText("Select a user from the Directory tab first.");
+        DesktopErrorSupport.clearFeedback(feedbackLabel);
     }
 
     public void clearFeedback() {
@@ -258,7 +292,7 @@ public class UsersGovernanceViewPane {
         Button deactivateBtn = new Button("Deactivate Selected");
         deactivateBtn.getStyleClass().add("danger-button");
         deactivateBtn.setOnAction(e -> runLifecycle(false));
-        HBox lifeRow = new HBox(8, lifecycleReasonField, activateBtn, deactivateBtn);
+        lifeRow = new HBox(8, lifecycleReasonField, activateBtn, deactivateBtn);
         HBox.setHgrow(lifecycleReasonField, Priority.ALWAYS);
 
         box.getChildren().addAll(searchRow, userTable, lifeRow);

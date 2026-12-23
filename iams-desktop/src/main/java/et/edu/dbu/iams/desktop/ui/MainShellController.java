@@ -30,10 +30,13 @@ import javafx.scene.control.ProgressIndicator;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
+import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.shape.SVGPath;
+import javafx.stage.Stage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -79,7 +82,22 @@ public class MainShellController {
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss z").withZone(ZoneId.systemDefault());
 
     @FXML
+    private BorderPane rootPane;
+    @FXML
+    private HBox headerBar;
+    @FXML
+    private Button windowMinButton;
+    @FXML
+    private Button windowMaxButton;
+    @FXML
+    private SVGPath windowMaxIcon;
+    @FXML
+    private Button windowCloseButton;
+    @FXML
     private Label titleLabel;
+
+    private Stage hostStage;
+    private Runnable toggleMaximizeAction;
     @FXML
     private Label subtitleLabel;
     @FXML
@@ -315,6 +333,55 @@ public class MainShellController {
     @FXML
     public void onLogoutClicked() {
         logoutAsync();
+    }
+
+    public void bindWindowControls(Stage stage, Runnable toggleMaximize) {
+        this.hostStage = stage;
+        this.toggleMaximizeAction = toggleMaximize;
+    }
+
+    public HBox getHeaderBar() {
+        return headerBar;
+    }
+
+    public void setWindowMaximizedVisual(boolean isMaximized) {
+        if (rootPane != null) {
+            if (isMaximized) {
+                if (!rootPane.getStyleClass().contains("window-maximized")) {
+                    rootPane.getStyleClass().add("window-maximized");
+                }
+            } else {
+                rootPane.getStyleClass().remove("window-maximized");
+            }
+        }
+        if (windowMaxIcon != null) {
+            windowMaxIcon.setContent(isMaximized
+                    ? "M2.5,0.5 L9.5,0.5 L9.5,7.5 M0.5,2.5 L7.5,2.5 L7.5,9.5 L0.5,9.5 Z"
+                    : "M1,1 L9,1 L9,9 L1,9 Z");
+        }
+    }
+
+    @FXML
+    public void onWindowMinimize() {
+        if (hostStage != null) {
+            hostStage.setIconified(true);
+        }
+    }
+
+    @FXML
+    public void onWindowMaximize() {
+        if (toggleMaximizeAction != null) {
+            toggleMaximizeAction.run();
+        }
+    }
+
+    @FXML
+    public void onWindowClose() {
+        if (hostStage != null) {
+            hostStage.close();
+        } else {
+            Platform.exit();
+        }
     }
 
     public CompletableFuture<Void> refreshBackendHealth() {
@@ -596,13 +663,16 @@ public class MainShellController {
             sessionUserLabel.setManaged(true);
         }
         if (usersGovernanceViewPane != null) {
+            usersGovernanceViewPane.clearState();
             usersGovernanceViewPane.setCanManage(session.capabilities().contains(CapabilityCode.USER_ACCOUNT_MANAGE));
-            usersGovernanceViewPane.clearFeedback();
         }
-        if (dashboardReportsViewPane != null) dashboardReportsViewPane.clearFeedback();
-        if (notificationsViewPane != null) notificationsViewPane.clearFeedback();
-        if (operationsViewPane != null) operationsViewPane.clearFeedback();
-        if (auditLogViewPane != null) auditLogViewPane.clearFeedback();
+        if (dashboardReportsViewPane != null) dashboardReportsViewPane.clearState();
+        if (notificationsViewPane != null) notificationsViewPane.clearState();
+        if (operationsViewPane != null) operationsViewPane.clearState();
+        if (auditLogViewPane != null) auditLogViewPane.clearState();
+        if (accessFeedbackLabel != null) accessFeedbackLabel.setText("");
+        if (passwordFeedbackLabel != null) passwordFeedbackLabel.setText("");
+        if (governanceFeedbackLabel != null) governanceFeedbackLabel.setText("");
         if (logoutButton != null) {
             logoutButton.setVisible(true);
             logoutButton.setManaged(true);
@@ -665,6 +735,18 @@ public class MainShellController {
                     caps.contains(CapabilityCode.PROVISION_STAGE2_APPROVE),
                     caps.contains(CapabilityCode.ORG_POLICY_MANAGE));
         }
+        if (operationsViewPane != null) {
+            operationsViewPane.setCapabilities(
+                    caps.contains(CapabilityCode.INCIDENT_REPORT),
+                    caps.contains(CapabilityCode.INCIDENT_REVIEW_HOLD),
+                    caps.contains(CapabilityCode.INCIDENT_HOLD_RELEASE),
+                    caps.contains(CapabilityCode.MAINTENANCE_READ),
+                    caps.contains(CapabilityCode.MAINTENANCE_MANAGE),
+                    caps.contains(CapabilityCode.MAINTENANCE_EXECUTE),
+                    caps.contains(CapabilityCode.DISPOSAL_READ),
+                    caps.contains(CapabilityCode.DISPOSAL_PROPOSE_COMPLETE),
+                    caps.contains(CapabilityCode.DISPOSAL_APPROVE));
+        }
         rebuildNavigationForSession(session);
         selectNavigationItem(NAV_SESSION_ID);
     }
@@ -712,6 +794,19 @@ public class MainShellController {
         if (transfersViewPane != null) {
             transfersViewPane.setCapabilities(false, false, false);
         }
+        if (usersGovernanceViewPane != null) {
+            usersGovernanceViewPane.setCanManage(false);
+            usersGovernanceViewPane.clearState();
+        }
+        if (dashboardReportsViewPane != null) dashboardReportsViewPane.clearState();
+        if (notificationsViewPane != null) notificationsViewPane.clearState();
+        if (operationsViewPane != null) {
+            operationsViewPane.setCapabilities(false, false, false, false, false, false, false, false, false);
+            operationsViewPane.clearState();
+        }
+        if (auditLogViewPane != null) auditLogViewPane.clearState();
+        if (passwordFeedbackLabel != null) passwordFeedbackLabel.setText("");
+        if (governanceFeedbackLabel != null) governanceFeedbackLabel.setText("");
         rebuildNavigationForSession(null);
         selectNavigationItem(NAV_ACCESS_ID);
     }
@@ -770,16 +865,23 @@ public class MainShellController {
                     canManageCat ? "Categories & Asset Types" : "Browse Catalogue",
                     () -> catalogueViewPane.getView()
             ));
-            navigationItems.add(new NavigationItem(
-                    NAV_ACQUISITIONS_ID,
-                    "Acquisitions",
-                    canManageCat
-                            ? "Deliveries & Notes"
-                            : (caps.contains(CapabilityCode.ACQUISITION_COST_CORRECTION_APPROVE)
-                                    ? "Approve Cost Corrections"
-                                    : "Acquisition Provenance"),
-                    () -> acquisitionsViewPane.getView()
-            ));
+            boolean canViewAcquisitions = canManageCat
+                    || caps.contains(CapabilityCode.ACQUISITION_COST_CORRECTION_APPROVE)
+                    || session.roles().contains(et.edu.dbu.iams.contracts.OperationalRoleCode.INSTITUTIONAL_ADMINISTRATOR)
+                    || session.roles().contains(et.edu.dbu.iams.contracts.OperationalRoleCode.ASSET_MANAGER)
+                    || session.roles().contains(et.edu.dbu.iams.contracts.OperationalRoleCode.DEPARTMENT_SUPERVISOR);
+            if (canViewAcquisitions) {
+                navigationItems.add(new NavigationItem(
+                        NAV_ACQUISITIONS_ID,
+                        "Acquisitions",
+                        canManageCat
+                                ? "Deliveries & Notes"
+                                : (caps.contains(CapabilityCode.ACQUISITION_COST_CORRECTION_APPROVE)
+                                        ? "Approve Cost Corrections"
+                                        : "Acquisition Provenance"),
+                        () -> acquisitionsViewPane.getView()
+                ));
+            }
         }
         if (caps.contains(CapabilityCode.ALLOCATION_READ)
                 || caps.contains(CapabilityCode.ASSET_CATALOGUE_MANAGE)) {
@@ -928,6 +1030,7 @@ public class MainShellController {
         navigationListView.getSelectionModel().selectedItemProperty().addListener((obs, oldItem, newItem) -> {
             if (newItem != null && !newItem.sectionHeader()) {
                 Node view = newItem.viewSupplier().get();
+                DesktopErrorSupport.installTableCopySupport(view, msg -> setLoadingState(false, msg));
                 contentPane.getChildren().setAll(view);
                 if (NAV_USERS_ID.equals(newItem.id()) && httpClient != null && currentSession != null) {
                     usersGovernanceViewPane.refreshAllAsync();
