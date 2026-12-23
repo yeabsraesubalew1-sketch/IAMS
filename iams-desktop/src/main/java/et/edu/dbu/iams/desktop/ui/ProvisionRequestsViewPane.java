@@ -36,9 +36,11 @@ import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 
 import java.util.List;
@@ -270,72 +272,103 @@ public class ProvisionRequestsViewPane {
         stage1Panel.setPadding(new Insets(10));
         Label h1 = new Label("Stage 1 - Department Supervisor Review");
         h1.getStyleClass().add("form-heading");
-        Button s1Approve = new Button("S1 Approve");
+        Button s1Approve = noTruncate(new Button("S1 Approve"));
         s1Approve.getStyleClass().add("action-button");
         s1Approve.setOnAction(e -> handleStage1(ProvisionDecision.APPROVE));
-        Button s1Clarify = new Button("S1 Needs Clarification");
+        Button s1Clarify = noTruncate(new Button("S1 Needs Clarification"));
         s1Clarify.setOnAction(e -> handleStage1(ProvisionDecision.NEEDS_CLARIFICATION));
-        Button s1Reject = new Button("S1 Reject");
+        Button s1Reject = noTruncate(new Button("S1 Reject"));
         s1Reject.setOnAction(e -> handleStage1(ProvisionDecision.REJECT));
-        stage1Panel.getChildren().addAll(h1, new HBox(8, s1Approve, s1Clarify, s1Reject));
+        FlowPane s1Row = new FlowPane(8, 8, s1Approve, s1Clarify, s1Reject);
+        stage1Panel.getChildren().addAll(h1, s1Row);
 
         stage2Panel.getStyleClass().add("form-panel");
-        stage2Panel.setPadding(new Insets(10));
+        stage2Panel.setPadding(new Insets(12));
+        stage2Panel.setSpacing(10);
         Label h2 = new Label("Stage 2 - Asset Manager Review, Proposals, Reservations & Fulfillment");
         h2.getStyleClass().add("form-heading");
 
         priorityRankField.setPromptText("Priority #");
+        priorityRankField.setPrefWidth(100);
         resolveAssetTypeIdField.setPromptText("Map Asset Type ID");
+        resolveAssetTypeIdField.setPrefWidth(160);
         resolveNewCatIdField.setPromptText("New Type Category ID");
-        approvedQtyField.setPromptText("Approved Qty (blank=full)");
-        targetLocIdField.setPromptText("Target Loc ID");
+        resolveNewCatIdField.setPrefWidth(170);
+        approvedQtyField.setPromptText("Approved Qty (blank = full)");
+        approvedQtyField.setPrefWidth(200);
+        targetLocIdField.setPromptText("Target Location ID");
+        targetLocIdField.setPrefWidth(150);
         targetCustIdField.setPromptText("Custodian User ID (opt)");
+        targetCustIdField.setPrefWidth(180);
         assetIdsOrBucketField.setPromptText("Asset IDs (e.g. 1,2) OR Bucket ID");
+        assetIdsOrBucketField.setPrefWidth(240);
         actionQtyField.setPromptText("Stock Qty");
-        reservationIdField.setPromptText("Res ID (opt)");
-        reservationVersionField.setPromptText("Res Ver");
+        actionQtyField.setPrefWidth(105);
+        reservationIdField.setPromptText("Reservation ID (opt)");
+        reservationIdField.setPrefWidth(155);
+        reservationVersionField.setPromptText("Reservation Ver");
+        reservationVersionField.setPrefWidth(130);
 
-        Button mapPropBtn = new Button("Map Proposal");
+        Button mapPropBtn = noTruncate(new Button("Map Proposal"));
         mapPropBtn.setOnAction(e -> handleResolveProposal(ProposedTypeResolutionAction.MAP_TO_EXISTING_TYPE));
-        Button createPropBtn = new Button("Create New Type");
+        Button createPropBtn = noTruncate(new Button("Create New Type"));
         createPropBtn.setOnAction(e -> handleResolveProposal(ProposedTypeResolutionAction.CREATE_NEW_TYPE));
-        Button rejectPropBtn = new Button("Reject Proposal Line");
+        Button rejectPropBtn = noTruncate(new Button("Reject Proposal Line"));
         rejectPropBtn.setOnAction(e -> handleResolveProposal(ProposedTypeResolutionAction.REJECT));
 
-        Button s2Approve = new Button("S2 Full Approve");
+        Button s2Approve = noTruncate(new Button("S2 Full Approve"));
         s2Approve.getStyleClass().add("action-button");
         s2Approve.setOnAction(e -> handleStage2(ProvisionDecision.APPROVE));
-        Button s2Partial = new Button("S2 Partial Approve (Line)");
+        Button s2Partial = noTruncate(new Button("S2 Partial Approve (Line)"));
         s2Partial.setOnAction(e -> handleStage2(ProvisionDecision.PARTIAL_APPROVE));
-        Button s2Clarify = new Button("S2 Clarify");
+        Button s2Clarify = noTruncate(new Button("S2 Clarify"));
         s2Clarify.setOnAction(e -> handleStage2(ProvisionDecision.NEEDS_CLARIFICATION));
-        Button s2Reject = new Button("S2 Reject");
+        Button s2Reject = noTruncate(new Button("S2 Reject"));
         s2Reject.setOnAction(e -> handleStage2(ProvisionDecision.REJECT));
-        Button prioBtn = new Button("Set Priority Rank");
+        Button prioBtn = noTruncate(new Button("Set Priority Rank"));
         prioBtn.setOnAction(e -> handleSetPriority());
 
-        Button reserveIndBtn = new Button("Reserve Individual");
+        Button reserveIndBtn = noTruncate(new Button("Reserve Individual"));
         reserveIndBtn.setOnAction(e -> handleReserve(ProvisionReservationKind.INDIVIDUAL_ASSETS));
-        Button reserveStkBtn = new Button("Reserve Stock");
+        Button reserveStkBtn = noTruncate(new Button("Reserve Stock"));
         reserveStkBtn.setOnAction(e -> handleReserve(ProvisionReservationKind.QUANTITY_STOCK));
-        Button fulfillIndBtn = new Button("Fulfill Individual");
+        Button fulfillIndBtn = noTruncate(new Button("Fulfill Individual"));
         fulfillIndBtn.getStyleClass().add("action-button");
         fulfillIndBtn.setOnAction(e -> handleFulfill(ProvisionReservationKind.INDIVIDUAL_ASSETS));
-        Button fulfillStkBtn = new Button("Fulfill Stock");
+        Button fulfillStkBtn = noTruncate(new Button("Fulfill Stock"));
         fulfillStkBtn.getStyleClass().add("action-button");
         fulfillStkBtn.setOnAction(e -> handleFulfill(ProvisionReservationKind.QUANTITY_STOCK));
 
-        stage2Panel.getChildren().addAll(
-                h2,
-                new HBox(8, new Label("Reason / Note:"), reasonField),
-                new HBox(8, new Label("Proposal:"), resolveAssetTypeIdField, resolveNewCatIdField,
-                        mapPropBtn, createPropBtn, rejectPropBtn),
-                new HBox(8, approvedQtyField, s2Approve, s2Partial, s2Clarify, s2Reject, priorityRankField, prioBtn),
-                new HBox(8, assetIdsOrBucketField, actionQtyField, targetLocIdField, targetCustIdField,
-                        reservationIdField, reservationVersionField),
-                new HBox(8, reserveIndBtn, reserveStkBtn, fulfillIndBtn, fulfillStkBtn)
-        );
+        Label propLabel = new Label("1. Proposed Asset Type Resolution (only for pending proposal lines):");
+        propLabel.getStyleClass().add("status-key");
+        FlowPane propRow = new FlowPane(8, 8, resolveAssetTypeIdField, resolveNewCatIdField,
+                mapPropBtn, createPropBtn, rejectPropBtn);
+
+        Label s2Label = new Label("2. Stage 2 Decision & Priority:");
+        s2Label.getStyleClass().add("status-key");
+        FlowPane s2Row = new FlowPane(8, 8, approvedQtyField, s2Approve, s2Partial, s2Clarify, s2Reject,
+                priorityRankField, prioBtn);
+
+        Label fulfLabel = new Label("3. Reserve or Fulfill from Central Pool (after approval):");
+        fulfLabel.getStyleClass().add("status-key");
+        FlowPane fulfInputs = new FlowPane(8, 8, assetIdsOrBucketField, actionQtyField, targetLocIdField,
+                targetCustIdField, reservationIdField, reservationVersionField);
+        FlowPane fulfButtons = new FlowPane(8, 8, reserveIndBtn, reserveStkBtn, fulfillIndBtn, fulfillStkBtn);
+
+        HBox reasonRow = new HBox(8, new Label("Reason / Note:"), reasonField);
         HBox.setHgrow(reasonField, Priority.ALWAYS);
+
+        stage2Panel.getChildren().addAll(
+                h2, reasonRow,
+                propLabel, propRow,
+                s2Label, s2Row,
+                fulfLabel, fulfInputs, fulfButtons
+        );
+    }
+
+    private static Button noTruncate(Button button) {
+        button.setMinWidth(Region.USE_PREF_SIZE);
+        return button;
     }
 
     public void refreshAllAsync() {
