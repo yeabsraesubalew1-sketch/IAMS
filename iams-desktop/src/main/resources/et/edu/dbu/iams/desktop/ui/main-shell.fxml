@@ -10,30 +10,59 @@
 <?import javafx.scene.layout.Region?>
 <?import javafx.scene.layout.StackPane?>
 <?import javafx.scene.layout.VBox?>
+<?import javafx.scene.shape.SVGPath?>
 
 <BorderPane xmlns="http://javafx.com/javafx/21"
             xmlns:fx="http://javafx.com/fxml/1"
             fx:controller="et.edu.dbu.iams.desktop.ui.MainShellController"
+            fx:id="rootPane"
             prefWidth="1180" prefHeight="720"
             styleClass="root-pane">
 
     <top>
-        <HBox alignment="CENTER_LEFT" spacing="14" styleClass="header-bar">
+        <HBox fx:id="headerBar" alignment="CENTER_LEFT" spacing="12" styleClass="header-bar">
             <padding>
-                <Insets top="12" right="22" bottom="12" left="20"/>
+                <Insets top="0" right="0" bottom="0" left="16"/>
             </padding>
             <Label text="IA" styleClass="brand-mark"/>
             <VBox spacing="0" alignment="CENTER_LEFT">
+                <padding>
+                    <Insets top="8" bottom="8"/>
+                </padding>
                 <Label fx:id="titleLabel" styleClass="app-title"/>
                 <Label fx:id="subtitleLabel" styleClass="app-subtitle" visible="false" managed="false"/>
             </VBox>
             <Region HBox.hgrow="ALWAYS"/>
-            <HBox alignment="CENTER_RIGHT" spacing="10">
+            <HBox alignment="CENTER_RIGHT" spacing="8">
+                <padding>
+                    <Insets top="8" bottom="8"/>
+                </padding>
                 <Label fx:id="sessionUserLabel" text="Not signed in" styleClass="session-user-label" visible="false" managed="false"/>
                 <Label fx:id="connectivityBadge" text="Checking..." styleClass="connectivity-badge"/>
-                <Button fx:id="refreshButton" text="Refresh" onAction="#onRefreshHealthClicked" styleClass="secondary-button"/>
+                <Button fx:id="refreshButton" text="Refresh" onAction="#onRefreshHealthClicked" styleClass="header-button"/>
                 <Button fx:id="logoutButton" text="Sign Out" onAction="#onLogoutClicked"
-                        styleClass="secondary-button" visible="false" managed="false"/>
+                        styleClass="header-button" visible="false" managed="false"/>
+            </HBox>
+            <Region styleClass="header-divider"/>
+            <HBox alignment="CENTER_RIGHT" spacing="0" styleClass="window-controls">
+                <Button fx:id="windowMinButton" onAction="#onWindowMinimize" focusTraversable="false"
+                        styleClass="window-control-btn">
+                    <graphic>
+                        <SVGPath content="M0,5 L10,5" styleClass="window-control-icon"/>
+                    </graphic>
+                </Button>
+                <Button fx:id="windowMaxButton" onAction="#onWindowMaximize" focusTraversable="false"
+                        styleClass="window-control-btn">
+                    <graphic>
+                        <SVGPath fx:id="windowMaxIcon" content="M1,1 L9,1 L9,9 L1,9 Z" styleClass="window-control-icon"/>
+                    </graphic>
+                </Button>
+                <Button fx:id="windowCloseButton" onAction="#onWindowClose" focusTraversable="false"
+                        styleClass="window-control-btn, window-close-btn">
+                    <graphic>
+                        <SVGPath content="M1,1 L9,9 M9,1 L1,9" styleClass="window-control-icon"/>
+                    </graphic>
+                </Button>
             </HBox>
             <Label fx:id="backendUrlLabel" styleClass="backend-url-label" visible="false" managed="false"/>
         </HBox>
@@ -42,7 +71,7 @@
     <left>
         <VBox spacing="6" prefWidth="240" styleClass="sidebar">
             <padding>
-                <Insets top="16" right="10" bottom="16" left="10"/>
+                <Insets top="14" right="10" bottom="16" left="10"/>
             </padding>
             <Label text="WORKSPACE" styleClass="sidebar-section-label"/>
             <ListView fx:id="navigationListView" VBox.vgrow="ALWAYS" styleClass="navigation-list"/>

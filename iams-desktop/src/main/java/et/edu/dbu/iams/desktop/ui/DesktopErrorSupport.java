@@ -3,8 +3,25 @@ package et.edu.dbu.iams.desktop.ui;
 import et.edu.dbu.iams.contracts.ApiError;
 import et.edu.dbu.iams.desktop.http.ApiClientException;
 import javafx.application.Platform;
+import javafx.scene.Node;
+import javafx.scene.Parent;
 import javafx.scene.control.Button;
+import javafx.scene.control.ContextMenu;
 import javafx.scene.control.Label;
+import javafx.scene.control.MenuItem;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.control.SplitPane;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
+import javafx.scene.control.TableCell;
+import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableView;
+import javafx.scene.input.Clipboard;
+import javafx.scene.input.ClipboardContent;
+import javafx.scene.input.ContextMenuEvent;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseEvent;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
@@ -13,6 +30,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * Shared client-side error formatting, conflict-refresh presentation, and input parsing utilities
@@ -76,6 +95,158 @@ final class DesktopErrorSupport {
             if (field != null) {
                 field.setOnAction(e -> action.run());
             }
+        }
+    }
+
+    static void installTableCopySupport(Node root, Consumer<String> statusNotifier) {
+        if (root == null) {
+            return;
+        }
+        if (root instanceof TableView<?> table) {
+            attachCopyHandlers(table, statusNotifier);
+        }
+        if (root instanceof ScrollPane scroll && scroll.getContent() != null) {
+            installTableCopySupport(scroll.getContent(), statusNotifier);
+        }
+        if (root instanceof TabPane tabPane) {
+            for (Tab tab : tabPane.getTabs()) {
+                if (tab.getContent() != null) {
+                    installTableCopySupport(tab.getContent(), statusNotifier);
+                }
+            }
+        }
+        if (root instanceof SplitPane splitPane) {
+            for (Node item : splitPane.getItems()) {
+                installTableCopySupport(item, statusNotifier);
+            }
+        }
+        if (root instanceof Parent parent) {
+            for (Node child : parent.getChildrenUnmodifiable()) {
+                installTableCopySupport(child, statusNotifier);
+            }
+        }
+    }
+
+    private static <T> void attachCopyHandlers(TableView<T> table, Consumer<String> statusNotifier) {
+        if (Boolean.TRUE.equals(table.getProperties().get("iams.copyInstalled"))) {
+            return;
+        }
+        table.getProperties().put("iams.copyInstalled", Boolean.TRUE);
+
+        AtomicReference<String> lastCellValue = new AtomicReference<>(null);
+        AtomicReference<String> lastCellLabel = new AtomicReference<>(null);
+
+        table.addEventFilter(MouseEvent.MOUSE_PRESSED, event -> {
+            TableCell<?, ?> cell = findEnclosingTableCell(event.getTarget());
+            if (cell != null && !cell.isEmpty()) {
+                String value = extractCellText(cell);
+                String colTitle = cell.getTableColumn() != null ? cell.getTableColumn().getText() : "Value";
+                lastCellValue.set(value);
+                lastCellLabel.set(colTitle);
+            } else {
+                lastCellValue.set(null);
+                lastCellLabel.set(null);
+            }
+        });
+
+        table.addEventFilter(KeyEvent.KEY_PRESSED, event -> {
+            if (event.isShortcutDown() && event.getCode() == KeyCode.C) {
+                String cellVal = lastCellValue.get();
+                if (cellVal != null && !cellVal.isEmpty()) {
+                    copyToClipboard(cellVal, statusNotifier);
+                    event.consume();
+                    return;
+                }
+                T selected = table.getSelectionModel().getSelectedItem();
+                if (selected != null) {
+                    copyToClipboard(formatRow(table, selected), statusNotifier);
+                    event.consume();
+                }
+            }
+        });
+
+        table.addEventHandler(ContextMenuEvent.CONTEXT_MENU_REQUESTED, event -> {
+            TableCell<?, ?> cell = findEnclosingTableCell(event.getTarget());
+            T selected = table.getSelectionModel().getSelectedItem();
+            if ((cell == null || cell.isEmpty()) && selected == null) {
+                return;
+            }
+            ContextMenu menu = new ContextMenu();
+            if (cell != null && !cell.isEmpty()) {
+                String val = extractCellText(cell);
+                String colTitle = cell.getTableColumn() != null && cell.getTableColumn().getText() != null
+                        ? cell.getTableColumn().getText() : "Cell";
+                if (!val.isEmpty()) {
+                    String preview = val.length() > 36 ? val.substring(0, 36) + "..." : val;
+                    MenuItem copyCell = new MenuItem("Copy " + colTitle + " (" + preview + ")");
+                    copyCell.setOnAction(e -> copyToClipboard(val, statusNotifier));
+                    menu.getItems().add(copyCell);
+                }
+                if (selected == null && cell.getTableRow() != null) {
+                    @SuppressWarnings("unchecked")
+                    T rowItem = (T) cell.getTableRow().getItem();
+                    selected = rowItem;
+                }
+            }
+            if (selected != null) {
+                T rowToCopy = selected;
+                MenuItem copyRow = new MenuItem("Copy Row");
+                copyRow.setOnAction(e -> copyToClipboard(formatRow(table, rowToCopy), statusNotifier));
+                menu.getItems().add(copyRow);
+            }
+            if (!menu.getItems().isEmpty()) {
+                menu.show(table, event.getScreenX(), event.getScreenY());
+                event.consume();
+            }
+        });
+    }
+
+    private static TableCell<?, ?> findEnclosingTableCell(Object target) {
+        Node node = target instanceof Node n ? n : null;
+        while (node != null) {
+            if (node instanceof TableCell<?, ?> cell) {
+                return cell;
+            }
+            node = node.getParent();
+        }
+        return null;
+    }
+
+    private static String extractCellText(TableCell<?, ?> cell) {
+        Object item = cell.getItem();
+        if (item != null) {
+            String s = String.valueOf(item).trim();
+            if (!s.isEmpty()) {
+                return s;
+            }
+        }
+        String text = cell.getText();
+        return text != null ? text.trim() : "";
+    }
+
+    private static <T> String formatRow(TableView<T> table, T item) {
+        int rowIndex = table.getItems().indexOf(item);
+        StringJoiner joiner = new StringJoiner("\t");
+        for (TableColumn<T, ?> col : table.getColumns()) {
+            if (!col.isVisible()) {
+                continue;
+            }
+            Object data = rowIndex >= 0 ? col.getCellData(rowIndex) : null;
+            joiner.add(data != null ? String.valueOf(data) : "");
+        }
+        return joiner.toString();
+    }
+
+    private static void copyToClipboard(String text, Consumer<String> statusNotifier) {
+        try {
+            ClipboardContent content = new ClipboardContent();
+            content.putString(text);
+            Clipboard.getSystemClipboard().setContent(content);
+            if (statusNotifier != null) {
+                String preview = text.length() > 40 ? text.substring(0, 40) + "..." : text;
+                statusNotifier.accept("Copied: " + preview);
+            }
+        } catch (Exception ignored) {
         }
     }
 

@@ -6,6 +6,7 @@ import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
+import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
@@ -15,6 +16,8 @@ import javafx.scene.control.TableView;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 import javafx.stage.FileChooser;
 
@@ -33,10 +36,20 @@ public class AuditLogViewPane {
     private final ComboBox<String> categoryBox = new ComboBox<>();
     private final TextField actionField = new TextField();
     private final TextField entityTypeField = new TextField();
+    private final ComboBox<Integer> pageSizeBox = new ComboBox<>();
+    private final Button firstBtn = new Button("<<");
+    private final Button prevBtn = new Button("< Prev");
+    private final Button nextBtn = new Button("Next >");
+    private final Button lastBtn = new Button(">>");
+    private final Label pageInfoLabel = new Label("Page 1 of 1");
     private final ObservableList<AuditLogListResponse.AuditLogEntryDto> rows = FXCollections.observableArrayList();
     private final TableView<AuditLogListResponse.AuditLogEntryDto> table = new TableView<>(rows);
     private final TextArea detailArea = new TextArea();
+
     private IamsHttpClient httpClient;
+    private int currentPage;
+    private int totalPages = 1;
+    private long totalElements;
 
     public AuditLogViewPane(Consumer<String> loadingStart, Consumer<String> loadingEnd) {
         this.loadingStart = loadingStart;
@@ -45,21 +58,26 @@ public class AuditLogViewPane {
         root.getStyleClass().add("content-card");
         Label heading = new Label("Audit Log Inspector");
         heading.getStyleClass().add("section-heading");
-        Label note = new Label("Read-only append-only activity log with category indicators and filtered CSV export.");
+        Label note = new Label("Read-only append-only activity log with category indicators, pagination, and filtered CSV export.");
         note.getStyleClass().add("muted-text");
+        feedbackLabel.setWrapText(true);
+        feedbackLabel.visibleProperty().bind(feedbackLabel.textProperty().isNotEmpty());
+        feedbackLabel.managedProperty().bind(feedbackLabel.textProperty().isNotEmpty());
 
         categoryBox.getItems().addAll("", "BUSINESS", "AUTHENTICATION", "AUTHORIZATION_DENIAL");
         categoryBox.setPromptText("All Categories");
+        categoryBox.setOnAction(e -> loadPage(0));
         actionField.setPromptText("Action filter...");
         entityTypeField.setPromptText("Entity type...");
         Button searchBtn = new Button("Search");
         searchBtn.getStyleClass().add("action-button");
-        searchBtn.setOnAction(e -> refreshAllAsync());
-        DesktopErrorSupport.bindEnter(this::refreshAllAsync, actionField, entityTypeField);
+        searchBtn.setOnAction(e -> loadPage(0));
+        DesktopErrorSupport.bindEnter(() -> loadPage(0), actionField, entityTypeField);
         Button exportBtn = new Button("Export CSV");
         exportBtn.setOnAction(e -> exportCsv());
 
         table.setPrefHeight(290);
+        table.setPlaceholder(new Label("No audit log entries match the current filters."));
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
 
         TableColumn<AuditLogListResponse.AuditLogEntryDto, String> catCol = new TableColumn<>("Category");
@@ -128,31 +146,93 @@ public class AuditLogViewPane {
         detailArea.setEditable(false);
         detailArea.setPrefRowCount(4);
 
+        // Pagination controls
+        pageSizeBox.getItems().addAll(50, 100, 200);
+        pageSizeBox.setValue(100);
+        pageSizeBox.setOnAction(e -> loadPage(0));
+
+        firstBtn.getStyleClass().add("secondary-button");
+        prevBtn.getStyleClass().add("secondary-button");
+        nextBtn.getStyleClass().add("secondary-button");
+        lastBtn.getStyleClass().add("secondary-button");
+        firstBtn.setOnAction(e -> loadPage(0));
+        prevBtn.setOnAction(e -> loadPage(Math.max(0, currentPage - 1)));
+        nextBtn.setOnAction(e -> loadPage(Math.min(Math.max(0, totalPages - 1), currentPage + 1)));
+        lastBtn.setOnAction(e -> loadPage(Math.max(0, totalPages - 1)));
+        pageInfoLabel.getStyleClass().add("muted-text");
+
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+        HBox paginationBar = new HBox(8,
+                firstBtn, prevBtn, pageInfoLabel, nextBtn, lastBtn,
+                spacer,
+                new Label("Per page:"), pageSizeBox);
+        paginationBar.setAlignment(Pos.CENTER_LEFT);
+        updatePaginationControls();
+
         root.getChildren().addAll(heading, note, feedbackLabel,
                 new HBox(8, categoryBox, actionField, entityTypeField, searchBtn, exportBtn),
-                table, new Label("Event Details:"), detailArea);
+                table, paginationBar, new Label("Event Details:"), detailArea);
     }
 
     public Node getView() { return root; }
     public void setHttpClient(IamsHttpClient c) { this.httpClient = c; }
     public void clearFeedback() { DesktopErrorSupport.clearFeedback(feedbackLabel); }
 
+    public void clearState() {
+        rows.clear();
+        actionField.clear();
+        entityTypeField.clear();
+        detailArea.clear();
+        currentPage = 0;
+        totalPages = 1;
+        totalElements = 0;
+        updatePaginationControls();
+        DesktopErrorSupport.clearFeedback(feedbackLabel);
+    }
+
     public void refreshAllAsync() {
+        loadPage(0);
+    }
+
+    private void loadPage(int page) {
         if (httpClient == null) return;
-        loadingStart.accept("Loading audit logs...");
-        httpClient.listAuditLogs(categoryBox.getValue(), actionField.getText(), entityTypeField.getText(), 0, 100)
+        int targetPage = Math.max(0, page);
+        int size = pageSizeBox.getValue() != null ? pageSizeBox.getValue() : 100;
+        loadingStart.accept("Loading audit logs (page " + (targetPage + 1) + ")...");
+        httpClient.listAuditLogs(categoryBox.getValue(), actionField.getText(), entityTypeField.getText(), targetPage, size)
                 .handle((resp, err) -> {
                     DesktopErrorSupport.runOnFxThread(() -> {
-                        if (err != null) DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, err);
-                        else {
+                        if (err != null) {
+                            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, err);
+                        } else {
+                            this.currentPage = resp.page();
+                            this.totalPages = Math.max(1, resp.totalPages());
+                            this.totalElements = resp.totalElements();
                             rows.setAll(resp.items());
+                            updatePaginationControls();
+                            int fromIdx = resp.totalElements() == 0 ? 0 : (resp.page() * resp.size() + 1);
+                            int toIdx = (int) Math.min(resp.totalElements(), (long) resp.page() * resp.size() + resp.items().size());
                             DesktopErrorSupport.applySuccessFeedback(feedbackLabel, null,
-                                    "Loaded " + resp.items().size() + " of " + resp.totalElements() + " audit entries.");
+                                    "Showing " + fromIdx + "-" + toIdx + " of " + resp.totalElements() + " audit entries.");
                         }
                         loadingEnd.accept("Audit log loaded.");
                     });
                     return null;
                 });
+    }
+
+    private void updatePaginationControls() {
+        int displayPage = totalElements == 0 ? 0 : currentPage + 1;
+        int displayTotalPages = totalElements == 0 ? 0 : totalPages;
+        pageInfoLabel.setText("Page " + displayPage + " of " + displayTotalPages
+                + " (" + totalElements + " total)");
+        boolean atStart = currentPage <= 0 || totalElements == 0;
+        boolean atEnd = currentPage >= totalPages - 1 || totalElements == 0;
+        firstBtn.setDisable(atStart);
+        prevBtn.setDisable(atStart);
+        nextBtn.setDisable(atEnd);
+        lastBtn.setDisable(atEnd);
     }
 
     private void exportCsv() {

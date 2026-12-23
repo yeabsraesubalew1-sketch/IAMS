@@ -62,6 +62,12 @@ public class NotificationsViewPane {
     public void setHttpClient(IamsHttpClient c) { this.httpClient = c; }
     public void clearFeedback() { DesktopErrorSupport.clearFeedback(feedbackLabel); }
 
+    public void clearState() {
+        rows.clear();
+        summaryLabel.setText("In-App Notifications");
+        DesktopErrorSupport.clearFeedback(feedbackLabel);
+    }
+
     public void refreshAllAsync() {
         if (httpClient == null) return;
         loadingStart.accept("Loading notifications...");
