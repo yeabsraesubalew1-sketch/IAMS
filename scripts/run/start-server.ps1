@@ -1,9 +1,6 @@
 param(
     [string]$TomcatHome = "C:\tomcat\apache-tomcat-10.1.62",
-    [string]$DbHost = "127.0.0.1",
-    [int]$DbPort = 3306,
-    [string]$DbName = "iams",
-    [string]$RuntimeUser = "iams_runtime",
+    [string]$EnvFile = "",
     [int]$ServerPort = 8080,
     [switch]$Build,
     [switch]$NoPause
@@ -16,6 +13,49 @@ $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Push-Location $RepoRoot
 
 try {
+    # 1. Load project-root .env and validate mandatory variables BEFORE touching Tomcat
+    $dotEnvPath = Resolve-IamsDotEnvPath -EnvFile $EnvFile
+    $dotEnv = Get-IamsDotEnvValues -EnvFile $EnvFile
+    if ($dotEnvPath) {
+        Write-Host "Loaded configuration from '$dotEnvPath'." -ForegroundColor Cyan
+        foreach ($entry in $dotEnv.Values.GetEnumerator()) {
+            $existing = [Environment]::GetEnvironmentVariable($entry.Key, "Process")
+            if ([string]::IsNullOrEmpty($existing) -and -not [string]::IsNullOrEmpty($entry.Value)) {
+                [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, "Process")
+            }
+        }
+    }
+    else {
+        Write-Host "No '.env' file found in '$RepoRoot' (copy '.env.example' to '.env'). Checking environment variables..." -ForegroundColor Yellow
+    }
+
+    $requiredVars = @("IAMS_DB_URL", "IAMS_DB_USER", "IAMS_DB_PASSWORD")
+    $missingVars = @()
+    foreach ($varName in $requiredVars) {
+        $val = $null
+        foreach ($scope in @("Process", "User", "Machine")) {
+            $candidate = [Environment]::GetEnvironmentVariable($varName, $scope)
+            if (-not [string]::IsNullOrEmpty($candidate)) {
+                $val = $candidate
+                break
+            }
+        }
+        if ([string]::IsNullOrEmpty($val)) {
+            $missingVars += $varName
+        } else {
+            [Environment]::SetEnvironmentVariable($varName, $val, "Process")
+        }
+    }
+
+    if ($missingVars.Count -gt 0) {
+        throw "Missing mandatory environment variable(s): $($missingVars -join ', '). Copy '.env.example' to '.env' in the project root and set them before starting the server."
+    }
+
+    # Optional defaults
+    if (-not $env:IAMS_TIMEZONE) { $env:IAMS_TIMEZONE = "Africa/Addis_Ababa" }
+    if (-not $env:IAMS_PROVISION_EXPIRY_ENABLED) { $env:IAMS_PROVISION_EXPIRY_ENABLED = "true" }
+    if (-not $env:IAMS_PROVISION_EXPIRY_INTERVAL_MINUTES) { $env:IAMS_PROVISION_EXPIRY_INTERVAL_MINUTES = "15" }
+
     if (-not (Test-Path $TomcatHome)) {
         throw "Tomcat not found at '$TomcatHome'. Pass -TomcatHome <path>."
     }
@@ -25,19 +65,6 @@ try {
         Write-Host "Building iams-server.war..." -ForegroundColor Cyan
         & ".\mvnw.cmd" package -DskipTests "-Djavafx.cachedir=target/openjfx-cache"
         if ($LASTEXITCODE -ne 0) { throw "Maven package failed." }
-    }
-
-    $setenvPath = Join-Path $TomcatHome "bin\setenv.bat"
-    if (-not (Test-Path $setenvPath)) {
-        $env:IAMS_DB_PASSWORD = Resolve-IamsSecretValue `
-            -EnvVarName "IAMS_DB_PASSWORD" `
-            -Prompt "No setenv.bat found. Enter MySQL password for '$RuntimeUser' (for this session)" `
-            -TomcatHome $TomcatHome
-        $env:IAMS_DB_URL = "jdbc:mysql://${DbHost}:${DbPort}/${DbName}?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8"
-        $env:IAMS_DB_USER = $RuntimeUser
-        $env:IAMS_TIMEZONE = "Africa/Addis_Ababa"
-        $env:IAMS_PROVISION_EXPIRY_ENABLED = "true"
-        $env:IAMS_PROVISION_EXPIRY_INTERVAL_MINUTES = "15"
     }
 
     Write-Host "Deploying iams-server.war to '$TomcatHome\webapps'..." -ForegroundColor Cyan

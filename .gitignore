@@ -28,6 +28,7 @@ replay_pid*
 # Local / Externalized Configuration & Secrets (NFR-SEC-04 / NFR-MTP-01)
 .env
 .env.*
+!.env.example
 *.local.properties
 config/local/
 db.properties
