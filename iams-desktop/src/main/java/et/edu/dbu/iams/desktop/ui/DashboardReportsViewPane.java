@@ -2,52 +2,80 @@ package et.edu.dbu.iams.desktop.ui;
 
 import et.edu.dbu.iams.contracts.OperationsContracts;
 import et.edu.dbu.iams.desktop.http.IamsHttpClient;
-import javafx.collections.FXCollections;
+import javafx.animation.Interpolator;
+import javafx.animation.KeyFrame;
+import javafx.animation.KeyValue;
+import javafx.animation.Timeline;
+import javafx.beans.property.DoubleProperty;
+import javafx.beans.property.SimpleDoubleProperty;
 import javafx.geometry.Insets;
+import javafx.geometry.Pos;
 import javafx.scene.Node;
-import javafx.scene.chart.BarChart;
-import javafx.scene.chart.CategoryAxis;
-import javafx.scene.chart.NumberAxis;
-import javafx.scene.chart.PieChart;
-import javafx.scene.chart.XYChart;
+import javafx.scene.canvas.Canvas;
+import javafx.scene.canvas.GraphicsContext;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.Tooltip;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
+import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
+import javafx.scene.shape.ArcType;
+import javafx.scene.shape.Rectangle;
+import javafx.scene.text.Font;
+import javafx.scene.text.FontWeight;
+import javafx.scene.text.TextAlignment;
 import javafx.stage.FileChooser;
+import javafx.util.Duration;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * Role-scoped executive dashboard with built-in JavaFX charts and RFC 4180 CSV exports (FR-RPT-01..03).
+ * Role-scoped executive dashboard with crisp animated donut and bar visualizations
+ * (immune to JavaFX PieChart/CategoryAxis layout bugs) and CSV report exports.
  */
 public class DashboardReportsViewPane {
+
+    private static final String[] CHART_COLORS = {
+            "#2563eb", "#0d9488", "#7c3aed", "#d97706", "#e11d48", "#0284c7"
+    };
+
+    private record ChartSlice(String label, long value, Color color) {}
 
     private final Consumer<String> loadingStart;
     private final Consumer<String> loadingEnd;
     private final ScrollPane rootScroll;
     private final Label feedbackLabel = new Label();
     private final GridPane kpiGrid = new GridPane();
-    private final PieChart categoryPie = new PieChart();
-    private final javafx.scene.layout.FlowPane categoryLegend = new javafx.scene.layout.FlowPane(14, 6);
-    private final CategoryAxis deptXAxis = new CategoryAxis();
-    private final BarChart<String, Number> deptBar;
-    private IamsHttpClient httpClient;
 
-    private static final String[] CHART_COLORS = {
-            "#2563eb", "#0d9488", "#7c3aed", "#d97706", "#e11d48", "#0284c7"
-    };
+    // Category Donut Chart card
+    private final Canvas donutCanvas = new Canvas(210, 210);
+    private final VBox categoryLegendBox = new VBox(8);
+    private List<ChartSlice> categorySlices = List.of();
+    private final DoubleProperty donutProgress = new SimpleDoubleProperty(1.0);
+    private Timeline donutAnim;
+
+    // Department Bar Chart card
+    private final HBox deptBarsContainer = new HBox(16);
+    private final Label deptEmptyLabel = new Label("No department data yet.");
+    private Timeline barsAnim;
+
+    private IamsHttpClient httpClient;
 
     public DashboardReportsViewPane(Consumer<String> loadingStart, Consumer<String> loadingEnd) {
         this.loadingStart = loadingStart;
         this.loadingEnd = loadingEnd;
-        VBox root = new VBox(14);
-        root.setPadding(new Insets(18));
+        VBox root = new VBox(16);
+        root.setPadding(new Insets(20));
         root.getStyleClass().add("content-card");
 
         Label heading = new Label("Dashboard & Reports");
@@ -58,39 +86,53 @@ public class DashboardReportsViewPane {
         feedbackLabel.visibleProperty().bind(feedbackLabel.textProperty().isNotEmpty());
         feedbackLabel.managedProperty().bind(feedbackLabel.textProperty().isNotEmpty());
 
-        kpiGrid.setHgap(10);
-        kpiGrid.setVgap(10);
-
-        categoryPie.setTitle("Assets by Category");
-        categoryPie.setAnimated(false);
-        categoryPie.setLegendVisible(false);
-        categoryPie.setLabelsVisible(true);
-        categoryPie.setLabelLineLength(12);
-        categoryPie.setMinHeight(260);
-        categoryPie.setPrefHeight(260);
-        categoryLegend.setAlignment(javafx.geometry.Pos.CENTER);
-        categoryLegend.setPadding(new Insets(4, 8, 4, 8));
-
-        VBox pieBox = new VBox(6, categoryPie, categoryLegend);
-        pieBox.setAlignment(javafx.geometry.Pos.TOP_CENTER);
-        javafx.scene.layout.HBox.setHgrow(pieBox, javafx.scene.layout.Priority.ALWAYS);
-
-        deptXAxis.setAnimated(false);
-        NumberAxis y = new NumberAxis();
-        y.setAnimated(false);
-        deptBar = new BarChart<>(deptXAxis, y);
-        deptBar.setTitle("Assets by Department / Pool");
-        deptBar.setAnimated(false);
-        deptBar.setLegendVisible(false);
-        deptBar.setCategoryGap(22);
-        deptBar.setBarGap(4);
-        deptBar.setPrefHeight(290);
-        deptBar.setMinWidth(420);
-        javafx.scene.layout.HBox.setHgrow(deptBar, javafx.scene.layout.Priority.ALWAYS);
+        kpiGrid.setHgap(12);
+        kpiGrid.setVgap(12);
 
         Button refreshBtn = new Button("Refresh Dashboard");
         refreshBtn.getStyleClass().add("action-button");
         refreshBtn.setOnAction(e -> refreshAllAsync());
+
+        // --- Donut Chart Card ---
+        VBox donutCard = new VBox(14);
+        donutCard.getStyleClass().add("form-panel");
+        donutCard.setPadding(new Insets(16, 20, 16, 20));
+        Label donutTitle = new Label("Assets by Category");
+        donutTitle.getStyleClass().add("form-heading");
+        donutProgress.addListener((obs, o, n) -> drawDonut());
+        drawDonut();
+
+        categoryLegendBox.setAlignment(Pos.CENTER_LEFT);
+        categoryLegendBox.setMinWidth(180);
+        HBox.setHgrow(categoryLegendBox, Priority.ALWAYS);
+
+        HBox donutBody = new HBox(22, new StackPane(donutCanvas), categoryLegendBox);
+        donutBody.setAlignment(Pos.CENTER_LEFT);
+        donutCard.getChildren().addAll(donutTitle, donutBody);
+        HBox.setHgrow(donutCard, Priority.ALWAYS);
+        donutCard.setMaxWidth(Double.MAX_VALUE);
+
+        // --- Department Bar Chart Card ---
+        VBox barCard = new VBox(14);
+        barCard.getStyleClass().add("form-panel");
+        barCard.setPadding(new Insets(16, 20, 16, 20));
+        Label barTitle = new Label("Assets by Department / Pool");
+        barTitle.getStyleClass().add("form-heading");
+
+        deptBarsContainer.setAlignment(Pos.BOTTOM_CENTER);
+        deptBarsContainer.setMinHeight(210);
+        deptBarsContainer.setPrefHeight(210);
+        deptBarsContainer.setPadding(new Insets(16, 8, 4, 8));
+        deptEmptyLabel.getStyleClass().add("muted-text");
+
+        StackPane barStage = new StackPane(deptBarsContainer, deptEmptyLabel);
+        VBox.setVgrow(barStage, Priority.ALWAYS);
+        barCard.getChildren().addAll(barTitle, barStage);
+        HBox.setHgrow(barCard, Priority.ALWAYS);
+        barCard.setMaxWidth(Double.MAX_VALUE);
+
+        HBox chartsRow = new HBox(16, donutCard, barCard);
+        chartsRow.setAlignment(Pos.TOP_LEFT);
 
         HBox exportBar = new HBox(8,
                 exportButton("Export Inventory (CSV)", "inventory"),
@@ -98,10 +140,11 @@ public class DashboardReportsViewPane {
                 exportButton("Export Operational (CSV)", "operational"),
                 exportButton("Export Acquisitions (CSV)", "acquisitions"));
 
-        HBox chartsRow = new HBox(20, pieBox, deptBar);
-        chartsRow.setAlignment(javafx.geometry.Pos.TOP_LEFT);
+        Label exportLabel = new Label("CSV Report Exports");
+        exportLabel.getStyleClass().add("form-heading");
+
         root.getChildren().addAll(heading, note, feedbackLabel, refreshBtn, kpiGrid,
-                chartsRow, new Label("CSV Report Exports:"), exportBar);
+                chartsRow, new VBox(8, exportLabel, exportBar));
         rootScroll = new ScrollPane(root);
         rootScroll.setFitToWidth(true);
     }
@@ -111,11 +154,14 @@ public class DashboardReportsViewPane {
     public void clearFeedback() { DesktopErrorSupport.clearFeedback(feedbackLabel); }
 
     public void clearState() {
+        stopAnimations();
         kpiGrid.getChildren().clear();
-        categoryPie.setData(FXCollections.observableArrayList());
-        categoryLegend.getChildren().clear();
-        deptBar.getData().clear();
-        deptXAxis.setCategories(FXCollections.observableArrayList());
+        categorySlices = List.of();
+        categoryLegendBox.getChildren().clear();
+        donutProgress.set(1.0);
+        drawDonut();
+        deptBarsContainer.getChildren().clear();
+        deptEmptyLabel.setVisible(true);
         DesktopErrorSupport.clearFeedback(feedbackLabel);
     }
 
@@ -152,39 +198,176 @@ public class DashboardReportsViewPane {
         addKpi(2, 2, "Open Incidents / Maint", d.openIncidents() + " / " + d.openMaintenanceTasks());
         addKpi(3, 2, "Pending Disposals", d.pendingDisposals());
 
-        categoryPie.setData(FXCollections.observableArrayList(
-                d.assetsByCategory().stream()
-                        .map(c -> new PieChart.Data(c.categoryName() + " (" + c.count() + ")", c.count()))
-                        .toList()));
-        categoryLegend.getChildren().clear();
+        renderCategoryDonut(d);
+        renderDepartmentBars(d);
+    }
+
+    private void renderCategoryDonut(OperationsContracts.DashboardSummaryResponse d) {
+        List<ChartSlice> slices = new ArrayList<>();
+        long total = 0;
         for (int i = 0; i < d.assetsByCategory().size(); i++) {
             var c = d.assetsByCategory().get(i);
-            String color = CHART_COLORS[i % CHART_COLORS.length];
-            javafx.scene.shape.Rectangle swatch = new javafx.scene.shape.Rectangle(9, 9);
-            swatch.setArcWidth(3);
-            swatch.setArcHeight(3);
-            swatch.setFill(javafx.scene.paint.Color.web(color));
-            Label lbl = new Label(c.categoryName() + " (" + c.count() + ")");
-            lbl.getStyleClass().add("hint-label");
-            HBox item = new HBox(5, swatch, lbl);
-            item.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
-            categoryLegend.getChildren().add(item);
+            if (c.count() <= 0) continue;
+            total += c.count();
+            slices.add(new ChartSlice(
+                    c.categoryName() != null ? c.categoryName() : "Uncategorized",
+                    c.count(),
+                    Color.web(CHART_COLORS[i % CHART_COLORS.length])));
         }
-        java.util.List<String> labels = new java.util.ArrayList<>();
-        XYChart.Series<String, Number> series = new XYChart.Series<>();
-        for (var item : d.assetsByDepartment()) {
+        this.categorySlices = slices;
+        categoryLegendBox.getChildren().clear();
+
+        if (slices.isEmpty()) {
+            Label empty = new Label("No categorized assets yet.");
+            empty.getStyleClass().add("muted-text");
+            categoryLegendBox.getChildren().add(empty);
+        } else {
+            for (ChartSlice s : slices) {
+                double pct = total > 0 ? (s.value() * 100.0 / total) : 0;
+                Rectangle swatch = new Rectangle(10, 10, s.color());
+                swatch.setArcWidth(3);
+                swatch.setArcHeight(3);
+                Label nameLbl = new Label(s.label());
+                nameLbl.setStyle("-fx-font-size: 12.5px; -fx-text-fill: #1e293b; -fx-font-weight: bold;");
+                nameLbl.setWrapText(true);
+                Region sp = new Region();
+                HBox.setHgrow(sp, Priority.ALWAYS);
+                Label countLbl = new Label(s.value() + "  (" + Math.round(pct) + "%)");
+                countLbl.setStyle("-fx-font-size: 12px; -fx-text-fill: #64748b;");
+                countLbl.setMinWidth(Region.USE_PREF_SIZE);
+                HBox row = new HBox(8, swatch, nameLbl, sp, countLbl);
+                row.setAlignment(Pos.CENTER_LEFT);
+                categoryLegendBox.getChildren().add(row);
+            }
+        }
+
+        if (donutAnim != null) donutAnim.stop();
+        donutProgress.set(0.0);
+        donutAnim = new Timeline(
+                new KeyFrame(Duration.ZERO, new KeyValue(donutProgress, 0.0)),
+                new KeyFrame(Duration.millis(520), new KeyValue(donutProgress, 1.0, Interpolator.EASE_OUT))
+        );
+        donutAnim.play();
+    }
+
+    private void drawDonut() {
+        double w = donutCanvas.getWidth();
+        double h = donutCanvas.getHeight();
+        GraphicsContext gc = donutCanvas.getGraphicsContext2D();
+        gc.clearRect(0, 0, w, h);
+
+        double cx = w / 2.0;
+        double cy = h / 2.0;
+        double outer = Math.min(w, h) - 18;
+        double ox = cx - outer / 2.0;
+        double oy = cy - outer / 2.0;
+        double thickness = 34;
+
+        // Subtle track ring
+        gc.setStroke(Color.web("#e2e8f0"));
+        gc.setLineWidth(thickness);
+        gc.strokeOval(ox + thickness / 2.0, oy + thickness / 2.0, outer - thickness, outer - thickness);
+
+        long total = categorySlices.stream().mapToLong(ChartSlice::value).sum();
+        if (total > 0) {
+            double p = donutProgress.get();
+            double startAngle = 90.0;
+            double gap = categorySlices.size() > 1 ? 2.5 : 0.0;
+            double maxSweep = 360.0 * p;
+            double consumed = 0.0;
+
+            for (ChartSlice s : categorySlices) {
+                double fullSlice = (s.value() * 360.0) / total;
+                double remaining = maxSweep - consumed;
+                if (remaining <= 0) break;
+                double drawAngle = Math.min(fullSlice, remaining);
+                double arcExtent = Math.max(0.5, drawAngle - gap);
+
+                gc.setStroke(s.color());
+                gc.setLineWidth(thickness);
+                gc.strokeArc(ox + thickness / 2.0, oy + thickness / 2.0,
+                        outer - thickness, outer - thickness,
+                        startAngle, -arcExtent, ArcType.OPEN);
+
+                startAngle -= fullSlice;
+                consumed += fullSlice;
+            }
+        }
+
+        // Center total readout
+        gc.setTextAlign(TextAlignment.CENTER);
+        gc.setFill(Color.web("#0f172a"));
+        gc.setFont(Font.font("Segoe UI", FontWeight.BOLD, 28));
+        gc.fillText(String.valueOf(total), cx, cy + 4);
+        gc.setFill(Color.web("#64748b"));
+        gc.setFont(Font.font("Segoe UI", FontWeight.NORMAL, 11));
+        gc.fillText(total == 1 ? "Asset" : "Total Assets", cx, cy + 21);
+    }
+
+    private void renderDepartmentBars(OperationsContracts.DashboardSummaryResponse d) {
+        if (barsAnim != null) barsAnim.stop();
+        deptBarsContainer.getChildren().clear();
+
+        var items = d.assetsByDepartment();
+        if (items == null || items.isEmpty()) {
+            deptEmptyLabel.setVisible(true);
+            return;
+        }
+        deptEmptyLabel.setVisible(false);
+
+        long maxVal = Math.max(1, items.stream().mapToLong(OperationsContracts.DashboardSummaryResponse.DepartmentCountItem::count).max().orElse(1));
+        double maxBarPx = 132.0;
+
+        Timeline anim = new Timeline();
+        for (int i = 0; i < items.size(); i++) {
+            var item = items.get(i);
             String rawName = item.departmentName() != null ? item.departmentName() : "Central Pool";
             String label = rawName.equalsIgnoreCase("Central Institutional Pool") ? "Central Pool" : rawName;
-            labels.add(label);
-            series.getData().add(new XYChart.Data<>(label, item.count()));
+            Color barColor = Color.web(CHART_COLORS[i % CHART_COLORS.length]);
+
+            Label valLbl = new Label(String.valueOf(item.count()));
+            valLbl.setStyle("-fx-font-size: 12px; -fx-font-weight: bold; -fx-text-fill: #334155;");
+
+            double targetH = item.count() <= 0 ? 4.0 : Math.max(10.0, (item.count() / (double) maxVal) * maxBarPx);
+            Rectangle bar = new Rectangle(42, 0, barColor);
+            bar.setArcWidth(8);
+            bar.setArcHeight(8);
+            Tooltip.install(bar, new Tooltip(rawName + ": " + item.count() + " asset(s)"));
+            bar.setOnMouseEntered(e -> bar.setOpacity(0.82));
+            bar.setOnMouseExited(e -> bar.setOpacity(1.0));
+
+            Region baseLine = new Region();
+            baseLine.setMinHeight(1);
+            baseLine.setMaxHeight(1);
+            baseLine.setPrefWidth(64);
+            baseLine.setStyle("-fx-background-color: #cbd5e1;");
+
+            Label nameLbl = new Label(label);
+            nameLbl.setWrapText(true);
+            nameLbl.setTextAlignment(TextAlignment.CENTER);
+            nameLbl.setAlignment(Pos.TOP_CENTER);
+            nameLbl.setPrefWidth(92);
+            nameLbl.setMinHeight(34);
+            nameLbl.setStyle("-fx-font-size: 11px; -fx-text-fill: #475569;");
+
+            VBox col = new VBox(5, valLbl, bar, baseLine, nameLbl);
+            col.setAlignment(Pos.BOTTOM_CENTER);
+            HBox.setHgrow(col, Priority.ALWAYS);
+            deptBarsContainer.getChildren().add(col);
+
+            anim.getKeyFrames().addAll(
+                    new KeyFrame(Duration.ZERO, new KeyValue(bar.heightProperty(), 0.0)),
+                    new KeyFrame(Duration.millis(480 + i * 55L),
+                            new KeyValue(bar.heightProperty(), targetH, Interpolator.EASE_OUT))
+            );
         }
-        deptXAxis.setTickLabelRotation(labels.size() >= 4 ? -20 : 0);
-        deptXAxis.setCategories(FXCollections.observableArrayList(labels));
-        deptBar.getData().setAll(FXCollections.singletonObservableList(series));
-        javafx.application.Platform.runLater(() -> {
-            deptXAxis.requestAxisLayout();
-            deptBar.requestLayout();
-        });
+        this.barsAnim = anim;
+        anim.play();
+    }
+
+    private void stopAnimations() {
+        if (donutAnim != null) donutAnim.stop();
+        if (barsAnim != null) barsAnim.stop();
     }
 
     private void addKpi(int col, int row, String label, Object value) {
@@ -206,6 +389,7 @@ public class DashboardReportsViewPane {
 
     private Button exportButton(String text, String family) {
         Button b = new Button(text);
+        b.getStyleClass().add("secondary-button");
         b.setOnAction(e -> {
             if (httpClient == null) return;
             loadingStart.accept("Exporting " + family + " CSV...");
