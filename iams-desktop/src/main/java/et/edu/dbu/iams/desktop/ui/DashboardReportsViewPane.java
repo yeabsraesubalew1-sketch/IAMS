@@ -58,7 +58,7 @@ public class DashboardReportsViewPane {
     private final GridPane kpiGrid = new GridPane();
 
     // Category Donut Chart card
-    private final Canvas donutCanvas = new Canvas(210, 210);
+    private final Canvas donutCanvas = new Canvas(192, 192);
     private final VBox categoryLegendBox = new VBox(8);
     private List<ChartSlice> categorySlices = List.of();
     private final DoubleProperty donutProgress = new SimpleDoubleProperty(1.0);
@@ -103,7 +103,7 @@ public class DashboardReportsViewPane {
         drawDonut();
 
         categoryLegendBox.setAlignment(Pos.CENTER_LEFT);
-        categoryLegendBox.setMinWidth(180);
+        categoryLegendBox.setMinWidth(220);
         HBox.setHgrow(categoryLegendBox, Priority.ALWAYS);
 
         HBox donutBody = new HBox(22, new StackPane(donutCanvas), categoryLegendBox);
@@ -229,13 +229,13 @@ public class DashboardReportsViewPane {
                 swatch.setArcHeight(3);
                 Label nameLbl = new Label(s.label());
                 nameLbl.setStyle("-fx-font-size: 12.5px; -fx-text-fill: #1e293b; -fx-font-weight: bold;");
-                nameLbl.setWrapText(true);
+                nameLbl.setMinWidth(Region.USE_PREF_SIZE);
                 Region sp = new Region();
                 HBox.setHgrow(sp, Priority.ALWAYS);
-                Label countLbl = new Label(s.value() + "  (" + Math.round(pct) + "%)");
+                Label countLbl = new Label(s.value() + " (" + Math.round(pct) + "%)");
                 countLbl.setStyle("-fx-font-size: 12px; -fx-text-fill: #64748b;");
                 countLbl.setMinWidth(Region.USE_PREF_SIZE);
-                HBox row = new HBox(8, swatch, nameLbl, sp, countLbl);
+                HBox row = new HBox(9, swatch, nameLbl, sp, countLbl);
                 row.setAlignment(Pos.CENTER_LEFT);
                 categoryLegendBox.getChildren().add(row);
             }
@@ -258,50 +258,64 @@ public class DashboardReportsViewPane {
 
         double cx = w / 2.0;
         double cy = h / 2.0;
-        double outer = Math.min(w, h) - 18;
-        double ox = cx - outer / 2.0;
-        double oy = cy - outer / 2.0;
-        double thickness = 34;
+        double outer = Math.min(w, h) - 10;
+        double outerR = outer / 2.0;
+        double ox = cx - outerR;
+        double oy = cy - outerR;
+        double innerR = outerR - 30.0;
+        Color cardBg = Color.web("#f8fafc");
 
-        // Subtle track ring
-        gc.setStroke(Color.web("#e2e8f0"));
-        gc.setLineWidth(thickness);
-        gc.strokeOval(ox + thickness / 2.0, oy + thickness / 2.0, outer - thickness, outer - thickness);
+        // Subtle empty track circle
+        gc.setFill(Color.web("#e2e8f0"));
+        gc.fillOval(ox, oy, outer, outer);
 
         long total = categorySlices.stream().mapToLong(ChartSlice::value).sum();
         if (total > 0) {
             double p = donutProgress.get();
             double startAngle = 90.0;
-            double gap = categorySlices.size() > 1 ? 2.5 : 0.0;
             double maxSweep = 360.0 * p;
             double consumed = 0.0;
+            List<Double> dividerAngles = new ArrayList<>();
 
+            // Draw filled pie wedges (zero square-cap overhang or protruding corners)
             for (ChartSlice s : categorySlices) {
                 double fullSlice = (s.value() * 360.0) / total;
                 double remaining = maxSweep - consumed;
                 if (remaining <= 0) break;
                 double drawAngle = Math.min(fullSlice, remaining);
-                double arcExtent = Math.max(0.5, drawAngle - gap);
 
-                gc.setStroke(s.color());
-                gc.setLineWidth(thickness);
-                gc.strokeArc(ox + thickness / 2.0, oy + thickness / 2.0,
-                        outer - thickness, outer - thickness,
-                        startAngle, -arcExtent, ArcType.OPEN);
+                gc.setFill(s.color());
+                gc.fillArc(ox, oy, outer, outer, startAngle, -drawAngle, ArcType.ROUND);
 
+                dividerAngles.add(startAngle);
                 startAngle -= fullSlice;
                 consumed += fullSlice;
             }
+
+            // Crisp radial separator lines matching the card background
+            if (categorySlices.size() > 1) {
+                gc.setStroke(cardBg);
+                gc.setLineWidth(2.6);
+                gc.setLineCap(javafx.scene.shape.StrokeLineCap.BUTT);
+                for (double deg : dividerAngles) {
+                    double rad = Math.toRadians(deg);
+                    gc.strokeLine(cx, cy, cx + Math.cos(rad) * (outerR + 1.5), cy - Math.sin(rad) * (outerR + 1.5));
+                }
+            }
         }
+
+        // Clean inner donut cutout matching .form-panel (#f8fafc)
+        gc.setFill(cardBg);
+        gc.fillOval(cx - innerR, cy - innerR, innerR * 2.0, innerR * 2.0);
 
         // Center total readout
         gc.setTextAlign(TextAlignment.CENTER);
         gc.setFill(Color.web("#0f172a"));
         gc.setFont(Font.font("Segoe UI", FontWeight.BOLD, 28));
-        gc.fillText(String.valueOf(total), cx, cy + 4);
+        gc.fillText(String.valueOf(total), cx, cy + 5);
         gc.setFill(Color.web("#64748b"));
         gc.setFont(Font.font("Segoe UI", FontWeight.NORMAL, 11));
-        gc.fillText(total == 1 ? "Asset" : "Total Assets", cx, cy + 21);
+        gc.fillText(total == 1 ? "Asset" : "Total Assets", cx, cy + 22);
     }
 
     private void renderDepartmentBars(OperationsContracts.DashboardSummaryResponse d) {
