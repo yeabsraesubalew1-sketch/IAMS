@@ -52,6 +52,7 @@ public final class AllocationsViewPane {
     private final Consumer<String> endLoading;
 
     private IamsHttpClient httpClient;
+    private ReferenceDataStore refStore;
     private boolean manageEnabled;
     private boolean mutationInFlight;
     private final Map<Long, String> assetNameById = new ConcurrentHashMap<>();
@@ -61,6 +62,7 @@ public final class AllocationsViewPane {
 
     // Batch listing & filters
     private final TextField filterDeptIdField;
+    private final ComboBox<UiSupport.EntityOption<et.edu.dbu.iams.contracts.DepartmentDto>> filterDeptPicker;
     private final ComboBox<String> filterBatchKindBox;
     private final Button refreshBatchesButton;
     private final ObservableList<BulkAllocationBatchSummaryDto> batchSummaries = FXCollections.observableArrayList();
@@ -73,23 +75,9 @@ public final class AllocationsViewPane {
     private final ObservableList<StockLedgerEntryDto> batchLedgerRows = FXCollections.observableArrayList();
     private final TableView<StockLedgerEntryDto> batchLedgerTable;
 
-    // Individual asset allocation form
-    private final VBox formsCard;
-    private final TextField indBatchCodeField;
-    private final TextField indTargetDeptField;
-    private final TextField indTargetLocationField;
-    private final TextField indTargetCustodianField;
-    private final TextField indReasonField;
-    private final TextArea indAssetIdsArea;
+    // Modal action launchers (ASSET_MANAGER / ALLOCATION_MANAGE)
+    private final HBox formsCard;
     private final Button allocateIndividualButton;
-
-    // Quantity stock allocation form
-    private final TextField stkBatchCodeField;
-    private final TextField stkSourceBucketField;
-    private final TextField stkTargetDeptField;
-    private final TextField stkTargetLocationField;
-    private final TextField stkQuantityField;
-    private final TextField stkReasonField;
     private final Button allocateStockButton;
 
     // Feedback & 409 refresh
@@ -103,8 +91,29 @@ public final class AllocationsViewPane {
         VBox container = new VBox(14);
         container.setPadding(new Insets(16));
 
-        Label heading = new Label("Allocation Management (Central Pool to Department)");
+        Label heading = new Label("Allocations & Batches");
         heading.getStyleClass().add("section-heading");
+        Label subtitle = new Label("Assign Central Pool assets and quantity stock to departments using guided pickers.");
+        subtitle.getStyleClass().add("muted-text");
+
+        // --- Modal Launch Bar ---
+        allocateIndividualButton = new Button("+ Allocate Individual Assets...");
+        allocateIndividualButton.getStyleClass().add("action-button");
+        allocateIndividualButton.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
+        allocateIndividualButton.setOnAction(e -> openIndividualAllocationDialog());
+
+        allocateStockButton = new Button("+ Allocate Quantity Stock...");
+        allocateStockButton.getStyleClass().add("secondary-button");
+        allocateStockButton.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
+        allocateStockButton.setOnAction(e -> openStockAllocationDialog());
+
+        formsCard = new HBox(8, allocateIndividualButton, allocateStockButton);
+        formsCard.setAlignment(javafx.geometry.Pos.CENTER_RIGHT);
+
+        javafx.scene.layout.Region hdrSpacer = new javafx.scene.layout.Region();
+        HBox.setHgrow(hdrSpacer, Priority.ALWAYS);
+        HBox headerRow = new HBox(12, new VBox(2, heading, subtitle), hdrSpacer, formsCard);
+        headerRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
 
         // --- Batch Listing Card ---
         VBox listCard = new VBox(10);
@@ -114,21 +123,27 @@ public final class AllocationsViewPane {
         listHeading.getStyleClass().add("form-heading");
 
         filterDeptIdField = new TextField();
-        filterDeptIdField.setPromptText("Target Dept ID (optional)");
+        filterDeptIdField.setVisible(false);
+        filterDeptIdField.setManaged(false);
+        filterDeptPicker = UiSupport.createEntityPicker("All Departments", 240);
+        filterDeptPicker.setOnAction(e -> {
+            Long id = UiSupport.selectedIdOrNull(filterDeptPicker);
+            filterDeptIdField.setText(id != null ? String.valueOf(id) : "");
+            refreshBatchesAsync();
+        });
         filterBatchKindBox = new ComboBox<>(FXCollections.observableArrayList(
                 ALL_OPTION, BulkBatchKind.INDIVIDUAL_ASSETS.name(), BulkBatchKind.QUANTITY_STOCK.name()));
         filterBatchKindBox.setValue(ALL_OPTION);
-        refreshBatchesButton = new Button("Refresh Batches");
+        filterBatchKindBox.setOnAction(e -> refreshBatchesAsync());
+        refreshBatchesButton = new Button("Refresh");
         refreshBatchesButton.getStyleClass().add("action-button");
         refreshBatchesButton.setOnAction(e -> refreshBatchesAsync());
-        DesktopErrorSupport.bindEnter(this::refreshBatchesAsync, filterDeptIdField);
-        HBox filterRow = new HBox(8, filterDeptIdField, filterBatchKindBox, refreshBatchesButton);
-        HBox.setHgrow(filterDeptIdField, Priority.ALWAYS);
+        HBox filterRow = new HBox(10, filterDeptPicker, filterBatchKindBox, refreshBatchesButton);
 
         batchTable = buildBatchTable();
         batchTable.setItems(batchSummaries);
-        batchTable.setPlaceholder(new Label("No allocation batches loaded."));
-        batchTable.setPrefHeight(175);
+        batchTable.setPlaceholder(new Label("No allocation batches found."));
+        batchTable.setPrefHeight(200);
         batchTable.getSelectionModel().selectedItemProperty().addListener((obs, oldVal, selected) -> {
             if (selected != null) {
                 loadBatchDetailAsync(selected.batchId());
@@ -142,76 +157,25 @@ public final class AllocationsViewPane {
         VBox detailCard = new VBox(10);
         detailCard.getStyleClass().add("content-card");
         detailCard.setPadding(new Insets(14));
-        Label detailHeading = new Label("Selected Allocation Batch Detail");
+        Label detailHeading = new Label("Selected Batch Details");
         detailHeading.getStyleClass().add("form-heading");
-        batchDetailSummaryLabel = new Label("Select an allocation batch to inspect status, items, or stock ledger entries.");
+        batchDetailSummaryLabel = new Label("Select an allocation batch above to inspect its allocated items or stock ledger entries.");
         batchDetailSummaryLabel.setWrapText(true);
         batchDetailSummaryLabel.getStyleClass().add("muted-text");
 
         batchItemsTable = buildBatchItemsTable(assetNameById);
         batchItemsTable.setItems(batchItemRows);
         batchItemsTable.setPlaceholder(new Label("No individual asset items for selected batch."));
-        batchItemsTable.setPrefHeight(140);
+        batchItemsTable.setPrefHeight(175);
 
         batchLedgerTable = buildBatchLedgerTable(bucketLabelById);
         batchLedgerTable.setItems(batchLedgerRows);
         batchLedgerTable.setPlaceholder(new Label("No quantity-stock ledger entries for selected batch."));
-        batchLedgerTable.setPrefHeight(140);
+        batchLedgerTable.setPrefHeight(175);
         setTableVisibility(batchItemsTable, false);
         setTableVisibility(batchLedgerTable, false);
 
         detailCard.getChildren().addAll(detailHeading, batchDetailSummaryLabel, batchItemsTable, batchLedgerTable);
-
-        // --- Forms Card (ASSET_MANAGER / ALLOCATION_MANAGE) ---
-        formsCard = new VBox(12);
-        formsCard.getStyleClass().add("content-card");
-        formsCard.setPadding(new Insets(14));
-
-        Label indHeading = new Label("Allocate Individual Assets (Atomic Batch - All or Nothing)");
-        indHeading.getStyleClass().add("form-heading");
-        indBatchCodeField = new TextField();
-        indBatchCodeField.setPromptText("Optional Batch Code (auto-generated if blank)");
-        indTargetDeptField = new TextField();
-        indTargetDeptField.setPromptText("Target Dept ID *");
-        indTargetLocationField = new TextField();
-        indTargetLocationField.setPromptText("Target Location ID *");
-        indTargetCustodianField = new TextField();
-        indTargetCustodianField.setPromptText("Target Custodian User ID (optional unless mandatory)");
-        HBox indRow1 = new HBox(8, indBatchCodeField, indTargetDeptField, indTargetLocationField, indTargetCustodianField);
-
-        indReasonField = new TextField();
-        indReasonField.setPromptText("Allocation reason *");
-        indAssetIdsArea = new TextArea();
-        indAssetIdsArea.setPromptText("Individual Asset IDs (comma or newline separated, e.g. 101, 102)");
-        indAssetIdsArea.setPrefRowCount(2);
-        allocateIndividualButton = new Button("Allocate Individual Assets");
-        allocateIndividualButton.getStyleClass().add("action-button");
-        allocateIndividualButton.setOnAction(e -> submitIndividualAllocationFromUi());
-
-        Label stkHeading = new Label("Allocate Quantity Stock (Central Pool Bucket -> Department Bucket)");
-        stkHeading.getStyleClass().add("form-heading");
-        stkBatchCodeField = new TextField();
-        stkBatchCodeField.setPromptText("Optional Batch Code");
-        stkSourceBucketField = new TextField();
-        stkSourceBucketField.setPromptText("Central Pool Source Bucket ID *");
-        stkTargetDeptField = new TextField();
-        stkTargetDeptField.setPromptText("Target Dept ID *");
-        stkTargetLocationField = new TextField();
-        stkTargetLocationField.setPromptText("Target Location ID *");
-        stkQuantityField = new TextField();
-        stkQuantityField.setPromptText("Quantity *");
-        HBox stkRow1 = new HBox(8, stkBatchCodeField, stkSourceBucketField, stkTargetDeptField, stkTargetLocationField, stkQuantityField);
-
-        stkReasonField = new TextField();
-        stkReasonField.setPromptText("Stock allocation reason *");
-        allocateStockButton = new Button("Allocate Quantity Stock");
-        allocateStockButton.getStyleClass().add("action-button");
-        allocateStockButton.setOnAction(e -> submitStockAllocationFromUi());
-
-        formsCard.getChildren().addAll(
-                indHeading, indRow1, indReasonField, indAssetIdsArea, allocateIndividualButton,
-                stkHeading, stkRow1, stkReasonField, allocateStockButton
-        );
 
         feedbackLabel = new Label();
         feedbackLabel.setWrapText(true);
@@ -224,7 +188,7 @@ public final class AllocationsViewPane {
         HBox feedbackBar = new HBox(10, feedbackLabel, conflictRefreshButton);
         HBox.setHgrow(feedbackLabel, Priority.ALWAYS);
 
-        container.getChildren().addAll(heading, listCard, detailCard, formsCard, feedbackBar);
+        container.getChildren().addAll(headerRow, listCard, detailCard, feedbackBar);
         rootScroll = new ScrollPane(container);
         rootScroll.setFitToWidth(true);
         setManageEnabled(false);
@@ -236,6 +200,18 @@ public final class AllocationsViewPane {
 
     public void setHttpClient(IamsHttpClient httpClient) {
         this.httpClient = httpClient;
+    }
+
+    public void setReferenceDataStore(ReferenceDataStore refStore) {
+        this.refStore = refStore;
+    }
+
+    public void clearState() {
+        batchSummaries.clear();
+        clearBatchDetail();
+        DesktopErrorSupport.clearFeedback(feedbackLabel);
+        conflictRefreshButton.setVisible(false);
+        conflictRefreshButton.setManaged(false);
     }
 
     public void setManageEnabled(boolean enabled) {
@@ -270,6 +246,13 @@ public final class AllocationsViewPane {
 
         DesktopErrorSupport.runOnFxThread(() -> beginLoading.accept("Loading allocation batches..."));
         refreshNameCachesAsync();
+        if (refStore != null) {
+            refStore.refreshDepartmentsAsync().thenRun(() -> DesktopErrorSupport.runOnFxThread(() ->
+                    UiSupport.populatePickerWithNone(filterDeptPicker, "All Departments",
+                            refStore.activeDepartments(),
+                            et.edu.dbu.iams.contracts.DepartmentDto::departmentId,
+                            d -> d.name() + " (" + d.code() + ")", true)));
+        }
         return httpClient.listAllocationBatches(deptFilter, kind, 0, 50)
                 .handle((BulkAllocationBatchListResponse res, Throwable err) -> {
                     DesktopErrorSupport.runOnFxThread(() -> {
@@ -307,28 +290,85 @@ public final class AllocationsViewPane {
                 });
     }
 
-    CompletableFuture<AllocateIndividualAssetsResponse> submitIndividualAllocationFromUi() {
-        if (httpClient == null || mutationInFlight) {
-            return CompletableFuture.completedFuture(null);
-        }
-        AllocateIndividualAssetsRequest request;
-        try {
-            String batchCode = DesktopErrorSupport.optionalText(indBatchCodeField.getText());
-            long targetDeptId = DesktopErrorSupport.parsePositiveLong(indTargetDeptField.getText(), "Target Department ID");
-            long targetLocationId = DesktopErrorSupport.parsePositiveLong(indTargetLocationField.getText(), "Target Location ID");
-            Long custodianId = DesktopErrorSupport.parseOptionalPositiveLong(indTargetCustodianField.getText(), "Target Custodian User ID");
-            String reason = DesktopErrorSupport.optionalText(indReasonField.getText());
-            if (reason == null) {
-                throw new IllegalArgumentException("Allocation reason is required.");
+    private void openIndividualAllocationDialog() {
+        if (httpClient == null || mutationInFlight) return;
+        ReferenceDataStore store = refStore != null ? refStore : new ReferenceDataStore();
+        store.setHttpClient(httpClient);
+        store.refreshAllAsync().thenRun(() -> DesktopErrorSupport.runOnFxThread(() -> {
+            List<IndividualAssetDto> poolAssets = store.getAssets().stream()
+                    .filter(a -> a.responsibleDepartmentId() == null)
+                    .filter(a -> a.derivedAvailability().allocationEligibility().name().contains("AVAILABLE"))
+                    .toList();
+            javafx.scene.control.ListView<IndividualAssetDto> assetList = new javafx.scene.control.ListView<>(
+                    FXCollections.observableArrayList(poolAssets));
+            assetList.getSelectionModel().setSelectionMode(javafx.scene.control.SelectionMode.MULTIPLE);
+            assetList.setPrefHeight(165);
+            assetList.setCellFactory(lv -> new javafx.scene.control.ListCell<>() {
+                @Override
+                protected void updateItem(IndividualAssetDto item, boolean empty) {
+                    super.updateItem(item, empty);
+                    setText(empty || item == null ? null : ReferenceDataStore.formatAssetOption(item));
+                }
+            });
+
+            ComboBox<UiSupport.EntityOption<et.edu.dbu.iams.contracts.DepartmentDto>> deptPicker =
+                    UiSupport.createEntityPicker("Target department...", 320);
+            UiSupport.populatePicker(deptPicker, store.activeDepartments(),
+                    et.edu.dbu.iams.contracts.DepartmentDto::departmentId,
+                    d -> d.name() + " (" + d.code() + ")", false);
+            if (!deptPicker.getItems().isEmpty()) deptPicker.getSelectionModel().selectFirst();
+
+            ComboBox<UiSupport.EntityOption<et.edu.dbu.iams.contracts.LocationDto>> locPicker =
+                    UiSupport.createEntityPicker("Destination location...", 320);
+            UiSupport.populatePicker(locPicker, store.activeLocations(),
+                    et.edu.dbu.iams.contracts.LocationDto::locationId,
+                    l -> l.name() + " (" + l.code() + ")", false);
+            if (!locPicker.getItems().isEmpty()) locPicker.getSelectionModel().selectFirst();
+
+            ComboBox<UiSupport.EntityOption<et.edu.dbu.iams.contracts.UserSummaryDto>> custPicker =
+                    UiSupport.createEntityPicker("Optional custodian...", 320);
+            Runnable syncCust = () -> UiSupport.populatePickerWithNone(custPicker, "None (department pool)",
+                    store.activeUsersForDepartment(UiSupport.selectedIdOrNull(deptPicker)),
+                    et.edu.dbu.iams.contracts.UserSummaryDto::userId,
+                    ReferenceDataStore::formatUserOption, false);
+            deptPicker.setOnAction(e -> syncCust.run());
+            syncCust.run();
+
+            TextField reasonField = new TextField();
+            reasonField.setPromptText("Reason for allocation *");
+            TextField codeField = new TextField();
+            codeField.setPromptText("Auto-generated if blank");
+
+            javafx.scene.layout.GridPane grid = UiSupport.createFormGrid();
+            UiSupport.addFormRow(grid, 0, "Available Assets *", assetList,
+                    poolAssets.isEmpty() ? "No allocatable Central Pool assets found." : "Hold Ctrl to select multiple items.");
+            UiSupport.addFormRow(grid, 1, "Target Department *", deptPicker, null);
+            UiSupport.addFormRow(grid, 2, "Destination Location *", locPicker, null);
+            UiSupport.addFormRow(grid, 3, "Custodian", custPicker, "Filtered to active members of the selected department.");
+            UiSupport.addFormRow(grid, 4, "Reason *", reasonField, null);
+            UiSupport.addFormRow(grid, 5, "Batch Code", codeField, null);
+
+            javafx.scene.control.Dialog<javafx.scene.control.ButtonType> dlg = UiSupport.createTaskDialog(
+                    rootScroll, "Allocate Individual Assets",
+                    "Move selected tagged assets atomically from the Central Pool to a department.",
+                    grid, "Allocate Assets", false);
+            java.util.Optional<javafx.scene.control.ButtonType> res = dlg.showAndWait();
+            if (res.isEmpty() || res.get().getButtonData() != javafx.scene.control.ButtonBar.ButtonData.OK_DONE) return;
+
+            List<Long> ids = assetList.getSelectionModel().getSelectedItems().stream()
+                    .map(IndividualAssetDto::assetId).toList();
+            Long deptId = UiSupport.selectedIdOrNull(deptPicker);
+            Long locId = UiSupport.selectedIdOrNull(locPicker);
+            String reason = DesktopErrorSupport.optionalText(reasonField.getText());
+            if (ids.isEmpty() || deptId == null || locId == null || reason == null) {
+                DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton,
+                        new IllegalArgumentException("Select at least one asset, a department, a location, and enter a reason."));
+                return;
             }
-            List<Long> assetIds = DesktopErrorSupport.parsePositiveIdList(indAssetIdsArea.getText(), "Asset ID");
-            request = new AllocateIndividualAssetsRequest(
-                    batchCode, targetDeptId, targetLocationId, custodianId, reason, assetIds);
-        } catch (IllegalArgumentException ex) {
-            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, ex);
-            return CompletableFuture.completedFuture(null);
-        }
-        return submitIndividualAllocation(request);
+            submitIndividualAllocation(new AllocateIndividualAssetsRequest(
+                    DesktopErrorSupport.optionalText(codeField.getText()),
+                    deptId, locId, UiSupport.selectedIdOrNull(custPicker), reason, ids));
+        }));
     }
 
     public CompletableFuture<AllocateIndividualAssetsResponse> submitIndividualAllocation(
@@ -362,27 +402,77 @@ public final class AllocationsViewPane {
                 });
     }
 
-    CompletableFuture<AllocateStockResponse> submitStockAllocationFromUi() {
-        if (httpClient == null || mutationInFlight) {
-            return CompletableFuture.completedFuture(null);
-        }
-        AllocateStockRequest request;
-        try {
-            String batchCode = DesktopErrorSupport.optionalText(stkBatchCodeField.getText());
-            long sourceBucketId = DesktopErrorSupport.parsePositiveLong(stkSourceBucketField.getText(), "Source Bucket ID");
-            long targetDeptId = DesktopErrorSupport.parsePositiveLong(stkTargetDeptField.getText(), "Target Department ID");
-            long targetLocationId = DesktopErrorSupport.parsePositiveLong(stkTargetLocationField.getText(), "Target Location ID");
-            int qty = DesktopErrorSupport.parsePositiveInt(stkQuantityField.getText(), "Quantity");
-            String reason = DesktopErrorSupport.optionalText(stkReasonField.getText());
-            if (reason == null) {
-                throw new IllegalArgumentException("Stock allocation reason is required.");
+    private void openStockAllocationDialog() {
+        if (httpClient == null || mutationInFlight) return;
+        ReferenceDataStore store = refStore != null ? refStore : new ReferenceDataStore();
+        store.setHttpClient(httpClient);
+        store.refreshAllAsync().thenRun(() -> DesktopErrorSupport.runOnFxThread(() -> {
+            List<QuantityStockBucketDto> poolBuckets = store.getStockBuckets().stream()
+                    .filter(b -> b.responsibleDepartmentId() == null && b.availableQuantity() > 0)
+                    .toList();
+            ComboBox<UiSupport.EntityOption<QuantityStockBucketDto>> bucketPicker =
+                    UiSupport.createEntityPicker("Central Pool stock bucket...", 360);
+            UiSupport.populatePicker(bucketPicker, poolBuckets,
+                    QuantityStockBucketDto::bucketId, ReferenceDataStore::formatBucketOption, false);
+            if (!poolBuckets.isEmpty()) bucketPicker.getSelectionModel().selectFirst();
+
+            ComboBox<UiSupport.EntityOption<et.edu.dbu.iams.contracts.DepartmentDto>> deptPicker =
+                    UiSupport.createEntityPicker("Target department...", 320);
+            UiSupport.populatePicker(deptPicker, store.activeDepartments(),
+                    et.edu.dbu.iams.contracts.DepartmentDto::departmentId,
+                    d -> d.name() + " (" + d.code() + ")", false);
+            if (!deptPicker.getItems().isEmpty()) deptPicker.getSelectionModel().selectFirst();
+
+            ComboBox<UiSupport.EntityOption<et.edu.dbu.iams.contracts.LocationDto>> locPicker =
+                    UiSupport.createEntityPicker("Destination location...", 320);
+            UiSupport.populatePicker(locPicker, store.activeLocations(),
+                    et.edu.dbu.iams.contracts.LocationDto::locationId,
+                    l -> l.name() + " (" + l.code() + ")", false);
+            if (!locPicker.getItems().isEmpty()) locPicker.getSelectionModel().selectFirst();
+
+            javafx.scene.control.Spinner<Integer> qtySpinner = new javafx.scene.control.Spinner<>(1, 100000, 1);
+            qtySpinner.setEditable(true);
+            bucketPicker.setOnAction(e -> {
+                if (bucketPicker.getValue() != null && bucketPicker.getValue().value() != null) {
+                    int max = Math.max(1, bucketPicker.getValue().value().availableQuantity());
+                    qtySpinner.setValueFactory(new javafx.scene.control.SpinnerValueFactory.IntegerSpinnerValueFactory(1, max, 1));
+                }
+            });
+
+            TextField reasonField = new TextField();
+            reasonField.setPromptText("Reason for stock allocation *");
+            TextField codeField = new TextField();
+            codeField.setPromptText("Auto-generated if blank");
+
+            javafx.scene.layout.GridPane grid = UiSupport.createFormGrid();
+            UiSupport.addFormRow(grid, 0, "Source Stock *", bucketPicker,
+                    poolBuckets.isEmpty() ? "No Central Pool stock buckets with available quantity." : null);
+            UiSupport.addFormRow(grid, 1, "Target Department *", deptPicker, null);
+            UiSupport.addFormRow(grid, 2, "Destination Location *", locPicker, null);
+            UiSupport.addFormRow(grid, 3, "Quantity *", qtySpinner, null);
+            UiSupport.addFormRow(grid, 4, "Reason *", reasonField, null);
+            UiSupport.addFormRow(grid, 5, "Batch Code", codeField, null);
+
+            javafx.scene.control.Dialog<javafx.scene.control.ButtonType> dlg = UiSupport.createTaskDialog(
+                    rootScroll, "Allocate Quantity Stock",
+                    "Move available stock from the Central Pool into a department bucket.",
+                    grid, "Allocate Stock", false);
+            java.util.Optional<javafx.scene.control.ButtonType> res = dlg.showAndWait();
+            if (res.isEmpty() || res.get().getButtonData() != javafx.scene.control.ButtonBar.ButtonData.OK_DONE) return;
+
+            Long bucketId = UiSupport.selectedIdOrNull(bucketPicker);
+            Long deptId = UiSupport.selectedIdOrNull(deptPicker);
+            Long locId = UiSupport.selectedIdOrNull(locPicker);
+            String reason = DesktopErrorSupport.optionalText(reasonField.getText());
+            if (bucketId == null || deptId == null || locId == null || reason == null) {
+                DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton,
+                        new IllegalArgumentException("Select source stock, department, location, and enter a reason."));
+                return;
             }
-            request = new AllocateStockRequest(batchCode, sourceBucketId, targetDeptId, targetLocationId, qty, reason);
-        } catch (IllegalArgumentException ex) {
-            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, ex);
-            return CompletableFuture.completedFuture(null);
-        }
-        return submitStockAllocation(request);
+            submitStockAllocation(new AllocateStockRequest(
+                    DesktopErrorSupport.optionalText(codeField.getText()),
+                    bucketId, deptId, locId, qtySpinner.getValue(), reason));
+        }));
     }
 
     public CompletableFuture<AllocateStockResponse> submitStockAllocation(AllocateStockRequest request) {

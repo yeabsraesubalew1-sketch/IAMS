@@ -44,9 +44,9 @@ public class DashboardReportsViewPane {
         root.setPadding(new Insets(18));
         root.getStyleClass().add("content-card");
 
-        Label heading = new Label("Operational Dashboard & Reports");
+        Label heading = new Label("Dashboard & Reports");
         heading.getStyleClass().add("section-heading");
-        Label note = new Label("Server-scoped live KPIs, JavaFX visualizations, and RFC 4180 CSV exports for all 4 report families.");
+        Label note = new Label("Live asset totals scoped to your role, plus downloadable CSV reports.");
         note.getStyleClass().add("muted-text");
         feedbackLabel.setWrapText(true);
         feedbackLabel.visibleProperty().bind(feedbackLabel.textProperty().isNotEmpty());
@@ -69,13 +69,13 @@ public class DashboardReportsViewPane {
         refreshBtn.setOnAction(e -> refreshAllAsync());
 
         HBox exportBar = new HBox(8,
-                exportButton("Export Inventory CSV", "inventory"),
-                exportButton("Export Accountability CSV", "accountability"),
-                exportButton("Export Operational CSV", "operational"),
-                exportButton("Export Acquisitions CSV", "acquisitions"));
+                exportButton("Export Inventory (CSV)", "inventory"),
+                exportButton("Export Accountability (CSV)", "accountability"),
+                exportButton("Export Operational (CSV)", "operational"),
+                exportButton("Export Acquisitions (CSV)", "acquisitions"));
 
         root.getChildren().addAll(heading, note, feedbackLabel, refreshBtn, kpiGrid,
-                new HBox(14, categoryPie, deptBar), new Label("RFC 4180 CSV Report Exports:"), exportBar);
+                new HBox(14, categoryPie, deptBar), new Label("CSV Report Exports:"), exportBar);
         rootScroll = new ScrollPane(root);
         rootScroll.setFitToWidth(true);
     }

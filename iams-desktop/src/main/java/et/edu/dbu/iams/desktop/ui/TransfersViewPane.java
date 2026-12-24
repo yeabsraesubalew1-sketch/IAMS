@@ -60,6 +60,7 @@ public final class TransfersViewPane {
     private final Consumer<String> endLoading;
 
     private IamsHttpClient httpClient;
+    private ReferenceDataStore refStore;
     private boolean createTransferEnabled;
     private boolean approveTransferEnabled;
     private boolean handoverEnabled;
@@ -129,7 +130,7 @@ public final class TransfersViewPane {
         VBox container = new VBox(14);
         container.setPadding(new Insets(16));
 
-        Label heading = new Label("Interdepartmental Individual-Asset Transfers");
+        Label heading = new Label("Asset Transfers");
         heading.getStyleClass().add("section-heading");
 
         // --- Queue & Filters ---
@@ -181,45 +182,24 @@ public final class TransfersViewPane {
         });
         queueCard.getChildren().addAll(queueTitle, filterRow, transferTable);
 
-        // --- Create Transfer Form ---
+        // --- New Transfer Wizard Launcher ---
         createCard = new VBox(8);
         createCard.getStyleClass().add("content-card");
-        createCard.setPadding(new Insets(14));
-        Label createTitle = new Label("Create Individual Asset Transfer");
-        createTitle.getStyleClass().add("form-heading");
-
+        createCard.setPadding(new Insets(12));
         createAssetIdField = new TextField();
-        createAssetIdField.setPromptText("Asset ID *");
         createModeBox = new ComboBox<>(FXCollections.observableArrayList(TransferMode.PERMANENT, TransferMode.TEMPORARY));
         createModeBox.setValue(TransferMode.PERMANENT);
         createDestDeptField = new TextField();
-        createDestDeptField.setPromptText("Dest Dept ID *");
         createDestLocField = new TextField();
-        createDestLocField.setPromptText("Dest Location ID *");
         createDestCustodianField = new TextField();
-        createDestCustodianField.setPromptText("Dest Custodian User ID");
         createExpectedReturnField = new TextField();
-        createExpectedReturnField.setPromptText("Expected Return YYYY-MM-DD (Temporary)");
-        createExpectedReturnField.setDisable(true);
-        createModeBox.valueProperty().addListener((obs, oldM, newM) -> {
-            boolean temp = newM == TransferMode.TEMPORARY;
-            createExpectedReturnField.setDisable(!temp);
-            if (!temp) {
-                createExpectedReturnField.clear();
-            }
-        });
         createReasonField = new TextField();
-        createReasonField.setPromptText("Transfer request reason *");
-        createTransferButton = new Button("Create Transfer");
+        createTransferButton = new Button("+ New Asset Transfer...");
         createTransferButton.getStyleClass().add("action-button");
-        createTransferButton.setOnAction(e -> submitCreateTransferFromUi());
-
-        createCard.getChildren().addAll(
-                createTitle,
-                new HBox(8, createAssetIdField, createModeBox, createDestDeptField, createDestLocField,
-                        createDestCustodianField, createExpectedReturnField),
-                new HBox(8, createReasonField, createTransferButton));
-        HBox.setHgrow(createReasonField, Priority.ALWAYS);
+        createTransferButton.setOnAction(e -> openNewTransferDialog());
+        createCard.getChildren().add(new HBox(10,
+                new Label("Start a permanent or temporary transfer between departments using searchable pickers."),
+                createTransferButton));
 
         // --- Selected Transfer Detail & Actions ---
         VBox detailCard = new VBox(10);
@@ -320,6 +300,95 @@ public final class TransfersViewPane {
 
     public void setHttpClient(IamsHttpClient httpClient) {
         this.httpClient = httpClient;
+    }
+
+    public void setReferenceDataStore(ReferenceDataStore refStore) {
+        this.refStore = refStore;
+    }
+
+    public void clearState() {
+        transferRows.clear();
+        clearSelectedDetail();
+        DesktopErrorSupport.clearFeedback(feedbackLabel);
+        conflictRefreshButton.setVisible(false);
+        conflictRefreshButton.setManaged(false);
+    }
+
+    private void openNewTransferDialog() {
+        if (httpClient == null || mutationInFlight) return;
+        ReferenceDataStore store = refStore != null ? refStore : new ReferenceDataStore();
+        store.setHttpClient(httpClient);
+        store.refreshAllAsync().thenRun(() -> DesktopErrorSupport.runOnFxThread(() -> {
+            ComboBox<UiSupport.EntityOption<et.edu.dbu.iams.contracts.IndividualAssetDto>> assetPicker =
+                    UiSupport.createEntityPicker("Select asset to transfer...", 340);
+            UiSupport.populatePicker(assetPicker, store.getAssets().stream()
+                    .filter(a -> a.responsibleDepartmentId() != null).toList(),
+                    et.edu.dbu.iams.contracts.IndividualAssetDto::assetId,
+                    ReferenceDataStore::formatAssetOption, false);
+            if (!assetPicker.getItems().isEmpty()) assetPicker.getSelectionModel().selectFirst();
+
+            ComboBox<TransferMode> modeBox = new ComboBox<>(
+                    FXCollections.observableArrayList(TransferMode.PERMANENT, TransferMode.TEMPORARY));
+            modeBox.setValue(TransferMode.PERMANENT);
+            javafx.scene.control.DatePicker returnDate = new javafx.scene.control.DatePicker(LocalDate.now().plusDays(14));
+            returnDate.disableProperty().bind(modeBox.valueProperty().isNotEqualTo(TransferMode.TEMPORARY));
+
+            ComboBox<UiSupport.EntityOption<et.edu.dbu.iams.contracts.DepartmentDto>> deptPicker =
+                    UiSupport.createEntityPicker("Destination department...", 320);
+            UiSupport.populatePicker(deptPicker, store.activeDepartments(),
+                    et.edu.dbu.iams.contracts.DepartmentDto::departmentId,
+                    d -> d.name() + " (" + d.code() + ")", false);
+            if (!deptPicker.getItems().isEmpty()) deptPicker.getSelectionModel().selectFirst();
+
+            ComboBox<UiSupport.EntityOption<et.edu.dbu.iams.contracts.LocationDto>> locPicker =
+                    UiSupport.createEntityPicker("Destination location...", 320);
+            UiSupport.populatePicker(locPicker, store.activeLocations(),
+                    et.edu.dbu.iams.contracts.LocationDto::locationId,
+                    l -> l.name() + " (" + l.code() + ")", false);
+            if (!locPicker.getItems().isEmpty()) locPicker.getSelectionModel().selectFirst();
+
+            ComboBox<UiSupport.EntityOption<et.edu.dbu.iams.contracts.UserSummaryDto>> custPicker =
+                    UiSupport.createEntityPicker("Destination custodian (optional)...", 320);
+            Runnable syncCust = () -> UiSupport.populatePickerWithNone(custPicker, "None (department pool)",
+                    store.activeUsersForDepartment(UiSupport.selectedIdOrNull(deptPicker)),
+                    et.edu.dbu.iams.contracts.UserSummaryDto::userId,
+                    ReferenceDataStore::formatUserOption, false);
+            deptPicker.setOnAction(e -> syncCust.run());
+            syncCust.run();
+
+            TextField reasonField = new TextField();
+            reasonField.setPromptText("Reason for transfer *");
+
+            javafx.scene.layout.GridPane grid = UiSupport.createFormGrid();
+            UiSupport.addFormRow(grid, 0, "Asset *", assetPicker, null);
+            UiSupport.addFormRow(grid, 1, "Transfer Type *", modeBox, null);
+            UiSupport.addFormRow(grid, 2, "Expected Return", returnDate, "Only used for Temporary transfers.");
+            UiSupport.addFormRow(grid, 3, "Receiving Dept *", deptPicker, null);
+            UiSupport.addFormRow(grid, 4, "Destination Location *", locPicker, null);
+            UiSupport.addFormRow(grid, 5, "Receiving Custodian", custPicker, "Filtered to members of the receiving department.");
+            UiSupport.addFormRow(grid, 6, "Reason *", reasonField, null);
+
+            javafx.scene.control.Dialog<javafx.scene.control.ButtonType> dlg = UiSupport.createTaskDialog(
+                    rootScroll, "New Asset Transfer",
+                    "Request a permanent or temporary transfer between departments.",
+                    grid, "Create Transfer", false);
+            java.util.Optional<javafx.scene.control.ButtonType> res = dlg.showAndWait();
+            if (res.isEmpty() || res.get().getButtonData() != javafx.scene.control.ButtonBar.ButtonData.OK_DONE) return;
+
+            Long assetId = UiSupport.selectedIdOrNull(assetPicker);
+            Long deptId = UiSupport.selectedIdOrNull(deptPicker);
+            Long locId = UiSupport.selectedIdOrNull(locPicker);
+            String reason = DesktopErrorSupport.optionalText(reasonField.getText());
+            if (assetId == null || deptId == null || locId == null || reason == null) {
+                DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton,
+                        new IllegalArgumentException("Select asset, destination department, location, and enter a reason."));
+                return;
+            }
+            TransferMode mode = modeBox.getValue();
+            LocalDate ret = mode == TransferMode.TEMPORARY ? returnDate.getValue() : null;
+            submitCreateTransfer(new CreateAssetTransferRequest(
+                    assetId, mode, deptId, locId, UiSupport.selectedIdOrNull(custPicker), ret, reason));
+        }));
     }
 
     public void setCapabilities(boolean createEnabled, boolean approveEnabled, boolean handoverEnabled) {
@@ -837,27 +906,26 @@ public final class TransfersViewPane {
     @SuppressWarnings("unchecked")
     private static TableView<AssetTransferDto> buildTransferTable() {
         TableView<AssetTransferDto> table = new TableView<>();
-        TableColumn<AssetTransferDto, Long> idCol = new TableColumn<>("ID");
-        idCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().transferId()));
         TableColumn<AssetTransferDto, String> codeCol = new TableColumn<>("Code");
         codeCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().transferCode()));
         TableColumn<AssetTransferDto, String> modeCol = new TableColumn<>("Mode");
-        modeCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().transferMode().name()));
-        TableColumn<AssetTransferDto, String> assetCol = new TableColumn<>("Asset");
+        modeCol.setCellValueFactory(c -> new SimpleStringProperty(UiSupport.humanize(c.getValue().transferMode())));
+        TableColumn<AssetTransferDto, String> assetCol = new TableColumn<>("Asset Tag");
         assetCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().assetTag()));
-        TableColumn<AssetTransferDto, String> statusCol = new TableColumn<>("Status");
-        statusCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().status().name()));
-        TableColumn<AssetTransferDto, String> routeCol = new TableColumn<>("Sending -> Receiving");
+        TableColumn<AssetTransferDto, UiSupport.StatusBadge> statusCol = new TableColumn<>("Status");
+        UiSupport.installBadgeColumn(statusCol, t -> new UiSupport.StatusBadge(
+                UiSupport.humanize(t.status()), UiSupport.toneForStatusName(t.status().name())));
+        TableColumn<AssetTransferDto, String> routeCol = new TableColumn<>("From -> To");
         routeCol.setCellValueFactory(c -> new SimpleStringProperty(
                 c.getValue().sourceDepartmentName() + " -> " + c.getValue().destinationDepartmentName()));
-        TableColumn<AssetTransferDto, String> custCol = new TableColumn<>("Dest Custodian");
+        TableColumn<AssetTransferDto, String> custCol = new TableColumn<>("Receiving Custodian");
         custCol.setCellValueFactory(c -> new SimpleStringProperty(
                 c.getValue().destinationCustodianName() != null ? c.getValue().destinationCustodianName() : "-"));
-        TableColumn<AssetTransferDto, String> overdueCol = new TableColumn<>("Overdue");
-        overdueCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().isOverdue() ? "OVERDUE" : "No"));
-        TableColumn<AssetTransferDto, Long> verCol = new TableColumn<>("Ver");
-        verCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().version()));
-        table.getColumns().addAll(idCol, codeCol, modeCol, assetCol, statusCol, routeCol, custCol, overdueCol, verCol);
+        TableColumn<AssetTransferDto, UiSupport.StatusBadge> overdueCol = new TableColumn<>("Overdue");
+        UiSupport.installBadgeColumn(overdueCol, t -> t.isOverdue()
+                ? new UiSupport.StatusBadge("Overdue", UiSupport.Tone.DANGER)
+                : new UiSupport.StatusBadge("No", UiSupport.Tone.NEUTRAL));
+        table.getColumns().addAll(codeCol, modeCol, assetCol, statusCol, routeCol, custCol, overdueCol);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         return table;
     }

@@ -2,9 +2,11 @@ package et.edu.dbu.iams.desktop.ui;
 
 import et.edu.dbu.iams.contracts.AssetMovementResultDto;
 import et.edu.dbu.iams.contracts.AssignAssetCustodianRequest;
+import et.edu.dbu.iams.contracts.DepartmentDto;
 import et.edu.dbu.iams.contracts.IndividualAssetDto;
 import et.edu.dbu.iams.contracts.IndividualAssetListResponse;
 import et.edu.dbu.iams.contracts.InventoryMovementEventType;
+import et.edu.dbu.iams.contracts.LocationDto;
 import et.edu.dbu.iams.contracts.MoveAssetLocationRequest;
 import et.edu.dbu.iams.contracts.MoveStockLocationRequest;
 import et.edu.dbu.iams.contracts.MovementHistoryDto;
@@ -14,36 +16,43 @@ import et.edu.dbu.iams.contracts.QuantityStockBucketDto;
 import et.edu.dbu.iams.contracts.QuantityStockBucketListResponse;
 import et.edu.dbu.iams.contracts.StockReturnRequest;
 import et.edu.dbu.iams.contracts.StockTransferRequest;
+import et.edu.dbu.iams.contracts.UserSummaryDto;
 import et.edu.dbu.iams.desktop.http.IamsHttpClient;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
+import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonBar;
+import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
+import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.Spinner;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
+import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /**
- * M05 Asset & Quantity-Stock Movements desktop pane:
- * Section 1 handles Individual Asset direct location moves, custodian assignments, and
- * append-only movement history.
- * Section 2 handles Quantity-Stock location moves, interdepartmental stock transfers, and
- * Central Pool stock returns (explicitly separated from individual-asset transfers, with
- * server-returned resulting balances and no general stock adjustment).
+ * Movements & Custody workspace using contextual modals with entity pickers, live stock
+ * balance previews, and plain-language movement timelines (zero raw ID typing).
  */
 public final class MovementsViewPane {
 
@@ -53,6 +62,7 @@ public final class MovementsViewPane {
     private final Consumer<String> endLoading;
 
     private IamsHttpClient httpClient;
+    private ReferenceDataStore refStore;
     private boolean assetMoveEnabled;
     private boolean custodyManageEnabled;
     private boolean stockMovementEnabled;
@@ -60,46 +70,27 @@ public final class MovementsViewPane {
 
     private final ScrollPane rootScroll;
 
-    // --- Section 1: Individual Asset Movements & History ---
+    // Individual assets & actions
     private final TextField assetTagFilterField;
     private final ObservableList<IndividualAssetDto> assetRows = FXCollections.observableArrayList();
     private final TableView<IndividualAssetDto> assetTable;
     private final Label selectedAssetSummaryLabel;
-
-    private final VBox assetLocationMoveBox;
-    private final TextField moveAssetIdField;
-    private final TextField moveTargetLocIdField;
-    private final TextField moveReasonField;
     private final Button moveLocationButton;
-
-    private final VBox custodianAssignBox;
-    private final TextField custAssetIdField;
-    private final TextField custUserIdField;
-    private final CheckBox clearCustodianCheck;
-    private final TextField custReasonField;
     private final Button assignCustodianButton;
 
-    private final TextField historyAssetFilterField;
+    // Movement history
     private final ComboBox<String> historyEventTypeBox;
-    private final TextField historyCustodianFilterField;
     private final ObservableList<MovementHistoryDto> movementRows = FXCollections.observableArrayList();
     private final TableView<MovementHistoryDto> movementHistoryTable;
 
-    // --- Section 2: Quantity-Stock Movements & Balances ---
+    // Quantity stock & actions
     private final ObservableList<QuantityStockBucketDto> bucketRows = FXCollections.observableArrayList();
     private final TableView<QuantityStockBucketDto> bucketTable;
     private final Label stockResultLabel;
+    private final Button stockMoveBtn;
+    private final Button stockTransferBtn;
+    private final Button stockReturnBtn;
 
-    private final VBox stockMovementBox;
-    private final ComboBox<String> stockOperationBox;
-    private final TextField stockSourceBucketField;
-    private final TextField stockDestDeptField;
-    private final TextField stockDestLocField;
-    private final TextField stockQtyField;
-    private final TextField stockReasonField;
-    private final Button submitStockMovementButton;
-
-    // Feedback & 409 refresh
     private final Label feedbackLabel;
     private final Button conflictRefreshButton;
 
@@ -108,172 +99,124 @@ public final class MovementsViewPane {
         this.endLoading = Objects.requireNonNull(endLoading, "endLoading must not be null");
 
         VBox container = new VBox(14);
-        container.setPadding(new Insets(16));
+        container.setPadding(new Insets(20));
+        container.getStyleClass().add("content-card");
 
-        Label heading = new Label("Individual Asset & Quantity-Stock Movements");
+        Label heading = new Label("Movements & Custody");
         heading.getStyleClass().add("section-heading");
+        Label subtitle = new Label("Move assets between rooms, assign or clear custodians, transfer stock across departments, and return unused stock.");
+        subtitle.getStyleClass().add("muted-text");
+        subtitle.setWrapText(true);
 
-        // --- Individual Assets Table & Detail ---
-        VBox assetCard = new VBox(10);
-        assetCard.getStyleClass().add("content-card");
-        assetCard.setPadding(new Insets(14));
-        Label assetTitle = new Label("Individual Asset Current State (Department, Location, Custodian, Hold)");
-        assetTitle.getStyleClass().add("form-heading");
+        // ================= TAB 1: INDIVIDUAL ASSETS & CUSTODY =================
+        VBox assetTab = new VBox(10);
+        assetTab.setPadding(new Insets(12, 0, 0, 0));
 
         assetTagFilterField = new TextField();
-        assetTagFilterField.setPromptText("Filter assets by tag (optional)");
-        Button refreshAssetsBtn = new Button("Load Assets");
+        assetTagFilterField.setPromptText("Search assets by tag...");
+        Button refreshAssetsBtn = new Button("Search");
         refreshAssetsBtn.getStyleClass().add("action-button");
         refreshAssetsBtn.setOnAction(e -> refreshAssetsAsync());
         DesktopErrorSupport.bindEnter(this::refreshAssetsAsync, assetTagFilterField);
-        HBox assetFilterRow = new HBox(8, assetTagFilterField, refreshAssetsBtn);
+        HBox assetFilterRow = new HBox(10, assetTagFilterField, refreshAssetsBtn);
         HBox.setHgrow(assetTagFilterField, Priority.ALWAYS);
 
         assetTable = buildAssetTable();
         assetTable.setItems(assetRows);
         assetTable.setPlaceholder(new Label("No individual assets loaded."));
-        assetTable.setPrefHeight(165);
-
-        selectedAssetSummaryLabel = new Label("Select an individual asset to populate IDs and view its movement history.");
-        selectedAssetSummaryLabel.setWrapText(true);
-        selectedAssetSummaryLabel.getStyleClass().add("muted-text");
-
-        assetTable.getSelectionModel().selectedItemProperty().addListener((obs, oldVal, selected) -> {
-            if (selected != null) {
-                onAssetSelected(selected);
+        assetTable.setPrefHeight(185);
+        assetTable.getSelectionModel().selectedItemProperty().addListener((obs, o, sel) -> {
+            if (sel != null) {
+                renderAssetSummary(sel);
+                loadAssetMovementsAsync(sel.assetId());
             }
+            updateButtonState();
         });
 
-        assetLocationMoveBox = new VBox(6);
-        assetLocationMoveBox.getStyleClass().add("form-panel");
-        assetLocationMoveBox.setPadding(new Insets(10));
-        Label locMoveTitle = new Label("Direct Location-Only Move (Preserves Department & Custodian)");
-        locMoveTitle.getStyleClass().add("status-key");
-        moveAssetIdField = new TextField();
-        moveAssetIdField.setPromptText("Asset ID *");
-        moveTargetLocIdField = new TextField();
-        moveTargetLocIdField.setPromptText("Target Location ID *");
-        moveReasonField = new TextField();
-        moveReasonField.setPromptText("Move reason *");
-        moveLocationButton = new Button("Move Asset Location");
+        selectedAssetSummaryLabel = new Label("Select an asset above to move it, update its custodian, or inspect its timeline.");
+        selectedAssetSummaryLabel.setWrapText(true);
+        selectedAssetSummaryLabel.getStyleClass().add("form-panel");
+        selectedAssetSummaryLabel.setPadding(new Insets(8, 12, 8, 12));
+
+        moveLocationButton = new Button("Move Location...");
         moveLocationButton.getStyleClass().add("action-button");
-        moveLocationButton.setOnAction(e -> submitAssetLocationMoveFromUi());
-        assetLocationMoveBox.getChildren().addAll(
-                locMoveTitle,
-                new HBox(8, moveAssetIdField, moveTargetLocIdField, moveReasonField, moveLocationButton));
+        moveLocationButton.setMinWidth(Region.USE_PREF_SIZE);
+        moveLocationButton.setOnAction(e -> openMoveLocationDialog());
 
-        custodianAssignBox = new VBox(6);
-        custodianAssignBox.getStyleClass().add("form-panel");
-        custodianAssignBox.setPadding(new Insets(10));
-        Label custTitle = new Label("Custodian Assignment / Change / Clear");
-        custTitle.getStyleClass().add("status-key");
-        custAssetIdField = new TextField();
-        custAssetIdField.setPromptText("Asset ID *");
-        custUserIdField = new TextField();
-        custUserIdField.setPromptText("Custodian User ID");
-        clearCustodianCheck = new CheckBox("Clear Custodian (NULL)");
-        clearCustodianCheck.selectedProperty().addListener((obs, o, clear) -> custUserIdField.setDisable(clear));
-        custReasonField = new TextField();
-        custReasonField.setPromptText("Custody update reason *");
-        assignCustodianButton = new Button("Update Custodian");
-        assignCustodianButton.getStyleClass().add("action-button");
-        assignCustodianButton.setOnAction(e -> submitCustodianUpdateFromUi());
-        custodianAssignBox.getChildren().addAll(
-                custTitle,
-                new HBox(8, custAssetIdField, custUserIdField, clearCustodianCheck, custReasonField, assignCustodianButton));
+        assignCustodianButton = new Button("Change Custodian...");
+        assignCustodianButton.getStyleClass().add("secondary-button");
+        assignCustodianButton.setMinWidth(Region.USE_PREF_SIZE);
+        assignCustodianButton.setOnAction(e -> openCustodianDialog());
 
-        assetCard.getChildren().addAll(
-                assetTitle, assetFilterRow, assetTable, selectedAssetSummaryLabel,
-                assetLocationMoveBox, custodianAssignBox);
+        HBox assetActions = new HBox(8, moveLocationButton, assignCustodianButton);
+        assetActions.setAlignment(Pos.CENTER_LEFT);
 
-        // --- Movement History Card ---
-        VBox historyCard = new VBox(10);
-        historyCard.getStyleClass().add("content-card");
-        historyCard.setPadding(new Insets(14));
-        Label historyTitle = new Label("Individual Asset Movement & Custody History (Backend Timeline)");
-        historyTitle.getStyleClass().add("form-heading");
-
-        historyAssetFilterField = new TextField();
-        historyAssetFilterField.setPromptText("Asset ID (optional)");
         ObservableList<String> eventOptions = FXCollections.observableArrayList(ALL_OPTION);
         for (InventoryMovementEventType et : InventoryMovementEventType.values()) {
             eventOptions.add(et.name());
         }
         historyEventTypeBox = new ComboBox<>(eventOptions);
         historyEventTypeBox.setValue(ALL_OPTION);
-        historyCustodianFilterField = new TextField();
-        historyCustodianFilterField.setPromptText("Custodian User ID (optional)");
-        Button searchHistoryBtn = new Button("Search Movements");
-        searchHistoryBtn.getStyleClass().add("action-button");
-        searchHistoryBtn.setOnAction(e -> searchMovementsAsync());
-        DesktopErrorSupport.bindEnter(this::searchMovementsAsync, historyAssetFilterField, historyCustodianFilterField);
+        historyEventTypeBox.setOnAction(e -> searchMovementsAsync());
+        Button searchHistBtn = new Button("Show All Movements");
+        searchHistBtn.getStyleClass().add("secondary-button");
+        searchHistBtn.setOnAction(e -> searchMovementsAsync());
 
-        HBox historyFilterRow = new HBox(8, historyAssetFilterField, historyEventTypeBox,
-                historyCustodianFilterField, searchHistoryBtn);
+        Label histTitle = new Label("Movement & Custody Timeline");
+        histTitle.getStyleClass().add("form-heading");
+        Region sp = new Region();
+        HBox.setHgrow(sp, Priority.ALWAYS);
         movementHistoryTable = buildMovementHistoryTable();
         movementHistoryTable.setItems(movementRows);
-        movementHistoryTable.setPlaceholder(new Label("No movement history entries loaded."));
-        movementHistoryTable.setPrefHeight(165);
-        historyCard.getChildren().addAll(historyTitle, historyFilterRow, movementHistoryTable);
+        movementHistoryTable.setPlaceholder(new Label("No movement history entries found."));
+        movementHistoryTable.setPrefHeight(175);
 
-        // --- Quantity-Stock Movements Card ---
-        VBox stockCard = new VBox(10);
-        stockCard.getStyleClass().add("content-card");
-        stockCard.setPadding(new Insets(14));
-        Label stockTitle = new Label("Quantity-Stock Movements & Resulting Server Balances (Distinct from Asset Transfers)");
-        stockTitle.getStyleClass().add("form-heading");
+        assetTab.getChildren().addAll(
+                assetFilterRow, assetTable, selectedAssetSummaryLabel, assetActions,
+                new HBox(10, histTitle, sp, historyEventTypeBox, searchHistBtn),
+                movementHistoryTable
+        );
 
-        Button refreshBucketsBtn = new Button("Refresh Stock Buckets");
+        // ================= TAB 2: QUANTITY STOCK MOVEMENTS =================
+        VBox stockTab = new VBox(10);
+        stockTab.setPadding(new Insets(12, 0, 0, 0));
+
+        Button refreshBucketsBtn = new Button("Refresh Stock");
         refreshBucketsBtn.getStyleClass().add("action-button");
         refreshBucketsBtn.setOnAction(e -> refreshBucketsAsync());
         bucketTable = buildBucketTable();
         bucketTable.setItems(bucketRows);
         bucketTable.setPlaceholder(new Label("No quantity stock buckets loaded."));
-        bucketTable.setPrefHeight(150);
+        bucketTable.setPrefHeight(220);
+        bucketTable.getSelectionModel().selectedItemProperty().addListener((obs, o, sel) -> updateButtonState());
 
-        stockResultLabel = new Label("Select a bucket and execute a stock location move, stock transfer, or Central Pool return.");
+        stockMoveBtn = new Button("Move Within Dept...");
+        stockMoveBtn.getStyleClass().add("action-button");
+        stockMoveBtn.setMinWidth(Region.USE_PREF_SIZE);
+        stockMoveBtn.setOnAction(e -> openStockDialog("MOVE"));
+
+        stockTransferBtn = new Button("Transfer to Dept...");
+        stockTransferBtn.getStyleClass().add("secondary-button");
+        stockTransferBtn.setMinWidth(Region.USE_PREF_SIZE);
+        stockTransferBtn.setOnAction(e -> openStockDialog("TRANSFER"));
+
+        stockReturnBtn = new Button("Return to Central Pool...");
+        stockReturnBtn.getStyleClass().add("secondary-button");
+        stockReturnBtn.setMinWidth(Region.USE_PREF_SIZE);
+        stockReturnBtn.setOnAction(e -> openStockDialog("RETURN"));
+
+        HBox stockActions = new HBox(8, stockMoveBtn, stockTransferBtn, stockReturnBtn, refreshBucketsBtn);
+        stockResultLabel = new Label("Select a stock bucket above to move, transfer between departments, or return unused stock to the Central Pool.");
         stockResultLabel.setWrapText(true);
         stockResultLabel.getStyleClass().add("muted-text");
 
-        stockMovementBox = new VBox(8);
-        stockMovementBox.getStyleClass().add("form-panel");
-        stockMovementBox.setPadding(new Insets(10));
-        stockOperationBox = new ComboBox<>(FXCollections.observableArrayList(
-                "STOCK_LOCATION_MOVE", "STOCK_TRANSFER", "STOCK_RETURN_TO_POOL"));
-        stockOperationBox.setValue("STOCK_LOCATION_MOVE");
-        stockSourceBucketField = new TextField();
-        stockSourceBucketField.setPromptText("Source Bucket ID *");
-        stockDestDeptField = new TextField();
-        stockDestDeptField.setPromptText("Dest Dept ID (Transfer)");
-        stockDestDeptField.setDisable(true);
-        bucketTable.getSelectionModel().selectedItemProperty().addListener((obs, o, selected) -> {
-            if (selected != null) {
-                stockSourceBucketField.setText(String.valueOf(selected.bucketId()));
-            }
-        });
-        stockOperationBox.valueProperty().addListener((obs, o, op) -> {
-            boolean needsDept = "STOCK_TRANSFER".equals(op);
-            stockDestDeptField.setDisable(!needsDept);
-            if (!needsDept) {
-                stockDestDeptField.clear();
-            }
-        });
-        stockDestLocField = new TextField();
-        stockDestLocField.setPromptText("Target / Pool Location ID *");
-        stockQtyField = new TextField();
-        stockQtyField.setPromptText("Quantity *");
-        stockReasonField = new TextField();
-        stockReasonField.setPromptText("Stock movement reason *");
-        submitStockMovementButton = new Button("Execute Stock Movement");
-        submitStockMovementButton.getStyleClass().add("action-button");
-        submitStockMovementButton.setOnAction(e -> submitStockMovementFromUi());
+        stockTab.getChildren().addAll(bucketTable, stockActions, stockResultLabel);
 
-        stockMovementBox.getChildren().addAll(
-                new HBox(8, stockOperationBox, stockSourceBucketField, stockDestDeptField, stockDestLocField, stockQtyField),
-                new HBox(8, stockReasonField, submitStockMovementButton));
-        HBox.setHgrow(stockReasonField, Priority.ALWAYS);
-
-        stockCard.getChildren().addAll(stockTitle, refreshBucketsBtn, bucketTable, stockMovementBox, stockResultLabel);
+        TabPane tabs = new TabPane(
+                new Tab("Individual Assets & Custody", assetTab),
+                new Tab("Quantity Stock Movements", stockTab)
+        );
+        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
 
         feedbackLabel = new Label();
         feedbackLabel.setWrapText(true);
@@ -286,7 +229,7 @@ public final class MovementsViewPane {
         HBox feedbackBar = new HBox(10, feedbackLabel, conflictRefreshButton);
         HBox.setHgrow(feedbackLabel, Priority.ALWAYS);
 
-        container.getChildren().addAll(heading, assetCard, historyCard, stockCard, feedbackBar);
+        container.getChildren().addAll(heading, subtitle, tabs, feedbackBar);
         rootScroll = new ScrollPane(container);
         rootScroll.setFitToWidth(true);
         setCapabilities(false, false, false);
@@ -300,45 +243,193 @@ public final class MovementsViewPane {
         this.httpClient = httpClient;
     }
 
+    public void setReferenceDataStore(ReferenceDataStore refStore) {
+        this.refStore = refStore;
+    }
+
+    public void clearState() {
+        assetRows.clear();
+        movementRows.clear();
+        bucketRows.clear();
+        selectedAssetSummaryLabel.setText("Select an asset above to move it, update its custodian, or inspect its timeline.");
+        DesktopErrorSupport.clearFeedback(feedbackLabel);
+        conflictRefreshButton.setVisible(false);
+        conflictRefreshButton.setManaged(false);
+    }
+
     public void setCapabilities(boolean assetMoveEnabled, boolean custodyManageEnabled, boolean stockMovementEnabled) {
         this.assetMoveEnabled = assetMoveEnabled;
         this.custodyManageEnabled = custodyManageEnabled;
         this.stockMovementEnabled = stockMovementEnabled;
-
-        assetLocationMoveBox.setVisible(assetMoveEnabled);
-        assetLocationMoveBox.setManaged(assetMoveEnabled);
-        custodianAssignBox.setVisible(custodyManageEnabled);
-        custodianAssignBox.setManaged(custodyManageEnabled);
-        stockMovementBox.setVisible(stockMovementEnabled);
-        stockMovementBox.setManaged(stockMovementEnabled);
+        moveLocationButton.setVisible(assetMoveEnabled);
+        moveLocationButton.setManaged(assetMoveEnabled);
+        assignCustodianButton.setVisible(custodyManageEnabled);
+        assignCustodianButton.setManaged(custodyManageEnabled);
+        stockMoveBtn.setVisible(stockMovementEnabled);
+        stockMoveBtn.setManaged(stockMovementEnabled);
+        stockTransferBtn.setVisible(stockMovementEnabled);
+        stockTransferBtn.setManaged(stockMovementEnabled);
+        stockReturnBtn.setVisible(stockMovementEnabled);
+        stockReturnBtn.setManaged(stockMovementEnabled);
         updateButtonState();
     }
 
+    private void openMoveLocationDialog() {
+        IndividualAssetDto asset = assetTable.getSelectionModel().getSelectedItem();
+        if (asset == null || httpClient == null) return;
+        ReferenceDataStore store = ensureRefStore();
+        store.refreshLocationsAsync().thenRun(() -> DesktopErrorSupport.runOnFxThread(() -> {
+            ComboBox<UiSupport.EntityOption<LocationDto>> locPicker = UiSupport.createEntityPicker("New location...", 320);
+            UiSupport.populatePicker(locPicker, store.activeLocations(),
+                    LocationDto::locationId, l -> l.name() + " (" + l.code() + ")", false);
+            TextField reasonField = new TextField();
+            reasonField.setPromptText("Reason for moving this asset *");
+
+            GridPane grid = UiSupport.createFormGrid();
+            UiSupport.addFormRow(grid, 0, "Current Location", new Label(asset.locationName()), null);
+            UiSupport.addFormRow(grid, 1, "New Location *", locPicker, "Preserves department and custodian.");
+            UiSupport.addFormRow(grid, 2, "Reason *", reasonField, null);
+
+            Dialog<ButtonType> dlg = UiSupport.createTaskDialog(rootScroll, "Move Asset Location",
+                    asset.assetTag() + " - " + asset.assetTypeName(), grid, "Move Asset", false);
+            Optional<ButtonType> res = dlg.showAndWait();
+            if (res.isEmpty() || res.get().getButtonData() != ButtonBar.ButtonData.OK_DONE) return;
+            Long locId = UiSupport.selectedIdOrNull(locPicker);
+            String reason = DesktopErrorSupport.optionalText(reasonField.getText());
+            if (locId == null || reason == null) {
+                DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton,
+                        new IllegalArgumentException("Choose a location and enter a reason."));
+                return;
+            }
+            submitMoveAssetLocation(asset.assetId(), new MoveAssetLocationRequest(locId, reason));
+        }));
+    }
+
+    private void openCustodianDialog() {
+        IndividualAssetDto asset = assetTable.getSelectionModel().getSelectedItem();
+        if (asset == null || httpClient == null) return;
+        ReferenceDataStore store = ensureRefStore();
+        store.refreshUsersAsync().thenRun(() -> DesktopErrorSupport.runOnFxThread(() -> {
+            ComboBox<UiSupport.EntityOption<UserSummaryDto>> userPicker =
+                    UiSupport.createEntityPicker("Choose custodian...", 320);
+            UiSupport.populatePicker(userPicker, store.activeUsersForDepartment(asset.responsibleDepartmentId()),
+                    UserSummaryDto::userId, ReferenceDataStore::formatUserOption, false);
+            CheckBox clearCheck = new CheckBox("Clear custodian (leave unassigned)");
+            userPicker.disableProperty().bind(clearCheck.selectedProperty());
+            TextField reasonField = new TextField();
+            reasonField.setPromptText("Reason for custody change *");
+
+            GridPane grid = UiSupport.createFormGrid();
+            UiSupport.addFormRow(grid, 0, "Current Custodian",
+                    new Label(asset.individualCustodianName() != null ? asset.individualCustodianName() : "None"), null);
+            UiSupport.addFormRow(grid, 1, "New Custodian", new VBox(6, userPicker, clearCheck), null);
+            UiSupport.addFormRow(grid, 2, "Reason *", reasonField, null);
+
+            Dialog<ButtonType> dlg = UiSupport.createTaskDialog(rootScroll, "Update Asset Custodian",
+                    asset.assetTag() + " - " + asset.assetTypeName(), grid, "Save Custodian", false);
+            Optional<ButtonType> res = dlg.showAndWait();
+            if (res.isEmpty() || res.get().getButtonData() != ButtonBar.ButtonData.OK_DONE) return;
+            String reason = DesktopErrorSupport.optionalText(reasonField.getText());
+            Long uid = clearCheck.isSelected() ? null : UiSupport.selectedIdOrNull(userPicker);
+            if (reason == null || (!clearCheck.isSelected() && uid == null)) {
+                DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton,
+                        new IllegalArgumentException("Select a custodian (or check clear) and enter a reason."));
+                return;
+            }
+            submitUpdateCustodian(asset.assetId(), new AssignAssetCustodianRequest(uid, reason));
+        }));
+    }
+
+    private void openStockDialog(String mode) {
+        QuantityStockBucketDto bucket = bucketTable.getSelectionModel().getSelectedItem();
+        if (bucket == null || httpClient == null) return;
+        ReferenceDataStore store = ensureRefStore();
+        store.refreshCoreAsync().thenRun(() -> DesktopErrorSupport.runOnFxThread(() -> {
+            int max = Math.max(1, bucket.availableQuantity());
+            Spinner<Integer> qtySpinner = new Spinner<>(1, max, 1);
+            qtySpinner.setEditable(true);
+            Label preview = UiSupport.createHintLabel("After move: Source " + bucket.availableQuantity()
+                    + " -> " + (bucket.availableQuantity() - 1));
+            qtySpinner.valueProperty().addListener((o, oldV, newV) -> {
+                int v = newV != null ? newV : 0;
+                preview.setText("After move: Source available " + bucket.availableQuantity()
+                        + " -> " + Math.max(0, bucket.availableQuantity() - v));
+            });
+
+            ComboBox<UiSupport.EntityOption<DepartmentDto>> deptPicker =
+                    UiSupport.createEntityPicker("Destination department...", 320);
+            UiSupport.populatePicker(deptPicker, store.activeDepartments(),
+                    DepartmentDto::departmentId, d -> d.name() + " (" + d.code() + ")", false);
+
+            ComboBox<UiSupport.EntityOption<LocationDto>> locPicker =
+                    UiSupport.createEntityPicker("Target location...", 320);
+            UiSupport.populatePicker(locPicker, store.activeLocations(),
+                    LocationDto::locationId, l -> l.name() + " (" + l.code() + ")", false);
+            if (!locPicker.getItems().isEmpty()) locPicker.getSelectionModel().selectFirst();
+
+            TextField reasonField = new TextField();
+            reasonField.setPromptText("Reason *");
+
+            GridPane grid = UiSupport.createFormGrid();
+            int r = 0;
+            if ("TRANSFER".equals(mode)) {
+                UiSupport.addFormRow(grid, r++, "Destination Dept *", deptPicker, null);
+            }
+            UiSupport.addFormRow(grid, r++, "RETURN".equals(mode) ? "Central Pool Location *" : "Target Location *", locPicker, null);
+            UiSupport.addFormRow(grid, r++, "Quantity *", new VBox(4, qtySpinner, preview), null);
+            UiSupport.addFormRow(grid, r, "Reason *", reasonField, null);
+
+            String title = switch (mode) {
+                case "TRANSFER" -> "Transfer Stock to Department";
+                case "RETURN" -> "Return Stock to Central Pool";
+                default -> "Move Stock Within Department";
+            };
+            Dialog<ButtonType> dlg = UiSupport.createTaskDialog(rootScroll, title,
+                    bucket.assetTypeName() + " @ " + bucket.locationName() + " (" + bucket.availableQuantity() + " available)",
+                    grid, "Confirm", false);
+            Optional<ButtonType> res = dlg.showAndWait();
+            if (res.isEmpty() || res.get().getButtonData() != ButtonBar.ButtonData.OK_DONE) return;
+
+            Long locId = UiSupport.selectedIdOrNull(locPicker);
+            String reason = DesktopErrorSupport.optionalText(reasonField.getText());
+            if (locId == null || reason == null) {
+                DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton,
+                        new IllegalArgumentException("Choose a location and enter a reason."));
+                return;
+            }
+            if ("TRANSFER".equals(mode)) {
+                Long deptId = UiSupport.selectedIdOrNull(deptPicker);
+                if (deptId == null) {
+                    DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton,
+                            new IllegalArgumentException("Choose a destination department."));
+                    return;
+                }
+                submitStockTransfer(new StockTransferRequest(bucket.bucketId(), deptId, locId, qtySpinner.getValue(), reason));
+            } else if ("RETURN".equals(mode)) {
+                submitStockReturn(new StockReturnRequest(bucket.bucketId(), locId, qtySpinner.getValue(), reason));
+            } else {
+                submitStockLocationMove(bucket.bucketId(), new MoveStockLocationRequest(locId, qtySpinner.getValue(), reason));
+            }
+        }));
+    }
+
     public CompletableFuture<Void> refreshAllAsync() {
-        return CompletableFuture.allOf(
-                refreshAssetsAsync(),
-                refreshBucketsAsync(),
-                searchMovementsAsync()
-        );
+        return CompletableFuture.allOf(refreshAssetsAsync(), refreshBucketsAsync(), searchMovementsAsync());
     }
 
     public CompletableFuture<Void> refreshAssetsAsync() {
-        if (httpClient == null) {
-            return CompletableFuture.completedFuture(null);
-        }
+        if (httpClient == null) return CompletableFuture.completedFuture(null);
         String tag = DesktopErrorSupport.optionalText(assetTagFilterField.getText());
         DesktopErrorSupport.runOnFxThread(() -> beginLoading.accept("Loading assets..."));
         return httpClient.listIndividualAssets(
                         null, null, null, null, false, null, null, null, null, tag, null, 0, 50)
                 .handle((IndividualAssetListResponse res, Throwable err) -> {
                     DesktopErrorSupport.runOnFxThread(() -> {
-                        if (err != null) {
-                            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
-                        } else {
+                        if (err != null) DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
+                        else {
                             assetRows.setAll(res.assets());
-                            DesktopErrorSupport.applySuccessFeedback(
-                                    feedbackLabel, conflictRefreshButton,
-                                    "Loaded " + res.assets().size() + " individual asset(s).");
+                            DesktopErrorSupport.applySuccessFeedback(feedbackLabel, conflictRefreshButton,
+                                    "Loaded " + res.assets().size() + " asset(s).");
                         }
                         endLoading.accept("Assets loaded.");
                     });
@@ -347,18 +438,13 @@ public final class MovementsViewPane {
     }
 
     public CompletableFuture<Void> loadAssetMovementsAsync(long assetId) {
-        if (httpClient == null) {
-            return CompletableFuture.completedFuture(null);
-        }
-        DesktopErrorSupport.runOnFxThread(() -> beginLoading.accept("Loading movements for asset #" + assetId + "..."));
+        if (httpClient == null) return CompletableFuture.completedFuture(null);
+        DesktopErrorSupport.runOnFxThread(() -> beginLoading.accept("Loading movement history..."));
         return httpClient.listAssetMovements(assetId, 0, 50)
                 .handle((MovementHistoryListResponse res, Throwable err) -> {
                     DesktopErrorSupport.runOnFxThread(() -> {
-                        if (err != null) {
-                            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
-                        } else {
-                            movementRows.setAll(res.movements());
-                        }
+                        if (err != null) DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
+                        else movementRows.setAll(res.movements());
                         endLoading.accept("Asset movements loaded.");
                     });
                     return null;
@@ -366,33 +452,16 @@ public final class MovementsViewPane {
     }
 
     public CompletableFuture<Void> searchMovementsAsync() {
-        if (httpClient == null) {
-            return CompletableFuture.completedFuture(null);
-        }
-        Long assetId;
-        Long custodianId;
-        try {
-            assetId = DesktopErrorSupport.parseOptionalPositiveLong(historyAssetFilterField.getText(), "Asset ID");
-            custodianId = DesktopErrorSupport.parseOptionalPositiveLong(
-                    historyCustodianFilterField.getText(), "Custodian User ID");
-        } catch (IllegalArgumentException ex) {
-            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, ex);
-            return CompletableFuture.completedFuture(null);
-        }
+        if (httpClient == null) return CompletableFuture.completedFuture(null);
         String rawType = historyEventTypeBox.getValue();
         InventoryMovementEventType eventType = (rawType != null && !ALL_OPTION.equals(rawType))
-                ? InventoryMovementEventType.valueOf(rawType)
-                : null;
-
-        DesktopErrorSupport.runOnFxThread(() -> beginLoading.accept("Searching movement history..."));
-        return httpClient.searchMovements(assetId, eventType, custodianId, 0, 50)
+                ? InventoryMovementEventType.valueOf(rawType) : null;
+        DesktopErrorSupport.runOnFxThread(() -> beginLoading.accept("Loading movements..."));
+        return httpClient.searchMovements(null, eventType, null, 0, 50)
                 .handle((MovementHistoryListResponse res, Throwable err) -> {
                     DesktopErrorSupport.runOnFxThread(() -> {
-                        if (err != null) {
-                            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
-                        } else {
-                            movementRows.setAll(res.movements());
-                        }
+                        if (err != null) DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
+                        else movementRows.setAll(res.movements());
                         endLoading.accept("Movement search complete.");
                     });
                     return null;
@@ -400,62 +469,32 @@ public final class MovementsViewPane {
     }
 
     public CompletableFuture<Void> refreshBucketsAsync() {
-        if (httpClient == null) {
-            return CompletableFuture.completedFuture(null);
-        }
+        if (httpClient == null) return CompletableFuture.completedFuture(null);
         DesktopErrorSupport.runOnFxThread(() -> beginLoading.accept("Loading stock buckets..."));
         return httpClient.listStockBuckets(null, null, null, null, false, null, false, 0, 50)
                 .handle((QuantityStockBucketListResponse res, Throwable err) -> {
                     DesktopErrorSupport.runOnFxThread(() -> {
-                        if (err != null) {
-                            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
-                        } else {
-                            bucketRows.setAll(res.buckets());
-                        }
+                        if (err != null) DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
+                        else bucketRows.setAll(res.buckets());
                         endLoading.accept("Stock buckets loaded.");
                     });
                     return null;
                 });
     }
 
-    CompletableFuture<AssetMovementResultDto> submitAssetLocationMoveFromUi() {
-        if (httpClient == null || mutationInFlight) {
-            return CompletableFuture.completedFuture(null);
-        }
-        long assetId;
-        MoveAssetLocationRequest request;
-        try {
-            assetId = DesktopErrorSupport.parsePositiveLong(moveAssetIdField.getText(), "Asset ID");
-            long targetLocId = DesktopErrorSupport.parsePositiveLong(moveTargetLocIdField.getText(), "Target Location ID");
-            String reason = DesktopErrorSupport.optionalText(moveReasonField.getText());
-            if (reason == null) {
-                throw new IllegalArgumentException("Move reason is required.");
-            }
-            request = new MoveAssetLocationRequest(targetLocId, reason);
-        } catch (IllegalArgumentException ex) {
-            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, ex);
-            return CompletableFuture.completedFuture(null);
-        }
-        return submitMoveAssetLocation(assetId, request);
-    }
-
     public CompletableFuture<AssetMovementResultDto> submitMoveAssetLocation(long assetId, MoveAssetLocationRequest request) {
-        if (httpClient == null || mutationInFlight) {
-            return CompletableFuture.completedFuture(null);
-        }
+        if (httpClient == null || mutationInFlight) return CompletableFuture.completedFuture(null);
         setMutationInFlight(true);
         DesktopErrorSupport.runOnFxThread(() -> beginLoading.accept("Moving asset location..."));
         return httpClient.moveAssetLocation(assetId, request)
                 .handle((AssetMovementResultDto res, Throwable err) -> {
                     DesktopErrorSupport.runOnFxThread(() -> {
                         setMutationInFlight(false);
-                        if (err != null) {
-                            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
-                        } else {
+                        if (err != null) DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
+                        else {
                             renderAssetSummary(res.asset());
-                            DesktopErrorSupport.applySuccessFeedback(
-                                    feedbackLabel, conflictRefreshButton,
-                                    "Moved asset " + res.asset().assetTag() + " to location " + res.asset().locationName() + ".");
+                            DesktopErrorSupport.applySuccessFeedback(feedbackLabel, conflictRefreshButton,
+                                    "Moved " + res.asset().assetTag() + " to " + res.asset().locationName() + ".");
                             refreshAssetsAsync();
                             loadAssetMovementsAsync(assetId);
                         }
@@ -465,52 +504,22 @@ public final class MovementsViewPane {
                 });
     }
 
-    CompletableFuture<AssetMovementResultDto> submitCustodianUpdateFromUi() {
-        if (httpClient == null || mutationInFlight) {
-            return CompletableFuture.completedFuture(null);
-        }
-        long assetId;
-        AssignAssetCustodianRequest request;
-        try {
-            assetId = DesktopErrorSupport.parsePositiveLong(custAssetIdField.getText(), "Asset ID");
-            Long custodianId = clearCustodianCheck.isSelected()
-                    ? null
-                    : DesktopErrorSupport.parseOptionalPositiveLong(custUserIdField.getText(), "Custodian User ID");
-            String reason = DesktopErrorSupport.optionalText(custReasonField.getText());
-            if (reason == null) {
-                throw new IllegalArgumentException("Custody update reason is required.");
-            }
-            request = new AssignAssetCustodianRequest(custodianId, reason);
-        } catch (IllegalArgumentException ex) {
-            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, ex);
-            return CompletableFuture.completedFuture(null);
-        }
-        return submitUpdateCustodian(assetId, request);
-    }
-
     public CompletableFuture<AssetMovementResultDto> submitUpdateCustodian(
-            long assetId,
-            AssignAssetCustodianRequest request
-    ) {
-        if (httpClient == null || mutationInFlight) {
-            return CompletableFuture.completedFuture(null);
-        }
+            long assetId, AssignAssetCustodianRequest request) {
+        if (httpClient == null || mutationInFlight) return CompletableFuture.completedFuture(null);
         setMutationInFlight(true);
         DesktopErrorSupport.runOnFxThread(() -> beginLoading.accept("Updating custodian..."));
         return httpClient.assignOrUpdateCustodian(assetId, request)
                 .handle((AssetMovementResultDto res, Throwable err) -> {
                     DesktopErrorSupport.runOnFxThread(() -> {
                         setMutationInFlight(false);
-                        if (err != null) {
-                            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
-                        } else {
+                        if (err != null) DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
+                        else {
                             renderAssetSummary(res.asset());
                             String custDesc = res.asset().individualCustodianName() != null
-                                    ? res.asset().individualCustodianName()
-                                    : "None";
-                            DesktopErrorSupport.applySuccessFeedback(
-                                    feedbackLabel, conflictRefreshButton,
-                                    "Updated custodian for asset " + res.asset().assetTag() + " -> " + custDesc + ".");
+                                    ? res.asset().individualCustodianName() : "None";
+                            DesktopErrorSupport.applySuccessFeedback(feedbackLabel, conflictRefreshButton,
+                                    "Updated custodian for " + res.asset().assetTag() + " -> " + custDesc + ".");
                             refreshAssetsAsync();
                             loadAssetMovementsAsync(assetId);
                         }
@@ -520,81 +529,37 @@ public final class MovementsViewPane {
                 });
     }
 
-    CompletableFuture<PairedStockMovementResponse> submitStockMovementFromUi() {
-        if (httpClient == null || mutationInFlight) {
-            return CompletableFuture.completedFuture(null);
-        }
-        String op = stockOperationBox.getValue();
-        try {
-            long sourceBucketId = DesktopErrorSupport.parsePositiveLong(stockSourceBucketField.getText(), "Source Bucket ID");
-            long targetLocId = DesktopErrorSupport.parsePositiveLong(stockDestLocField.getText(), "Target Location ID");
-            int qty = DesktopErrorSupport.parsePositiveInt(stockQtyField.getText(), "Quantity");
-            String reason = DesktopErrorSupport.optionalText(stockReasonField.getText());
-            if (reason == null) {
-                throw new IllegalArgumentException("Stock movement reason is required.");
-            }
-            if ("STOCK_TRANSFER".equals(op)) {
-                long destDeptId = DesktopErrorSupport.parsePositiveLong(stockDestDeptField.getText(), "Destination Dept ID");
-                return submitStockTransfer(new StockTransferRequest(sourceBucketId, destDeptId, targetLocId, qty, reason));
-            }
-            if ("STOCK_RETURN_TO_POOL".equals(op)) {
-                return submitStockReturn(new StockReturnRequest(sourceBucketId, targetLocId, qty, reason));
-            }
-            return submitStockLocationMove(sourceBucketId, new MoveStockLocationRequest(targetLocId, qty, reason));
-        } catch (IllegalArgumentException ex) {
-            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, ex);
-            return CompletableFuture.completedFuture(null);
-        }
-    }
-
     public CompletableFuture<PairedStockMovementResponse> submitStockLocationMove(
-            long bucketId,
-            MoveStockLocationRequest request
-    ) {
-        return handleStockMovementFuture(
-                "Moving quantity stock location...",
-                httpClient.moveStockLocation(bucketId, request));
+            long bucketId, MoveStockLocationRequest request) {
+        return handleStockMovementFuture("Moving stock...", httpClient.moveStockLocation(bucketId, request));
     }
 
     public CompletableFuture<PairedStockMovementResponse> submitStockTransfer(StockTransferRequest request) {
-        return handleStockMovementFuture(
-                "Transferring quantity stock between departments...",
-                httpClient.transferStock(request));
+        return handleStockMovementFuture("Transferring stock...", httpClient.transferStock(request));
     }
 
     public CompletableFuture<PairedStockMovementResponse> submitStockReturn(StockReturnRequest request) {
-        return handleStockMovementFuture(
-                "Returning quantity stock to Central Pool...",
-                httpClient.returnStockToCentralPool(request));
+        return handleStockMovementFuture("Returning stock...", httpClient.returnStockToCentralPool(request));
     }
 
     private CompletableFuture<PairedStockMovementResponse> handleStockMovementFuture(
-            String loadingMessage,
-            CompletableFuture<PairedStockMovementResponse> future
-    ) {
-        if (httpClient == null || mutationInFlight) {
-            return CompletableFuture.completedFuture(null);
-        }
+            String loadingMessage, CompletableFuture<PairedStockMovementResponse> future) {
+        if (httpClient == null || mutationInFlight) return CompletableFuture.completedFuture(null);
         setMutationInFlight(true);
         DesktopErrorSupport.runOnFxThread(() -> beginLoading.accept(loadingMessage));
         return future.handle((PairedStockMovementResponse res, Throwable err) -> {
             DesktopErrorSupport.runOnFxThread(() -> {
                 setMutationInFlight(false);
-                if (err != null) {
-                    DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
-                } else {
+                if (err != null) DesktopErrorSupport.applyErrorFeedback(feedbackLabel, conflictRefreshButton, err);
+                else {
                     QuantityStockBucketDto src = res.sourceBucket();
                     QuantityStockBucketDto dst = res.destinationBucket();
                     String summary = String.format(
-                            "Paired movement complete (newDest=%s) | Source Bucket #%d (%s): onHand=%d, avail=%d | Dest Bucket #%d (%s): onHand=%d, avail=%d",
-                            res.destinationBucketCreated(),
-                            src.bucketId(),
+                            "Moved stock successfully | Source (%s @ %s): onHand=%d, avail=%d | Destination (%s @ %s): onHand=%d, avail=%d",
                             src.responsibleDepartmentName() != null ? src.responsibleDepartmentName() : "Central Pool",
-                            src.onHandQuantity(), src.availableQuantity(),
-                            dst.bucketId(),
+                            src.locationName(), src.onHandQuantity(), src.availableQuantity(),
                             dst.responsibleDepartmentName() != null ? dst.responsibleDepartmentName() : "Central Pool",
-                            dst.onHandQuantity(), dst.availableQuantity()
-                    );
+                            dst.locationName(), dst.onHandQuantity(), dst.availableQuantity());
                     stockResultLabel.setText(summary);
                     DesktopErrorSupport.applySuccessFeedback(feedbackLabel, conflictRefreshButton, summary);
                     refreshBucketsAsync();
@@ -605,26 +570,23 @@ public final class MovementsViewPane {
         });
     }
 
-    private void onAssetSelected(IndividualAssetDto selected) {
-        moveAssetIdField.setText(String.valueOf(selected.assetId()));
-        custAssetIdField.setText(String.valueOf(selected.assetId()));
-        historyAssetFilterField.setText(String.valueOf(selected.assetId()));
-        renderAssetSummary(selected);
-        loadAssetMovementsAsync(selected.assetId());
-    }
-
     private void renderAssetSummary(IndividualAssetDto asset) {
         selectedAssetSummaryLabel.setText(String.format(
-                "Asset #%d (%s) | Dept: %s | Location: %s | Custodian: %s | Allocation: %s | Op: %s | Hold: %s",
-                asset.assetId(),
+                "%s (%s)  |  Dept: %s  |  Location: %s  |  Custodian: %s  |  Status: %s  |  Hold: %s",
                 asset.assetTag(),
+                asset.assetTypeName(),
                 asset.responsibleDepartmentName() != null ? asset.responsibleDepartmentName() : "Central Pool",
                 asset.locationName(),
                 asset.individualCustodianName() != null ? asset.individualCustodianName() : "None",
-                asset.allocationState(),
-                asset.operationalState(),
-                asset.reviewerHoldActive() ? "ACTIVE (" + asset.reviewerHoldReason() + ")" : "None"
+                UiSupport.humanize(asset.operationalState()),
+                asset.reviewerHoldActive() ? "Active - " + asset.reviewerHoldReason() : "None"
         ));
+    }
+
+    private ReferenceDataStore ensureRefStore() {
+        ReferenceDataStore s = refStore != null ? refStore : new ReferenceDataStore();
+        s.setHttpClient(httpClient);
+        return s;
     }
 
     private void setMutationInFlight(boolean inFlight) {
@@ -633,48 +595,32 @@ public final class MovementsViewPane {
     }
 
     private void updateButtonState() {
-        moveLocationButton.setDisable(!assetMoveEnabled || mutationInFlight);
-        assignCustodianButton.setDisable(!custodyManageEnabled || mutationInFlight);
-        submitStockMovementButton.setDisable(!stockMovementEnabled || mutationInFlight);
+        boolean hasAsset = assetTable.getSelectionModel().getSelectedItem() != null;
+        boolean hasBucket = bucketTable.getSelectionModel().getSelectedItem() != null;
+        moveLocationButton.setDisable(!assetMoveEnabled || mutationInFlight || !hasAsset);
+        assignCustodianButton.setDisable(!custodyManageEnabled || mutationInFlight || !hasAsset);
+        stockMoveBtn.setDisable(!stockMovementEnabled || mutationInFlight || !hasBucket);
+        stockTransferBtn.setDisable(!stockMovementEnabled || mutationInFlight || !hasBucket);
+        stockReturnBtn.setDisable(!stockMovementEnabled || mutationInFlight || !hasBucket);
     }
 
     // Accessors for headless tests
-    public ObservableList<IndividualAssetDto> getAssetRows() {
-        return assetRows;
-    }
-
-    public ObservableList<MovementHistoryDto> getMovementRows() {
-        return movementRows;
-    }
-
-    public ObservableList<QuantityStockBucketDto> getBucketRows() {
-        return bucketRows;
-    }
-
-    public String getSelectedAssetSummaryText() {
-        return selectedAssetSummaryLabel.getText();
-    }
-
-    public String getStockResultText() {
-        return stockResultLabel.getText();
-    }
-
-    public String getFeedbackText() {
-        return feedbackLabel.getText();
-    }
-
-    public boolean isConflictRefreshVisible() {
-        return conflictRefreshButton.isVisible();
-    }
+    public ObservableList<IndividualAssetDto> getAssetRows() { return assetRows; }
+    public ObservableList<MovementHistoryDto> getMovementRows() { return movementRows; }
+    public ObservableList<QuantityStockBucketDto> getBucketRows() { return bucketRows; }
+    public String getSelectedAssetSummaryText() { return selectedAssetSummaryLabel.getText(); }
+    public String getStockResultText() { return stockResultLabel.getText(); }
+    public String getFeedbackText() { return feedbackLabel.getText(); }
+    public boolean isConflictRefreshVisible() { return conflictRefreshButton.isVisible(); }
 
     @SuppressWarnings("unchecked")
     private static TableView<IndividualAssetDto> buildAssetTable() {
         TableView<IndividualAssetDto> table = new TableView<>();
-        TableColumn<IndividualAssetDto, Long> idCol = new TableColumn<>("ID");
-        idCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().assetId()));
-        TableColumn<IndividualAssetDto, String> tagCol = new TableColumn<>("Tag");
+        TableColumn<IndividualAssetDto, String> tagCol = new TableColumn<>("Asset Tag");
         tagCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().assetTag()));
-        TableColumn<IndividualAssetDto, String> deptCol = new TableColumn<>("Department");
+        TableColumn<IndividualAssetDto, String> typeCol = new TableColumn<>("Asset Type");
+        typeCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().assetTypeName()));
+        TableColumn<IndividualAssetDto, String> deptCol = new TableColumn<>("Department / Pool");
         deptCol.setCellValueFactory(c -> new SimpleStringProperty(
                 c.getValue().responsibleDepartmentName() != null ? c.getValue().responsibleDepartmentName() : "Central Pool"));
         TableColumn<IndividualAssetDto, String> locCol = new TableColumn<>("Location");
@@ -682,11 +628,11 @@ public final class MovementsViewPane {
         TableColumn<IndividualAssetDto, String> custCol = new TableColumn<>("Custodian");
         custCol.setCellValueFactory(c -> new SimpleStringProperty(
                 c.getValue().individualCustodianName() != null ? c.getValue().individualCustodianName() : "-"));
-        TableColumn<IndividualAssetDto, String> allocCol = new TableColumn<>("Alloc State");
-        allocCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().allocationState().name()));
-        TableColumn<IndividualAssetDto, String> holdCol = new TableColumn<>("Reviewer Hold");
-        holdCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().reviewerHoldActive() ? "HOLD" : "No"));
-        table.getColumns().addAll(idCol, tagCol, deptCol, locCol, custCol, allocCol, holdCol);
+        TableColumn<IndividualAssetDto, UiSupport.StatusBadge> holdCol = new TableColumn<>("Hold");
+        UiSupport.installBadgeColumn(holdCol, a -> a.reviewerHoldActive()
+                ? new UiSupport.StatusBadge("On Hold", UiSupport.Tone.DANGER, a.reviewerHoldReason())
+                : new UiSupport.StatusBadge("Clear", UiSupport.Tone.SUCCESS));
+        table.getColumns().addAll(tagCol, typeCol, deptCol, locCol, custCol, holdCol);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         return table;
     }
@@ -694,24 +640,22 @@ public final class MovementsViewPane {
     @SuppressWarnings("unchecked")
     private static TableView<MovementHistoryDto> buildMovementHistoryTable() {
         TableView<MovementHistoryDto> table = new TableView<>();
-        TableColumn<MovementHistoryDto, Long> idCol = new TableColumn<>("Hist ID");
-        idCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().historyId()));
-        TableColumn<MovementHistoryDto, String> typeCol = new TableColumn<>("Event Type");
-        typeCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().eventType().name()));
+        TableColumn<MovementHistoryDto, String> typeCol = new TableColumn<>("Event");
+        typeCol.setCellValueFactory(c -> new SimpleStringProperty(UiSupport.humanize(c.getValue().eventType())));
         TableColumn<MovementHistoryDto, String> tagCol = new TableColumn<>("Asset Tag");
         tagCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().assetTag()));
-        TableColumn<MovementHistoryDto, String> locCol = new TableColumn<>("Location Move");
+        TableColumn<MovementHistoryDto, String> locCol = new TableColumn<>("Location Change");
         locCol.setCellValueFactory(c -> new SimpleStringProperty(
                 c.getValue().fromLocationName() + " -> " + c.getValue().toLocationName()));
         TableColumn<MovementHistoryDto, String> custCol = new TableColumn<>("Custodian Change");
         custCol.setCellValueFactory(c -> new SimpleStringProperty(
-                (c.getValue().fromCustodianName() != null ? c.getValue().fromCustodianName() : "-")
-                        + " -> " + (c.getValue().toCustodianName() != null ? c.getValue().toCustodianName() : "-")));
-        TableColumn<MovementHistoryDto, String> actorCol = new TableColumn<>("Actor");
+                (c.getValue().fromCustodianName() != null ? c.getValue().fromCustodianName() : "None")
+                        + " -> " + (c.getValue().toCustodianName() != null ? c.getValue().toCustodianName() : "None")));
+        TableColumn<MovementHistoryDto, String> actorCol = new TableColumn<>("By");
         actorCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().actedByPersonId()));
-        TableColumn<MovementHistoryDto, String> timeCol = new TableColumn<>("Occurred At UTC");
+        TableColumn<MovementHistoryDto, String> timeCol = new TableColumn<>("When");
         timeCol.setCellValueFactory(c -> new SimpleStringProperty(String.valueOf(c.getValue().occurredAtUtc())));
-        table.getColumns().addAll(idCol, typeCol, tagCol, locCol, custCol, actorCol, timeCol);
+        table.getColumns().addAll(typeCol, tagCol, locCol, custCol, actorCol, timeCol);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         return table;
     }
@@ -719,11 +663,9 @@ public final class MovementsViewPane {
     @SuppressWarnings("unchecked")
     private static TableView<QuantityStockBucketDto> buildBucketTable() {
         TableView<QuantityStockBucketDto> table = new TableView<>();
-        TableColumn<QuantityStockBucketDto, Long> idCol = new TableColumn<>("Bucket ID");
-        idCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().bucketId()));
         TableColumn<QuantityStockBucketDto, String> typeCol = new TableColumn<>("Asset Type");
         typeCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().assetTypeName()));
-        TableColumn<QuantityStockBucketDto, String> deptCol = new TableColumn<>("Pool / Dept");
+        TableColumn<QuantityStockBucketDto, String> deptCol = new TableColumn<>("Department / Pool");
         deptCol.setCellValueFactory(c -> new SimpleStringProperty(
                 c.getValue().responsibleDepartmentName() != null
                         ? c.getValue().responsibleDepartmentName() : "Central Pool"));
@@ -735,7 +677,7 @@ public final class MovementsViewPane {
         resCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().reservedQuantity()));
         TableColumn<QuantityStockBucketDto, Integer> availCol = new TableColumn<>("Available");
         availCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().availableQuantity()));
-        table.getColumns().addAll(idCol, typeCol, deptCol, locCol, onHandCol, resCol, availCol);
+        table.getColumns().addAll(typeCol, deptCol, locCol, onHandCol, resCol, availCol);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         return table;
     }

@@ -45,13 +45,20 @@ public class NotificationsViewPane {
         Button readAllBtn = new Button("Mark All Read");
         readAllBtn.setOnAction(e -> markAllRead());
 
+        unreadOnlyCheck.setOnAction(e -> refreshAllAsync());
         table.setPrefHeight(340);
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        table.setPlaceholder(new Label("No notifications right now."));
+        TableColumn<NotificationListResponse.NotificationDto, UiSupport.StatusBadge> stCol = new TableColumn<>("Status");
+        UiSupport.installBadgeColumn(stCol, n -> n.acknowledgedAtUtc() == null
+                ? new UiSupport.StatusBadge("Unread", UiSupport.Tone.INFO)
+                : new UiSupport.StatusBadge("Read", UiSupport.Tone.NEUTRAL));
         table.getColumns().addAll(List.of(
-                col("Status", n -> n.acknowledgedAtUtc() == null ? "UNREAD" : "Read"),
-                col("Event", n -> n.eventType()),
-                col("Title", n -> n.title()),
-                col("Message", n -> n.message()),
-                col("Created (UTC)", n -> String.valueOf(n.createdAtUtc()))
+                stCol,
+                col("Event", n -> UiSupport.humanize(n.eventType())),
+                col("Title", NotificationListResponse.NotificationDto::title),
+                col("Message", NotificationListResponse.NotificationDto::message),
+                col("When", n -> String.valueOf(n.createdAtUtc()))
         ));
 
         root.getChildren().addAll(summaryLabel, feedbackLabel,

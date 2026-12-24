@@ -57,29 +57,39 @@ public class UsersGovernanceViewPane {
     private record RolePreset(
             String label,
             Set<OperationalRoleCode> roles,
-            boolean institutionWideScope
+            boolean institutionWideScope,
+            boolean custom,
+            boolean unsavedMarker
     ) {
         @Override
         public String toString() {
+            if (custom) {
+                return label + " (Custom)";
+            }
             return label;
         }
     }
 
-    private static final List<RolePreset> PRESETS = List.of(
-            new RolePreset("Requester (Department)", Set.of(OperationalRoleCode.REQUESTER), false),
-            new RolePreset("Department Supervisor", Set.of(OperationalRoleCode.DEPARTMENT_SUPERVISOR), false),
-            new RolePreset("Asset Custodian", Set.of(OperationalRoleCode.ASSET_CUSTODIAN), false),
-            new RolePreset("Asset Manager (Institution-Wide)", Set.of(OperationalRoleCode.ASSET_MANAGER), true),
-            new RolePreset("Technician", Set.of(OperationalRoleCode.TECHNICIAN), false),
-            new RolePreset("Inspector", Set.of(OperationalRoleCode.INSPECTOR), false),
-            new RolePreset("Institutional Administrator", Set.of(OperationalRoleCode.INSTITUTIONAL_ADMINISTRATOR), false),
+    private static final RolePreset UNSAVED_CUSTOM = new RolePreset(
+            "Custom (unsaved)", Set.of(), false, false, true);
+
+    private static final List<RolePreset> BUILTIN_PRESETS = List.of(
+            new RolePreset("Requester (Department)", Set.of(OperationalRoleCode.REQUESTER), false, false, false),
+            new RolePreset("Department Supervisor", Set.of(OperationalRoleCode.DEPARTMENT_SUPERVISOR), false, false, false),
+            new RolePreset("Asset Custodian", Set.of(OperationalRoleCode.ASSET_CUSTODIAN), false, false, false),
+            new RolePreset("Asset Manager (Institution-Wide)", Set.of(OperationalRoleCode.ASSET_MANAGER), true, false, false),
+            new RolePreset("Technician", Set.of(OperationalRoleCode.TECHNICIAN), false, false, false),
+            new RolePreset("Inspector", Set.of(OperationalRoleCode.INSPECTOR), false, false, false),
+            new RolePreset("Institutional Administrator", Set.of(OperationalRoleCode.INSTITUTIONAL_ADMINISTRATOR), false, false, false),
             new RolePreset("Dept Lead (Requester + Supervisor)",
-                    Set.of(OperationalRoleCode.REQUESTER, OperationalRoleCode.DEPARTMENT_SUPERVISOR), false),
+                    Set.of(OperationalRoleCode.REQUESTER, OperationalRoleCode.DEPARTMENT_SUPERVISOR), false, false, false),
             new RolePreset("Multi-Role Tester (Req + Sup + Asset Mgr)",
                     Set.of(OperationalRoleCode.REQUESTER, OperationalRoleCode.DEPARTMENT_SUPERVISOR,
-                            OperationalRoleCode.ASSET_MANAGER), true),
-            new RolePreset("Custom Combination", Set.of(), false)
+                            OperationalRoleCode.ASSET_MANAGER), true, false, false)
     );
+
+    private final CustomRolePresetStore customPresetStore = new CustomRolePresetStore();
+    private boolean applyingPresetProgrammatically;
 
     private final Consumer<String> loadingStart;
     private final Consumer<String> loadingEnd;
@@ -324,12 +334,21 @@ public class UsersGovernanceViewPane {
         grid.add(new Label("Initial Password"), 0, 2);
         grid.add(newPasswordField, 1, 2);
 
-        createPresetCombo.setItems(FXCollections.observableArrayList(PRESETS));
-        createPresetCombo.setPrefWidth(290);
+        createPresetCombo.setPrefWidth(260);
         createPresetCombo.setPromptText("Pick a role preset to auto-select...");
-        createPresetCombo.setOnAction(e -> applyPreset(createPresetCombo.getValue(), createRoleBoxes, createScopeMode));
+        createPresetCombo.setOnAction(e -> {
+            if (!applyingPresetProgrammatically) {
+                applyPreset(createPresetCombo.getValue(), createRoleBoxes, createScopeMode);
+            }
+        });
+        Button saveCreatePresetBtn = new Button("Save as Preset...");
+        saveCreatePresetBtn.getStyleClass().add("secondary-button");
+        saveCreatePresetBtn.setOnAction(e -> openSavePresetDialog(createRoleBoxes, createScopeMode, createPresetCombo));
+        Button manageCreatePresetBtn = new Button("Manage Presets...");
+        manageCreatePresetBtn.getStyleClass().add("secondary-button");
+        manageCreatePresetBtn.setOnAction(e -> openManagePresetsDialog());
         grid.add(new Label("Role Preset"), 2, 2);
-        grid.add(createPresetCombo, 3, 2);
+        grid.add(new HBox(6, createPresetCombo, saveCreatePresetBtn, manageCreatePresetBtn), 3, 2);
 
         FlowPane affilPane = new FlowPane(12, 6);
         for (AffiliationCode aff : AffiliationCode.values()) {
@@ -342,12 +361,14 @@ public class UsersGovernanceViewPane {
         FlowPane rolePane = new FlowPane(12, 8);
         for (OperationalRoleCode role : OperationalRoleCode.values()) {
             CheckBox cb = new CheckBox(role.displayName());
+            cb.selectedProperty().addListener((o, ov, nv) -> markUnsavedIfManual(createPresetCombo));
             createRoleBoxes.put(role, cb);
             rolePane.getChildren().add(cb);
         }
 
         createScopeMode.setItems(FXCollections.observableArrayList(InventoryScopeMode.values()));
         createScopeMode.setValue(InventoryScopeMode.INSTITUTION_WIDE);
+        createScopeMode.valueProperty().addListener((o, ov, nv) -> markUnsavedIfManual(createPresetCombo));
 
         Button createBtn = new Button("Create User Account");
         createBtn.getStyleClass().add("action-button");
@@ -355,7 +376,14 @@ public class UsersGovernanceViewPane {
         DesktopErrorSupport.bindEnter(this::submitCreateUser,
                 newPersonIdField, newUsernameField, newEmailField, newDisplayNameField, newPasswordField);
 
-        createPresetCombo.getSelectionModel().selectFirst();
+        refreshPresetDropdowns(null);
+        applyingPresetProgrammatically = true;
+        try {
+            createPresetCombo.getSelectionModel().selectFirst();
+            applyPreset(createPresetCombo.getValue(), createRoleBoxes, createScopeMode);
+        } finally {
+            applyingPresetProgrammatically = false;
+        }
 
         VBox roleBox = new VBox(8,
                 new Label("Roles (auto-selected from preset, freely adjustable):"),
@@ -379,20 +407,31 @@ public class UsersGovernanceViewPane {
 
         editTargetLabel.getStyleClass().add("form-heading");
 
-        editPresetCombo.setItems(FXCollections.observableArrayList(PRESETS));
-        editPresetCombo.setPrefWidth(290);
+        editPresetCombo.setPrefWidth(260);
         editPresetCombo.setPromptText("Apply role preset...");
-        editPresetCombo.setOnAction(e -> applyPreset(editPresetCombo.getValue(), editRoleBoxes, editScopeMode));
+        editPresetCombo.setOnAction(e -> {
+            if (!applyingPresetProgrammatically) {
+                applyPreset(editPresetCombo.getValue(), editRoleBoxes, editScopeMode);
+            }
+        });
+        Button saveEditPresetBtn = new Button("Save as Preset...");
+        saveEditPresetBtn.getStyleClass().add("secondary-button");
+        saveEditPresetBtn.setOnAction(e -> openSavePresetDialog(editRoleBoxes, editScopeMode, editPresetCombo));
+        Button manageEditPresetBtn = new Button("Manage Presets...");
+        manageEditPresetBtn.getStyleClass().add("secondary-button");
+        manageEditPresetBtn.setOnAction(e -> openManagePresetsDialog());
 
         FlowPane rolePane = new FlowPane(12, 8);
         for (OperationalRoleCode role : OperationalRoleCode.values()) {
             CheckBox cb = new CheckBox(role.displayName());
+            cb.selectedProperty().addListener((o, ov, nv) -> markUnsavedIfManual(editPresetCombo));
             editRoleBoxes.put(role, cb);
             rolePane.getChildren().add(cb);
         }
 
         editScopeMode.setItems(FXCollections.observableArrayList(InventoryScopeMode.values()));
         editScopeMode.setValue(InventoryScopeMode.INSTITUTION_WIDE);
+        editScopeMode.valueProperty().addListener((o, ov, nv) -> markUnsavedIfManual(editPresetCombo));
 
         editReasonField.setPromptText("Audit reason for role or scope update...");
         Button saveRolesBtn = new Button("Update Roles");
@@ -406,7 +445,7 @@ public class UsersGovernanceViewPane {
         saveScopeBtn.setOnAction(e -> submitUpdateScope());
 
         VBox roleCard = new VBox(10,
-                new HBox(10, new Label("Preset:"), editPresetCombo),
+                new HBox(10, new Label("Preset:"), editPresetCombo, saveEditPresetBtn, manageEditPresetBtn),
                 rolePane,
                 new HBox(10, new Label("Inventory Scope Mode:"), editScopeMode)
         );
@@ -442,15 +481,193 @@ public class UsersGovernanceViewPane {
             Map<OperationalRoleCode, CheckBox> roleBoxes,
             ComboBox<InventoryScopeMode> scopeCombo
     ) {
-        if (preset == null || "Custom Combination".equals(preset.label())) {
+        if (preset == null || preset.unsavedMarker()) {
             return;
         }
-        for (Map.Entry<OperationalRoleCode, CheckBox> entry : roleBoxes.entrySet()) {
-            entry.getValue().setSelected(preset.roles().contains(entry.getKey()));
+        applyingPresetProgrammatically = true;
+        try {
+            for (Map.Entry<OperationalRoleCode, CheckBox> entry : roleBoxes.entrySet()) {
+                entry.getValue().setSelected(preset.roles().contains(entry.getKey()));
+            }
+            if (preset.institutionWideScope()) {
+                scopeCombo.setValue(InventoryScopeMode.INSTITUTION_WIDE);
+            }
+        } finally {
+            applyingPresetProgrammatically = false;
         }
-        if (preset.institutionWideScope()) {
-            scopeCombo.setValue(InventoryScopeMode.INSTITUTION_WIDE);
+    }
+
+    private void markUnsavedIfManual(ComboBox<RolePreset> combo) {
+        if (applyingPresetProgrammatically) return;
+        RolePreset cur = combo.getValue();
+        if (cur == null || !cur.unsavedMarker()) {
+            applyingPresetProgrammatically = true;
+            try {
+                combo.setValue(UNSAVED_CUSTOM);
+            } finally {
+                applyingPresetProgrammatically = false;
+            }
         }
+    }
+
+    private void refreshPresetDropdowns(String selectNameOnCreateOrEdit) {
+        List<RolePreset> all = new java.util.ArrayList<>(BUILTIN_PRESETS);
+        for (CustomRolePresetStore.CustomPreset cp : customPresetStore.loadAll()) {
+            all.add(new RolePreset(cp.name(), cp.roles(), cp.institutionWideScope(), true, false));
+        }
+        all.add(UNSAVED_CUSTOM);
+
+        applyingPresetProgrammatically = true;
+        try {
+            RolePreset prevCreate = createPresetCombo.getValue();
+            RolePreset prevEdit = editPresetCombo.getValue();
+            createPresetCombo.setItems(FXCollections.observableArrayList(all));
+            editPresetCombo.setItems(FXCollections.observableArrayList(all));
+            if (selectNameOnCreateOrEdit != null) {
+                all.stream().filter(p -> p.custom() && p.label().equalsIgnoreCase(selectNameOnCreateOrEdit))
+                        .findFirst()
+                        .ifPresent(p -> {
+                            createPresetCombo.setValue(p);
+                            editPresetCombo.setValue(p);
+                        });
+            } else {
+                if (prevCreate != null) {
+                    all.stream().filter(p -> p.label().equalsIgnoreCase(prevCreate.label()))
+                            .findFirst().ifPresent(createPresetCombo::setValue);
+                }
+                if (prevEdit != null) {
+                    all.stream().filter(p -> p.label().equalsIgnoreCase(prevEdit.label()))
+                            .findFirst().ifPresent(editPresetCombo::setValue);
+                }
+            }
+        } finally {
+            applyingPresetProgrammatically = false;
+        }
+    }
+
+    private void openSavePresetDialog(
+            Map<OperationalRoleCode, CheckBox> roleBoxes,
+            ComboBox<InventoryScopeMode> scopeCombo,
+            ComboBox<RolePreset> targetCombo
+    ) {
+        Set<OperationalRoleCode> selectedRoles = roleBoxes.entrySet().stream()
+                .filter(e -> e.getValue().isSelected())
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (selectedRoles.isEmpty()) {
+            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null,
+                    new IllegalArgumentException("Select at least one role before saving a preset."));
+            return;
+        }
+        TextField nameField = new TextField();
+        nameField.setPromptText("e.g., Lab Coordinator (Req + Custodian)");
+        GridPane grid = UiSupport.createFormGrid();
+        UiSupport.addFormRow(grid, 0, "Preset Name *", nameField,
+                "Saved locally on this desktop for quick reuse in Create User and Update Roles.");
+        javafx.scene.control.Dialog<javafx.scene.control.ButtonType> dlg = UiSupport.createTaskDialog(
+                rootScroll, "Save Custom Role Preset",
+                "Includes " + selectedRoles.size() + " role(s) and current scope mode.",
+                grid, "Save Preset", false);
+        java.util.Optional<javafx.scene.control.ButtonType> res = dlg.showAndWait();
+        if (res.isEmpty() || res.get().getButtonData() != javafx.scene.control.ButtonBar.ButtonData.OK_DONE) return;
+
+        String name = nameField.getText() != null ? nameField.getText().trim() : "";
+        if (name.isEmpty()) {
+            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null,
+                    new IllegalArgumentException("Preset name cannot be empty."));
+            return;
+        }
+        boolean collidesBuiltin = BUILTIN_PRESETS.stream().anyMatch(p -> p.label().equalsIgnoreCase(name))
+                || UNSAVED_CUSTOM.label().equalsIgnoreCase(name);
+        if (collidesBuiltin) {
+            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null,
+                    new IllegalArgumentException("Choose a unique name that does not match a built-in preset."));
+            return;
+        }
+        try {
+            boolean instWide = scopeCombo.getValue() == InventoryScopeMode.INSTITUTION_WIDE;
+            customPresetStore.save(new CustomRolePresetStore.CustomPreset(name, selectedRoles, instWide));
+            refreshPresetDropdowns(null);
+            applyingPresetProgrammatically = true;
+            try {
+                targetCombo.getItems().stream()
+                        .filter(p -> p.custom() && p.label().equalsIgnoreCase(name))
+                        .findFirst().ifPresent(targetCombo::setValue);
+            } finally {
+                applyingPresetProgrammatically = false;
+            }
+            DesktopErrorSupport.applySuccessFeedback(feedbackLabel, null, "Saved custom role preset '" + name + "'.");
+        } catch (Exception ex) {
+            DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, ex);
+        }
+    }
+
+    private void openManagePresetsDialog() {
+        ObservableList<CustomRolePresetStore.CustomPreset> listItems =
+                FXCollections.observableArrayList(customPresetStore.loadAll());
+        javafx.scene.control.ListView<CustomRolePresetStore.CustomPreset> lv = new javafx.scene.control.ListView<>(listItems);
+        lv.setPrefHeight(180);
+        lv.setPlaceholder(new Label("No custom presets saved yet. Select roles and click 'Save as Preset...'."));
+        lv.setCellFactory(v -> new javafx.scene.control.ListCell<>() {
+            @Override
+            protected void updateItem(CustomRolePresetStore.CustomPreset item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setText(null);
+                } else {
+                    String roles = item.roles().stream().map(OperationalRoleCode::displayName).collect(Collectors.joining(", "));
+                    setText(item.name() + "  [" + roles + (item.institutionWideScope() ? " | Institution-Wide" : "") + "]");
+                }
+            }
+        });
+
+        Button renameBtn = new Button("Rename...");
+        renameBtn.getStyleClass().add("secondary-button");
+        renameBtn.setOnAction(e -> {
+            var sel = lv.getSelectionModel().getSelectedItem();
+            if (sel == null) return;
+            javafx.scene.control.TextInputDialog tid = new javafx.scene.control.TextInputDialog(sel.name());
+            tid.setTitle("Rename Preset");
+            tid.setHeaderText("Rename '" + sel.name() + "'");
+            tid.showAndWait().ifPresent(newName -> {
+                String trimmed = newName.trim();
+                boolean collides = BUILTIN_PRESETS.stream().anyMatch(p -> p.label().equalsIgnoreCase(trimmed));
+                if (collides) {
+                    DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null,
+                            new IllegalArgumentException("Cannot rename to a built-in preset name."));
+                    return;
+                }
+                try {
+                    customPresetStore.rename(sel.name(), trimmed);
+                    listItems.setAll(customPresetStore.loadAll());
+                    refreshPresetDropdowns(null);
+                } catch (Exception ex) {
+                    DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, ex);
+                }
+            });
+        });
+
+        Button deleteBtn = new Button("Delete");
+        deleteBtn.getStyleClass().add("danger-button");
+        deleteBtn.setOnAction(e -> {
+            var sel = lv.getSelectionModel().getSelectedItem();
+            if (sel == null) return;
+            try {
+                customPresetStore.delete(sel.name());
+                listItems.setAll(customPresetStore.loadAll());
+                refreshPresetDropdowns(null);
+            } catch (Exception ex) {
+                DesktopErrorSupport.applyErrorFeedback(feedbackLabel, null, ex);
+            }
+        });
+
+        VBox content = new VBox(10,
+                UiSupport.createHintLabel("Built-in presets are locked. Manage your saved custom role presets below."),
+                lv,
+                new HBox(8, renameBtn, deleteBtn));
+        javafx.scene.control.Dialog<javafx.scene.control.ButtonType> dlg = UiSupport.createTaskDialog(
+                rootScroll, "Manage Custom Role Presets", null, content, "Done", false);
+        dlg.showAndWait();
     }
 
     private void rebuildDepartmentCheckboxes(List<DepartmentDto> departments) {

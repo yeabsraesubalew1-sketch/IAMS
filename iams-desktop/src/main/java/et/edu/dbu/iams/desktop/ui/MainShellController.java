@@ -78,6 +78,7 @@ public class MainShellController {
     public static final String NAV_AUDIT_LOG_ID = "audit-log-inspector";
 
     private static final Logger log = LoggerFactory.getLogger(MainShellController.class);
+    private final ReferenceDataStore referenceDataStore = new ReferenceDataStore();
     private static final DateTimeFormatter TIME_FMT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss z").withZone(ZoneId.systemDefault());
 
@@ -220,29 +221,37 @@ public class MainShellController {
         if (catalogueViewPane != null) {
             catalogueViewPane.setHttpClient(httpClient);
         }
+        referenceDataStore.setHttpClient(httpClient);
         if (acquisitionsViewPane != null) {
             acquisitionsViewPane.setHttpClient(httpClient);
+            acquisitionsViewPane.setReferenceDataStore(referenceDataStore);
         }
         if (inventoryViewPane != null) {
             inventoryViewPane.setHttpClient(httpClient);
+            inventoryViewPane.setReferenceDataStore(referenceDataStore);
         }
         if (allocationsViewPane != null) {
             allocationsViewPane.setHttpClient(httpClient);
+            allocationsViewPane.setReferenceDataStore(referenceDataStore);
         }
         if (movementsViewPane != null) {
             movementsViewPane.setHttpClient(httpClient);
+            movementsViewPane.setReferenceDataStore(referenceDataStore);
         }
         if (transfersViewPane != null) {
             transfersViewPane.setHttpClient(httpClient);
+            transfersViewPane.setReferenceDataStore(referenceDataStore);
         }
         if (provisionRequestsViewPane != null) {
             provisionRequestsViewPane.setHttpClient(httpClient);
+            provisionRequestsViewPane.setReferenceDataStore(referenceDataStore);
         }
         if (provisionReservationsViewPane != null) {
             provisionReservationsViewPane.setHttpClient(httpClient);
         }
         if (provisionPoliciesViewPane != null) {
             provisionPoliciesViewPane.setHttpClient(httpClient);
+            provisionPoliciesViewPane.setReferenceDataStore(referenceDataStore);
         }
         if (dashboardReportsViewPane != null) {
             dashboardReportsViewPane.setHttpClient(httpClient);
@@ -252,6 +261,7 @@ public class MainShellController {
         }
         if (operationsViewPane != null) {
             operationsViewPane.setHttpClient(httpClient);
+            operationsViewPane.setReferenceDataStore(referenceDataStore);
         }
         if (auditLogViewPane != null) {
             auditLogViewPane.setHttpClient(httpClient);
@@ -293,21 +303,30 @@ public class MainShellController {
         operationsViewPane = new OperationsViewPane(this::beginLoading, this::endLoading);
         auditLogViewPane = new AuditLogViewPane(this::beginLoading, this::endLoading);
         if (httpClient != null) {
+            referenceDataStore.setHttpClient(httpClient);
             usersGovernanceViewPane.setHttpClient(httpClient);
             departmentsViewPane.setHttpClient(httpClient);
             locationsViewPane.setHttpClient(httpClient);
             catalogueViewPane.setHttpClient(httpClient);
             acquisitionsViewPane.setHttpClient(httpClient);
+            acquisitionsViewPane.setReferenceDataStore(referenceDataStore);
             inventoryViewPane.setHttpClient(httpClient);
+            inventoryViewPane.setReferenceDataStore(referenceDataStore);
             allocationsViewPane.setHttpClient(httpClient);
+            allocationsViewPane.setReferenceDataStore(referenceDataStore);
             movementsViewPane.setHttpClient(httpClient);
+            movementsViewPane.setReferenceDataStore(referenceDataStore);
             transfersViewPane.setHttpClient(httpClient);
+            transfersViewPane.setReferenceDataStore(referenceDataStore);
             provisionRequestsViewPane.setHttpClient(httpClient);
+            provisionRequestsViewPane.setReferenceDataStore(referenceDataStore);
             provisionReservationsViewPane.setHttpClient(httpClient);
             provisionPoliciesViewPane.setHttpClient(httpClient);
+            provisionPoliciesViewPane.setReferenceDataStore(referenceDataStore);
             dashboardReportsViewPane.setHttpClient(httpClient);
             notificationsViewPane.setHttpClient(httpClient);
             operationsViewPane.setHttpClient(httpClient);
+            operationsViewPane.setReferenceDataStore(referenceDataStore);
             auditLogViewPane.setHttpClient(httpClient);
         }
         configureNavigation();
@@ -662,6 +681,16 @@ public class MainShellController {
             sessionUserLabel.setVisible(true);
             sessionUserLabel.setManaged(true);
         }
+        referenceDataStore.clear();
+        referenceDataStore.refreshAllAsync();
+        if (acquisitionsViewPane != null) acquisitionsViewPane.clearState();
+        if (inventoryViewPane != null) inventoryViewPane.clearState();
+        if (allocationsViewPane != null) allocationsViewPane.clearState();
+        if (movementsViewPane != null) movementsViewPane.clearState();
+        if (transfersViewPane != null) transfersViewPane.clearState();
+        if (provisionRequestsViewPane != null) provisionRequestsViewPane.clearState();
+        if (provisionReservationsViewPane != null) provisionReservationsViewPane.clearState();
+        if (provisionPoliciesViewPane != null) provisionPoliciesViewPane.clearState();
         if (usersGovernanceViewPane != null) {
             usersGovernanceViewPane.clearState();
             usersGovernanceViewPane.setCanManage(session.capabilities().contains(CapabilityCode.USER_ACCOUNT_MANAGE));
@@ -794,6 +823,15 @@ public class MainShellController {
         if (transfersViewPane != null) {
             transfersViewPane.setCapabilities(false, false, false);
         }
+        referenceDataStore.clear();
+        if (acquisitionsViewPane != null) acquisitionsViewPane.clearState();
+        if (inventoryViewPane != null) inventoryViewPane.clearState();
+        if (allocationsViewPane != null) allocationsViewPane.clearState();
+        if (movementsViewPane != null) movementsViewPane.clearState();
+        if (transfersViewPane != null) transfersViewPane.clearState();
+        if (provisionRequestsViewPane != null) provisionRequestsViewPane.clearState();
+        if (provisionReservationsViewPane != null) provisionReservationsViewPane.clearState();
+        if (provisionPoliciesViewPane != null) provisionPoliciesViewPane.clearState();
         if (usersGovernanceViewPane != null) {
             usersGovernanceViewPane.setCanManage(false);
             usersGovernanceViewPane.clearState();
@@ -985,12 +1023,14 @@ public class MainShellController {
                 "Profile & Password",
                 () -> sessionProfileView
         ));
-        navigationItems.add(new NavigationItem(
-                NAV_FOUNDATION_ID,
-                "System Status",
-                "Connectivity & Checks",
-                () -> foundationView
-        ));
+        if (session.roles().contains(et.edu.dbu.iams.contracts.OperationalRoleCode.INSTITUTIONAL_ADMINISTRATOR)) {
+            navigationItems.add(new NavigationItem(
+                    NAV_FOUNDATION_ID,
+                    "System Status",
+                    "Connectivity & Checks",
+                    () -> foundationView
+            ));
+        }
     }
 
     private void configureNavigation() {

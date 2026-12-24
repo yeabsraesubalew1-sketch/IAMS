@@ -7,7 +7,6 @@ import et.edu.dbu.iams.contracts.AcquisitionSummaryDto;
 import et.edu.dbu.iams.contracts.AcquisitionSummaryListResponse;
 import et.edu.dbu.iams.contracts.AcquisitionType;
 import et.edu.dbu.iams.contracts.ApproveCorrectionRequest;
-import et.edu.dbu.iams.contracts.AssetTypeDto;
 import et.edu.dbu.iams.contracts.CorrectionNoteDto;
 import et.edu.dbu.iams.contracts.CorrectionNoteListResponse;
 import et.edu.dbu.iams.contracts.CorrectionStatus;
@@ -16,6 +15,7 @@ import et.edu.dbu.iams.contracts.CreateAcquisitionLineRequest;
 import et.edu.dbu.iams.contracts.CreateAcquisitionRequest;
 import et.edu.dbu.iams.contracts.CreateDateCorrectionRequest;
 import et.edu.dbu.iams.contracts.CreateLineCorrectionRequest;
+import et.edu.dbu.iams.contracts.InventoryMode;
 import et.edu.dbu.iams.contracts.OrganizationStatus;
 import et.edu.dbu.iams.contracts.PatchAcquisitionRequest;
 import et.edu.dbu.iams.contracts.RecordDeliveryRequest;
@@ -28,34 +28,49 @@ import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
+import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonBar;
+import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.DatePicker;
+import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.Spinner;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
+import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
+import javafx.scene.control.Tooltip;
+import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /**
- * Acquisitions & Corrections view supporting multi-line acquisition creation (including Opening Inventory),
- * immutable partial delivery recording, original vs. effective inspection, Asset Manager quantity/date
- * corrections, cost correction submission, and Institutional Administrator cost approval queue.
+ * Acquisitions & Deliveries workspace designed around clear tabs and inline task dialogs:
+ * browse acquisitions, inspect explicit Ordered / Delivered / Registered / Ready columns,
+ * record deliveries and register items directly from any line without leaving the page,
+ * create multi-line acquisitions with Asset Type dropdowns, and review cost corrections.
  */
 public final class AcquisitionsViewPane {
 
@@ -65,11 +80,14 @@ public final class AcquisitionsViewPane {
     private final Consumer<String> endLoading;
 
     private IamsHttpClient httpClient;
+    private ReferenceDataStore refStore;
     private boolean canManage;
     private boolean canApproveCostCorrections;
     private AcquisitionDetailDto selectedDetail;
+    private final Map<Long, String> assetTypeNameCache = new HashMap<>();
 
     private final ScrollPane rootScroll;
+    private final TabPane tabPane;
 
     // Summary list & filters
     private final TextField searchField;
@@ -79,12 +97,21 @@ public final class AcquisitionsViewPane {
     private final TableView<AcquisitionSummaryDto> acquisitionTable;
 
     // Detail view
-    private final Label detailHeaderLabel;
+    private final Label detailTitleLabel;
+    private final Label detailMetaLabel;
+    private final Label detailIdBadge;
     private final TextField editHeaderNotesField;
     private final Button saveHeaderNotesButton;
+    private final Button correctDateBtn;
     private final ObservableList<AcquisitionLineDto> detailLineItems = FXCollections.observableArrayList();
     private final TableView<AcquisitionLineDto> detailLineTable;
     private final TextArea deliveriesTextArea;
+
+    // Selected-line contextual actions
+    private final Button recordDeliveryButton;
+    private final Button registerLineAssetsButton;
+    private final Button correctQtyButton;
+    private final Button proposeCostButton;
 
     // Multi-line composer
     private final TextField codeField;
@@ -99,34 +126,12 @@ public final class AcquisitionsViewPane {
     private final TextField lineInitialReceivedField;
     private final DatePicker lineInitialDeliveryDatePicker;
     private final TextField lineDeliveryRefField;
-    private final TextField lineProvReqIdField;
     private final TextField lineNotesField;
     private final ObservableList<CreateAcquisitionLineRequest> stagedLines = FXCollections.observableArrayList();
     private final TableView<CreateAcquisitionLineRequest> stagedLineTable;
     private final Button addLineButton;
     private final Button removeLineButton;
     private final Button createAcquisitionButton;
-
-    // Partial Delivery panel
-    private final DatePicker deliveryDatePicker;
-    private final TextField deliveryQtyField;
-    private final TextField deliveryRefField;
-    private final TextField deliveryNotesField;
-    private final Button recordDeliveryButton;
-
-    // Corrections panel
-    private final DatePicker newAcqDatePicker;
-    private final TextField dateCorrReasonField;
-    private final Button applyDateCorrButton;
-
-    private final TextField newReceivedQtyField;
-    private final TextField qtyCorrReasonField;
-    private final Button applyQtyCorrButton;
-
-    private final TextField newUnitCostField;
-    private final TextField newCurrencyField;
-    private final TextField costCorrReasonField;
-    private final Button submitCostCorrButton;
 
     // Corrections Queue
     private final ComboBox<String> corrStatusFilterBox;
@@ -143,21 +148,21 @@ public final class AcquisitionsViewPane {
         this.beginLoading = beginLoading;
         this.endLoading = endLoading;
 
-        VBox container = new VBox(16);
+        VBox container = new VBox(14);
         container.setPadding(new Insets(20));
         container.getStyleClass().add("content-card");
 
-        Label heading = new Label("Acquisitions, Deliveries & Audited Corrections");
+        Label heading = new Label("Acquisitions & Deliveries");
         heading.getStyleClass().add("section-heading");
 
-        Label intro = new Label("Record multi-line acquisitions (including Opening Inventory), append-only partial deliveries, "
-                + "audited quantity/date corrections, and Admin-approved cost corrections.");
+        Label intro = new Label("Track purchase orders, donations, and opening inventory from delivery to registration. "
+                + "Record deliveries and register assets directly from any line below.");
         intro.setWrapText(true);
         intro.getStyleClass().add("muted-text");
 
-        // --- Filter Bar & Summary Table ---
+        // ================= TAB 1: ACQUISITIONS & LINES =================
         searchField = new TextField();
-        searchField.setPromptText("Search acquisition code, source, or notes");
+        searchField.setPromptText("Search by code, supplier, or notes...");
         HBox.setHgrow(searchField, Priority.ALWAYS);
 
         List<String> typeOpts = new ArrayList<>();
@@ -167,217 +172,207 @@ public final class AcquisitionsViewPane {
         }
         typeFilterBox = new ComboBox<>(FXCollections.observableArrayList(typeOpts));
         typeFilterBox.setValue(ALL_OPTION);
+        typeFilterBox.setOnAction(e -> refreshAcquisitionsAsync());
 
-        pendingRegFilterCheck = new CheckBox("Pending Registration Only");
-        Button refreshButton = new Button("Refresh Acquisitions");
+        pendingRegFilterCheck = new CheckBox("Ready to register only");
+        pendingRegFilterCheck.setOnAction(e -> refreshAcquisitionsAsync());
+
+        Button refreshButton = new Button("Refresh");
         refreshButton.getStyleClass().add("action-button");
         refreshButton.setOnAction(e -> refreshAllAsync());
         DesktopErrorSupport.bindEnter(this::refreshAllAsync, searchField);
 
         acquisitionTable = buildSummaryTable();
-        acquisitionTable.setPrefHeight(180);
+        acquisitionTable.setPrefHeight(190);
+        acquisitionTable.setPlaceholder(new Label("No acquisitions found. Switch to 'New Acquisition' to record one."));
         acquisitionTable.getSelectionModel().selectedItemProperty().addListener((obs, oldVal, sel) -> {
             if (sel != null) {
                 loadAcquisitionDetailAsync(sel.acquisitionId());
             }
         });
 
-        // --- Detail Panel ---
-        VBox detailPanel = new VBox(8);
-        detailPanel.setPadding(new Insets(12));
+        // Detail Panel
+        VBox detailPanel = new VBox(10);
+        detailPanel.setPadding(new Insets(14));
         detailPanel.getStyleClass().add("form-panel");
 
-        detailHeaderLabel = new Label("Select an acquisition above to inspect Original vs. Effective values and deliveries.");
-        detailHeaderLabel.setWrapText(true);
+        detailTitleLabel = new Label("Select an acquisition above to inspect its lines and deliveries.");
+        detailTitleLabel.getStyleClass().add("form-heading");
+        detailIdBadge = new Label();
+        detailIdBadge.getStyleClass().add("copyable-id-badge");
+        detailIdBadge.setVisible(false);
+        detailIdBadge.setManaged(false);
+        Region hdrSpacer = new Region();
+        HBox.setHgrow(hdrSpacer, Priority.ALWAYS);
+
+        correctDateBtn = new Button("Correct Date...");
+        correctDateBtn.getStyleClass().add("secondary-button");
+        correctDateBtn.setMinWidth(Region.USE_PREF_SIZE);
+        correctDateBtn.setOnAction(e -> openDateCorrectionDialog());
+
+        HBox detailHeaderRow = new HBox(10, detailTitleLabel, detailIdBadge, hdrSpacer, correctDateBtn);
+        detailHeaderRow.setAlignment(Pos.CENTER_LEFT);
+
+        detailMetaLabel = new Label();
+        detailMetaLabel.setWrapText(true);
+        detailMetaLabel.getStyleClass().add("muted-text");
 
         editHeaderNotesField = new TextField();
-        editHeaderNotesField.setPromptText("Mutable header notes (PATCH)");
+        editHeaderNotesField.setPromptText("Notes for this acquisition (e.g., PO reference, vendor contact)...");
         HBox.setHgrow(editHeaderNotesField, Priority.ALWAYS);
 
-        saveHeaderNotesButton = new Button("Save Header Notes");
+        saveHeaderNotesButton = new Button("Save Notes");
         saveHeaderNotesButton.getStyleClass().add("secondary-button");
+        saveHeaderNotesButton.setMinWidth(Region.USE_PREF_SIZE);
         saveHeaderNotesButton.setOnAction(e -> saveHeaderNotesFromForm());
 
         detailLineTable = buildDetailLineTable();
-        detailLineTable.setPrefHeight(140);
-        detailLineTable.getSelectionModel().selectedItemProperty().addListener((obs, oldVal, sel) ->
-                updateDeliveriesDisplay(sel));
+        detailLineTable.setPrefHeight(175);
+        detailLineTable.setPlaceholder(new Label("Select an acquisition to view its lines."));
+        detailLineTable.getSelectionModel().selectedItemProperty().addListener((obs, oldVal, sel) -> {
+            updateDeliveriesDisplay(sel);
+            updateLineActionButtons(sel);
+        });
+
+        // Contextual line action bar
+        recordDeliveryButton = new Button("Record Delivery...");
+        recordDeliveryButton.getStyleClass().add("action-button");
+        recordDeliveryButton.setMinWidth(Region.USE_PREF_SIZE);
+        recordDeliveryButton.setOnAction(e -> openRecordDeliveryDialog());
+
+        registerLineAssetsButton = new Button("Register Assets...");
+        registerLineAssetsButton.getStyleClass().add("action-button");
+        registerLineAssetsButton.setMinWidth(Region.USE_PREF_SIZE);
+        registerLineAssetsButton.setOnAction(e -> openRegisterAssetsDialog());
+
+        correctQtyButton = new Button("Correct Delivered Qty...");
+        correctQtyButton.getStyleClass().add("secondary-button");
+        correctQtyButton.setMinWidth(Region.USE_PREF_SIZE);
+        correctQtyButton.setOnAction(e -> openQtyCorrectionDialog());
+
+        proposeCostButton = new Button("Propose Cost Change...");
+        proposeCostButton.getStyleClass().add("secondary-button");
+        proposeCostButton.setMinWidth(Region.USE_PREF_SIZE);
+        proposeCostButton.setOnAction(e -> openCostCorrectionDialog());
+
+        HBox lineActionRow = new HBox(8,
+                recordDeliveryButton, registerLineAssetsButton, correctQtyButton, proposeCostButton);
+        lineActionRow.setAlignment(Pos.CENTER_LEFT);
 
         deliveriesTextArea = new TextArea();
         deliveriesTextArea.setEditable(false);
         deliveriesTextArea.setPrefRowCount(3);
-        deliveriesTextArea.setPromptText("Delivery receipts for selected line appear here.");
+        deliveriesTextArea.setPromptText("Delivery receipts for the selected line appear here.");
 
         detailPanel.getChildren().addAll(
-                detailHeaderLabel,
+                detailHeaderRow,
+                detailMetaLabel,
                 new HBox(10, editHeaderNotesField, saveHeaderNotesButton),
                 detailLineTable,
+                lineActionRow,
+                UiSupport.createHintLabel("Delivery History (Selected Line)"),
                 deliveriesTextArea
         );
 
-        // --- Partial Delivery & Correction Actions ---
-        VBox deliveryPanel = new VBox(8);
-        deliveryPanel.setPadding(new Insets(12));
-        deliveryPanel.getStyleClass().add("form-panel");
-
-        Label delivHeading = new Label("Record Partial Delivery (Selected Line)");
-        delivHeading.getStyleClass().add("form-heading");
-
-        deliveryDatePicker = new DatePicker(LocalDate.now());
-        deliveryQtyField = new TextField();
-        deliveryQtyField.setPromptText("Qty received (>=1)");
-        deliveryQtyField.setPrefWidth(130);
-        deliveryRefField = new TextField();
-        deliveryRefField.setPromptText("GRN / Reference (optional)");
-        deliveryNotesField = new TextField();
-        deliveryNotesField.setPromptText("Delivery notes (optional)");
-        HBox.setHgrow(deliveryNotesField, Priority.ALWAYS);
-
-        recordDeliveryButton = new Button("Record Delivery");
-        recordDeliveryButton.getStyleClass().add("action-button");
-        recordDeliveryButton.setOnAction(e -> recordDeliveryFromForm());
-
-        deliveryPanel.getChildren().addAll(
-                delivHeading,
-                new HBox(10, deliveryDatePicker, deliveryQtyField, deliveryRefField, deliveryNotesField, recordDeliveryButton)
+        VBox listTabBody = new VBox(12,
+                new HBox(10, searchField, typeFilterBox, pendingRegFilterCheck, refreshButton),
+                acquisitionTable,
+                detailPanel
         );
+        listTabBody.setPadding(new Insets(12, 0, 0, 0));
 
-        // --- Corrections Submission Panel ---
-        VBox corrSubmitPanel = new VBox(8);
-        corrSubmitPanel.setPadding(new Insets(12));
-        corrSubmitPanel.getStyleClass().add("form-panel");
-
-        Label corrHeading = new Label("Audited Corrections");
-        corrHeading.getStyleClass().add("form-heading");
-
-        newAcqDatePicker = new DatePicker(LocalDate.now());
-        dateCorrReasonField = new TextField();
-        dateCorrReasonField.setPromptText("Date correction reason (mandatory)");
-        HBox.setHgrow(dateCorrReasonField, Priority.ALWAYS);
-        applyDateCorrButton = new Button("Apply Date Correction (Header)");
-        applyDateCorrButton.getStyleClass().add("secondary-button");
-        applyDateCorrButton.setOnAction(e -> applyDateCorrectionFromForm());
-
-        newReceivedQtyField = new TextField();
-        newReceivedQtyField.setPromptText("New cumulative received");
-        newReceivedQtyField.setPrefWidth(160);
-        qtyCorrReasonField = new TextField();
-        qtyCorrReasonField.setPromptText("Quantity correction reason (mandatory)");
-        HBox.setHgrow(qtyCorrReasonField, Priority.ALWAYS);
-        applyQtyCorrButton = new Button("Apply Qty Correction (Line)");
-        applyQtyCorrButton.getStyleClass().add("secondary-button");
-        applyQtyCorrButton.setOnAction(e -> applyQtyCorrectionFromForm());
-
-        newUnitCostField = new TextField();
-        newUnitCostField.setPromptText("Proposed unit cost");
-        newUnitCostField.setPrefWidth(130);
-        newCurrencyField = new TextField();
-        newCurrencyField.setPromptText("Currency (e.g. ETB)");
-        newCurrencyField.setPrefWidth(110);
-        costCorrReasonField = new TextField();
-        costCorrReasonField.setPromptText("Cost correction reason (mandatory)");
-        HBox.setHgrow(costCorrReasonField, Priority.ALWAYS);
-        submitCostCorrButton = new Button("Submit Cost Correction (Needs Admin)");
-        submitCostCorrButton.getStyleClass().add("action-button");
-        submitCostCorrButton.setOnAction(e -> submitCostCorrectionFromForm());
-
-        corrSubmitPanel.getChildren().addAll(
-                corrHeading,
-                new HBox(10, newAcqDatePicker, dateCorrReasonField, applyDateCorrButton),
-                new HBox(10, newReceivedQtyField, qtyCorrReasonField, applyQtyCorrButton),
-                new HBox(10, newUnitCostField, newCurrencyField, costCorrReasonField, submitCostCorrButton)
-        );
-
-        // --- Multi-Line Acquisition Composer ---
-        VBox composerPanel = new VBox(8);
-        composerPanel.setPadding(new Insets(12));
+        // ================= TAB 2: NEW ACQUISITION =================
+        VBox composerPanel = new VBox(12);
+        composerPanel.setPadding(new Insets(14));
         composerPanel.getStyleClass().add("form-panel");
 
-        Label composerHeading = new Label("Create Multi-Line Acquisition / Opening Inventory");
-        composerHeading.getStyleClass().add("form-heading");
+        Label step1 = new Label("1. Acquisition Details");
+        step1.getStyleClass().add("form-heading");
 
         codeField = new TextField();
-        codeField.setPromptText("Code (blank = auto ACQ-YYYY-NNNN)");
-        codeField.setPrefWidth(220);
-
+        codeField.setPromptText("Auto-generated if blank");
         acquisitionTypeBox = new ComboBox<>(FXCollections.observableArrayList(AcquisitionType.values()));
         acquisitionTypeBox.setValue(AcquisitionType.PURCHASE);
-
         acquisitionDatePicker = new DatePicker(LocalDate.now());
-
         sourceDetailsField = new TextField();
-        sourceDetailsField.setPromptText("Source details / supplier / donor / count reference (required)");
-        HBox.setHgrow(sourceDetailsField, Priority.ALWAYS);
-
+        sourceDetailsField.setPromptText("Supplier, donor, or opening count reference (required)");
         headerNotesField = new TextField();
-        headerNotesField.setPromptText("Header notes (optional)");
-        HBox.setHgrow(headerNotesField, Priority.ALWAYS);
+        headerNotesField.setPromptText("Optional notes");
+
+        GridPane headerGrid = UiSupport.createFormGrid();
+        UiSupport.addFormRow(headerGrid, 0, "Acquisition Type", acquisitionTypeBox, null);
+        UiSupport.addFormRow(headerGrid, 1, "Acquisition Date", acquisitionDatePicker, null);
+        UiSupport.addFormRow(headerGrid, 2, "Supplier / Source *", sourceDetailsField, null);
+        UiSupport.addFormRow(headerGrid, 3, "Code (optional)", codeField, "Leave blank to auto-generate (e.g. ACQ-2026-0001).");
+        UiSupport.addFormRow(headerGrid, 4, "Notes (optional)", headerNotesField, null);
+
+        Label step2 = new Label("2. Add Item Lines");
+        step2.getStyleClass().add("form-heading");
 
         lineAssetTypeBox = new ComboBox<>();
-        lineAssetTypeBox.setPrefWidth(220);
+        lineAssetTypeBox.setPrefWidth(320);
+        lineAssetTypeBox.setPromptText("Select asset type...");
         configureAssetTypeCombo(lineAssetTypeBox);
 
         lineUnitCostField = new TextField();
-        lineUnitCostField.setPromptText("Unit cost");
-        lineUnitCostField.setPrefWidth(100);
-
+        lineUnitCostField.setPromptText("e.g. 1200.00");
+        lineUnitCostField.setPrefWidth(120);
         lineCurrencyField = new TextField("ETB");
-        lineCurrencyField.setPromptText("Currency");
-        lineCurrencyField.setPrefWidth(80);
+        lineCurrencyField.setPrefWidth(75);
 
         lineExpectedQtyField = new TextField();
-        lineExpectedQtyField.setPromptText("Expected qty");
-        lineExpectedQtyField.setPrefWidth(95);
-
-        lineInitialReceivedField = new TextField();
-        lineInitialReceivedField.setPromptText("Init received");
-        lineInitialReceivedField.setPrefWidth(95);
-
+        lineExpectedQtyField.setPromptText("Ordered qty");
+        lineExpectedQtyField.setPrefWidth(100);
+        lineInitialReceivedField = new TextField("0");
+        lineInitialReceivedField.setPromptText("Received now");
+        lineInitialReceivedField.setPrefWidth(100);
         lineInitialDeliveryDatePicker = new DatePicker(LocalDate.now());
         lineDeliveryRefField = new TextField();
-        lineDeliveryRefField.setPromptText("Init GRN ref");
-        lineDeliveryRefField.setPrefWidth(110);
-
-        lineProvReqIdField = new TextField();
-        lineProvReqIdField.setPromptText("Provision line ID (opt)");
-        lineProvReqIdField.setPrefWidth(130);
-
+        lineDeliveryRefField.setPromptText("GRN reference (optional)");
         lineNotesField = new TextField();
-        lineNotesField.setPromptText("Line notes (opt)");
+        lineNotesField.setPromptText("Line notes (optional)");
         HBox.setHgrow(lineNotesField, Priority.ALWAYS);
 
-        addLineButton = new Button("Add Line");
+        addLineButton = new Button("+ Add Line");
         addLineButton.getStyleClass().add("secondary-button");
+        addLineButton.setMinWidth(Region.USE_PREF_SIZE);
         addLineButton.setOnAction(e -> addStagedLineFromForm());
 
-        removeLineButton = new Button("Remove Selected Line");
+        removeLineButton = new Button("Remove Selected");
         removeLineButton.getStyleClass().add("secondary-button");
+        removeLineButton.setMinWidth(Region.USE_PREF_SIZE);
         removeLineButton.setOnAction(e -> removeSelectedStagedLine());
 
         createAcquisitionButton = new Button("Submit Acquisition");
         createAcquisitionButton.getStyleClass().add("action-button");
+        createAcquisitionButton.setMinWidth(Region.USE_PREF_SIZE);
         createAcquisitionButton.setOnAction(e -> createAcquisitionFromForm());
 
         stagedLineTable = buildStagedLineTable();
-        stagedLineTable.setPrefHeight(110);
+        stagedLineTable.setPrefHeight(130);
+        stagedLineTable.setPlaceholder(new Label("No lines added yet. Pick an asset type above and click '+ Add Line'."));
 
         composerPanel.getChildren().addAll(
-                composerHeading,
-                new HBox(10, codeField, acquisitionTypeBox, acquisitionDatePicker, sourceDetailsField),
-                headerNotesField,
+                step1,
+                headerGrid,
+                step2,
+                UiSupport.createHintLabel("Enter 'Received Now' as 0 if items have not arrived yet; otherwise an initial delivery receipt is created automatically."),
                 new HBox(10, lineAssetTypeBox, lineUnitCostField, lineCurrencyField,
                         lineExpectedQtyField, lineInitialReceivedField, lineInitialDeliveryDatePicker),
-                new HBox(10, lineDeliveryRefField, lineProvReqIdField, lineNotesField, addLineButton, removeLineButton),
+                new HBox(10, lineDeliveryRefField, lineNotesField, addLineButton, removeLineButton),
                 stagedLineTable,
                 createAcquisitionButton
         );
 
-        // --- Corrections Queue & Admin Cost Approval ---
-        VBox queuePanel = new VBox(8);
-        queuePanel.setPadding(new Insets(12));
+        VBox createTabBody = new VBox(12, composerPanel);
+        createTabBody.setPadding(new Insets(12, 0, 0, 0));
+
+        // ================= TAB 3: COST APPROVALS =================
+        VBox queuePanel = new VBox(10);
+        queuePanel.setPadding(new Insets(14));
         queuePanel.getStyleClass().add("form-panel");
 
-        Label queueHeading = new Label("Correction Notes & Admin Cost-Approval Queue");
+        Label queueHeading = new Label("Cost & Quantity Correction Notes");
         queueHeading.getStyleClass().add("form-heading");
 
         List<String> corrStatuses = new ArrayList<>();
@@ -387,58 +382,64 @@ public final class AcquisitionsViewPane {
         }
         corrStatusFilterBox = new ComboBox<>(FXCollections.observableArrayList(corrStatuses));
         corrStatusFilterBox.setValue(CorrectionStatus.PENDING_APPROVAL.name());
+        corrStatusFilterBox.setOnAction(e -> refreshCorrectionsAsync());
 
-        Button refreshCorrButton = new Button("Refresh Corrections");
+        Button refreshCorrButton = new Button("Refresh Queue");
         refreshCorrButton.getStyleClass().add("secondary-button");
         refreshCorrButton.setOnAction(e -> refreshCorrectionsAsync());
 
         correctionTable = buildCorrectionTable();
-        correctionTable.setPrefHeight(160);
+        correctionTable.setPrefHeight(260);
+        correctionTable.setPlaceholder(new Label("No correction notes match this filter."));
 
         reviewNotesField = new TextField();
-        reviewNotesField.setPromptText("Approval comment or mandatory rejection/cancellation reason");
+        reviewNotesField.setPromptText("Comment (required when rejecting or cancelling)");
         HBox.setHgrow(reviewNotesField, Priority.ALWAYS);
 
-        approveCorrectionButton = new Button("Approve Cost Correction");
+        approveCorrectionButton = new Button("Approve Cost Change");
         approveCorrectionButton.getStyleClass().add("action-button");
+        approveCorrectionButton.setMinWidth(Region.USE_PREF_SIZE);
         approveCorrectionButton.setOnAction(e -> approveSelectedCorrection());
 
-        rejectCorrectionButton = new Button("Reject Cost Correction");
-        rejectCorrectionButton.getStyleClass().add("secondary-button");
+        rejectCorrectionButton = new Button("Reject");
+        rejectCorrectionButton.getStyleClass().add("danger-button");
+        rejectCorrectionButton.setMinWidth(Region.USE_PREF_SIZE);
         rejectCorrectionButton.setOnAction(e -> rejectSelectedCorrection());
 
         cancelCorrectionButton = new Button("Cancel Pending");
         cancelCorrectionButton.getStyleClass().add("secondary-button");
+        cancelCorrectionButton.setMinWidth(Region.USE_PREF_SIZE);
         cancelCorrectionButton.setOnAction(e -> cancelSelectedCorrection());
 
         queuePanel.getChildren().addAll(
                 queueHeading,
+                UiSupport.createHintLabel("Cost corrections require Institutional Administrator approval before taking effect."),
                 new HBox(10, corrStatusFilterBox, refreshCorrButton),
                 correctionTable,
                 new HBox(10, reviewNotesField, approveCorrectionButton, rejectCorrectionButton, cancelCorrectionButton)
+        );
+        VBox queueTabBody = new VBox(12, queuePanel);
+        queueTabBody.setPadding(new Insets(12, 0, 0, 0));
+
+        tabPane = new TabPane();
+        tabPane.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        tabPane.getTabs().addAll(
+                new Tab("Acquisitions & Lines", listTabBody),
+                new Tab("New Acquisition", createTabBody),
+                new Tab("Cost Approvals", queueTabBody)
         );
 
         feedbackLabel = new Label();
         feedbackLabel.setWrapText(true);
         feedbackLabel.getStyleClass().add("muted-text");
 
-        container.getChildren().addAll(
-                heading,
-                intro,
-                new HBox(10, searchField, typeFilterBox, pendingRegFilterCheck, refreshButton),
-                acquisitionTable,
-                detailPanel,
-                deliveryPanel,
-                corrSubmitPanel,
-                composerPanel,
-                queuePanel,
-                feedbackLabel
-        );
+        container.getChildren().addAll(heading, intro, tabPane, feedbackLabel);
 
         rootScroll = new ScrollPane(container);
         rootScroll.setFitToWidth(true);
         setManageEnabled(false);
         setApproveCostCorrectionsEnabled(false);
+        updateLineActionButtons(null);
     }
 
     public Node getView() {
@@ -449,17 +450,19 @@ public final class AcquisitionsViewPane {
         this.httpClient = httpClient;
     }
 
+    public void setReferenceDataStore(ReferenceDataStore refStore) {
+        this.refStore = refStore;
+    }
+
     public void setManageEnabled(boolean canManage) {
         this.canManage = canManage;
         saveHeaderNotesButton.setDisable(!canManage);
-        recordDeliveryButton.setDisable(!canManage);
-        applyDateCorrButton.setDisable(!canManage);
-        applyQtyCorrButton.setDisable(!canManage);
-        submitCostCorrButton.setDisable(!canManage);
+        correctDateBtn.setDisable(!canManage || selectedDetail == null);
         addLineButton.setDisable(!canManage);
         removeLineButton.setDisable(!canManage);
         createAcquisitionButton.setDisable(!canManage);
         cancelCorrectionButton.setDisable(!canManage);
+        updateLineActionButtons(detailLineTable.getSelectionModel().getSelectedItem());
     }
 
     public void setApproveCostCorrectionsEnabled(boolean canApprove) {
@@ -494,6 +497,20 @@ public final class AcquisitionsViewPane {
 
     public String getFeedbackText() {
         return feedbackLabel.getText();
+    }
+
+    public void clearState() {
+        selectedDetail = null;
+        acquisitionItems.clear();
+        detailLineItems.clear();
+        correctionItems.clear();
+        stagedLines.clear();
+        deliveriesTextArea.clear();
+        detailTitleLabel.setText("Select an acquisition above to inspect its lines and deliveries.");
+        detailMetaLabel.setText("");
+        detailIdBadge.setVisible(false);
+        detailIdBadge.setManaged(false);
+        DesktopErrorSupport.clearFeedback(feedbackLabel);
     }
 
     public CompletableFuture<Void> refreshAllAsync() {
@@ -538,9 +555,11 @@ public final class AcquisitionsViewPane {
         return httpClient.listAssetTypes(null, null, null, null, OrganizationStatus.ACTIVE)
                 .handle((resp, err) -> {
                     if (err == null && resp != null) {
+                        resp.assetTypes().forEach(t -> assetTypeNameCache.put(t.assetTypeId(), t.name()));
                         List<AssetTypeOption> opts = resp.assetTypes().stream()
                                 .map(t -> new AssetTypeOption(t.assetTypeId(),
-                                        t.name() + " [" + t.categoryName() + " • " + t.inventoryMode() + "]"))
+                                        t.name() + " (" + t.categoryName() + " - "
+                                                + (t.inventoryMode() == InventoryMode.INDIVIDUALLY_TRACKED ? "Tagged" : "Bulk") + ")"))
                                 .toList();
                         runOnFx(() -> {
                             AssetTypeOption prev = lineAssetTypeBox.getValue();
@@ -560,7 +579,7 @@ public final class AcquisitionsViewPane {
         if (httpClient == null) {
             return CompletableFuture.completedFuture(null);
         }
-        runOnFx(() -> beginLoading.accept("Loading acquisition #" + acquisitionId + "..."));
+        runOnFx(() -> beginLoading.accept("Loading acquisition details..."));
         return httpClient.getAcquisition(acquisitionId)
                 .handle((detail, err) -> {
                     runOnFx(() -> {
@@ -595,6 +614,7 @@ public final class AcquisitionsViewPane {
                             sourceDetailsField.clear();
                             headerNotesField.clear();
                             feedbackLabel.setText("Created acquisition " + created.acquisitionCode() + ".");
+                            tabPane.getSelectionModel().select(0);
                         }
                         endLoading.accept("Create acquisition complete.");
                     });
@@ -621,8 +641,8 @@ public final class AcquisitionsViewPane {
                         if (err != null) {
                             feedbackLabel.setText(formatError(unwrap(err)));
                         } else {
-                            feedbackLabel.setText("Recorded delivery on line #" + updatedLine.lineNumber()
-                                    + (updatedLine.overExpected() ? " [OVER-EXPECTED]" : "") + ".");
+                            feedbackLabel.setText("Recorded delivery on line " + updatedLine.lineNumber()
+                                    + (updatedLine.overExpected() ? " (delivered exceeds ordered quantity)." : "."));
                         }
                         endLoading.accept("Delivery recorded.");
                     });
@@ -698,7 +718,7 @@ public final class AcquisitionsViewPane {
                             feedbackLabel.setText(formatError(unwrap(err)));
                         } else {
                             feedbackLabel.setText("Correction " + note.noteCode()
-                                    + " status: " + note.correctionStatus() + ".");
+                                    + " submitted (" + UiSupport.humanize(note.correctionStatus()) + ").");
                         }
                         endLoading.accept("Line correction complete.");
                     });
@@ -770,6 +790,175 @@ public final class AcquisitionsViewPane {
                 .thenCompose(note -> refreshAfterCorrection(note.acquisitionId()).thenApply(ignored -> note));
     }
 
+    // ================= MODAL DIALOGS =================
+
+    private void openRecordDeliveryDialog() {
+        AcquisitionLineDto line = detailLineTable.getSelectionModel().getSelectedItem();
+        if (selectedDetail == null || line == null) {
+            feedbackLabel.setText("Select an acquisition line first.");
+            return;
+        }
+        DatePicker datePicker = new DatePicker(LocalDate.now());
+        Spinner<Integer> qtySpinner = new Spinner<>(1, 100000, 1);
+        qtySpinner.setEditable(true);
+        TextField refField = new TextField();
+        refField.setPromptText("e.g. GRN-2026-041");
+        TextField notesField = new TextField();
+        notesField.setPromptText("Optional delivery note");
+
+        GridPane grid = UiSupport.createFormGrid();
+        UiSupport.addFormRow(grid, 0, "Delivery Date", datePicker, null);
+        UiSupport.addFormRow(grid, 1, "Quantity Received *", qtySpinner,
+                "Ordered: " + (line.expectedQuantity() != null ? line.expectedQuantity() : "-")
+                        + " | Already delivered: " + line.cumulativeReceivedQuantity());
+        UiSupport.addFormRow(grid, 2, "GRN / Reference", refField, null);
+        UiSupport.addFormRow(grid, 3, "Notes", notesField, null);
+
+        Dialog<ButtonType> dlg = UiSupport.createTaskDialog(
+                rootScroll,
+                "Record Delivery",
+                selectedDetail.acquisitionCode() + " - Line " + line.lineNumber() + ": " + line.assetTypeName(),
+                grid,
+                "Save Delivery",
+                false
+        );
+        Optional<ButtonType> res = dlg.showAndWait();
+        if (res.isPresent() && res.get().getButtonData() == ButtonBar.ButtonData.OK_DONE) {
+            recordDeliveryAsync(selectedDetail.acquisitionId(), line.acquisitionLineId(),
+                    new RecordDeliveryRequest(
+                            datePicker.getValue(),
+                            qtySpinner.getValue(),
+                            emptyToNull(refField.getText()),
+                            emptyToNull(notesField.getText())
+                    ));
+        }
+    }
+
+    private void openRegisterAssetsDialog() {
+        AcquisitionLineDto line = detailLineTable.getSelectionModel().getSelectedItem();
+        if (selectedDetail == null || line == null || httpClient == null) {
+            feedbackLabel.setText("Select an acquisition line first.");
+            return;
+        }
+        if (line.remainingRegistrableQuantity() <= 0) {
+            feedbackLabel.setText("Nothing ready to register on this line yet. Record a delivery first.");
+            return;
+        }
+        ReferenceDataStore store = refStore != null ? refStore : new ReferenceDataStore();
+        store.setHttpClient(httpClient);
+        Runnable launch = () -> AssetRegistrationDialog.showForLine(
+                rootScroll,
+                httpClient,
+                store,
+                selectedDetail.acquisitionId(),
+                selectedDetail.acquisitionCode(),
+                line,
+                msg -> {
+                    feedbackLabel.setText(msg);
+                    refreshAcquisitionsAsync();
+                    loadAcquisitionDetailAsync(selectedDetail.acquisitionId());
+                    if (refStore != null) {
+                        refStore.refreshAssetsAsync();
+                        refStore.refreshStockBucketsAsync();
+                    }
+                },
+                msg -> feedbackLabel.setText("Error: " + msg)
+        );
+        if (store.activeLocations().isEmpty()) {
+            store.refreshLocationsAsync().thenRun(() -> Platform.runLater(launch));
+        } else {
+            launch.run();
+        }
+    }
+
+    private void openDateCorrectionDialog() {
+        if (selectedDetail == null) return;
+        DatePicker newDate = new DatePicker(selectedDetail.effectiveAcquisitionDate());
+        TextField reason = new TextField();
+        reason.setPromptText("Mandatory reason for correcting the acquisition date");
+        GridPane grid = UiSupport.createFormGrid();
+        UiSupport.addFormRow(grid, 0, "Effective Date", newDate,
+                "Original recorded date was " + selectedDetail.originalAcquisitionDate() + ".");
+        UiSupport.addFormRow(grid, 1, "Reason *", reason, null);
+        Dialog<ButtonType> dlg = UiSupport.createTaskDialog(
+                rootScroll,
+                "Correct Acquisition Date",
+                selectedDetail.acquisitionCode(),
+                grid,
+                "Apply Correction",
+                false
+        );
+        Optional<ButtonType> res = dlg.showAndWait();
+        if (res.isPresent() && res.get().getButtonData() == ButtonBar.ButtonData.OK_DONE) {
+            applyDateCorrectionAsync(selectedDetail.acquisitionId(), newDate.getValue(), reason.getText());
+        }
+    }
+
+    private void openQtyCorrectionDialog() {
+        AcquisitionLineDto line = detailLineTable.getSelectionModel().getSelectedItem();
+        if (selectedDetail == null || line == null) return;
+        Spinner<Integer> newQty = new Spinner<>(
+                Math.max(0, line.cumulativeRegisteredQuantity()), 100000, line.cumulativeReceivedQuantity());
+        newQty.setEditable(true);
+        TextField reason = new TextField();
+        reason.setPromptText("Mandatory reason for adjusting delivered quantity");
+        GridPane grid = UiSupport.createFormGrid();
+        UiSupport.addFormRow(grid, 0, "New Delivered Total *", newQty,
+                "Current: " + line.cumulativeReceivedQuantity() + " (cannot go below registered: "
+                        + line.cumulativeRegisteredQuantity() + ").");
+        UiSupport.addFormRow(grid, 1, "Reason *", reason, null);
+        Dialog<ButtonType> dlg = UiSupport.createTaskDialog(
+                rootScroll,
+                "Correct Delivered Quantity",
+                selectedDetail.acquisitionCode() + " - Line " + line.lineNumber() + ": " + line.assetTypeName(),
+                grid,
+                "Apply Correction",
+                false
+        );
+        Optional<ButtonType> res = dlg.showAndWait();
+        if (res.isPresent() && res.get().getButtonData() == ButtonBar.ButtonData.OK_DONE) {
+            submitLineCorrectionAsync(selectedDetail.acquisitionId(), line.acquisitionLineId(),
+                    new CreateLineCorrectionRequest(
+                            CorrectionType.RECEIVED_QUANTITY_CORRECTION, null, null, newQty.getValue(),
+                            reason.getText()));
+        }
+    }
+
+    private void openCostCorrectionDialog() {
+        AcquisitionLineDto line = detailLineTable.getSelectionModel().getSelectedItem();
+        if (selectedDetail == null || line == null) return;
+        TextField costField = new TextField(line.effectiveUnitCost().toPlainString());
+        TextField currField = new TextField(line.effectiveCurrency());
+        TextField reason = new TextField();
+        reason.setPromptText("Mandatory reason for proposed cost change");
+        GridPane grid = UiSupport.createFormGrid();
+        UiSupport.addFormRow(grid, 0, "Proposed Unit Cost *", costField,
+                "Current effective cost: " + UiSupport.formatMoney(line.effectiveUnitCost(), line.effectiveCurrency()));
+        UiSupport.addFormRow(grid, 1, "Currency", currField, null);
+        UiSupport.addFormRow(grid, 2, "Reason *", reason,
+                "Sent to the Cost Approvals queue for an Institutional Administrator to review.");
+        Dialog<ButtonType> dlg = UiSupport.createTaskDialog(
+                rootScroll,
+                "Propose Cost Change",
+                selectedDetail.acquisitionCode() + " - Line " + line.lineNumber() + ": " + line.assetTypeName(),
+                grid,
+                "Submit for Approval",
+                false
+        );
+        Optional<ButtonType> res = dlg.showAndWait();
+        if (res.isPresent() && res.get().getButtonData() == ButtonBar.ButtonData.OK_DONE) {
+            try {
+                BigDecimal newCost = new BigDecimal(costField.getText().trim());
+                submitLineCorrectionAsync(selectedDetail.acquisitionId(), line.acquisitionLineId(),
+                        new CreateLineCorrectionRequest(
+                                CorrectionType.COST_CORRECTION, newCost, emptyToNull(currField.getText()), null,
+                                reason.getText()));
+            } catch (NumberFormatException ex) {
+                feedbackLabel.setText("Proposed unit cost must be a valid number.");
+            }
+        }
+    }
+
     private CompletableFuture<Void> refreshAfterCorrection(long acquisitionId) {
         return CompletableFuture.allOf(
                 refreshAcquisitionsAsync(),
@@ -781,25 +970,44 @@ public final class AcquisitionsViewPane {
     private void applyDetail(AcquisitionDetailDto detail) {
         this.selectedDetail = detail;
         if (detail == null) {
-            detailHeaderLabel.setText("No acquisition selected.");
+            detailTitleLabel.setText("Select an acquisition above to inspect its lines and deliveries.");
+            detailMetaLabel.setText("");
+            detailIdBadge.setVisible(false);
+            detailIdBadge.setManaged(false);
             detailLineItems.clear();
             deliveriesTextArea.clear();
+            correctDateBtn.setDisable(true);
+            updateLineActionButtons(null);
             return;
         }
-        detailHeaderLabel.setText(
-                detail.acquisitionCode() + " [" + detail.acquisitionType() + "] | "
-                        + "Original Date: " + detail.originalAcquisitionDate()
-                        + " | Effective Date: " + detail.effectiveAcquisitionDate()
-                        + " | Source: " + detail.sourceDetails()
-        );
+        detailTitleLabel.setText(detail.acquisitionCode() + " - " + UiSupport.humanize(detail.acquisitionType()));
+        detailIdBadge.setText("Ref #" + detail.acquisitionId());
+        detailIdBadge.setVisible(true);
+        detailIdBadge.setManaged(true);
+        String dateText = detail.originalAcquisitionDate().equals(detail.effectiveAcquisitionDate())
+                ? "Date: " + detail.effectiveAcquisitionDate()
+                : "Date: " + detail.effectiveAcquisitionDate() + " (originally " + detail.originalAcquisitionDate() + ")";
+        detailMetaLabel.setText(dateText + "  |  Source: " + detail.sourceDetails());
         editHeaderNotesField.setText(detail.notes() != null ? detail.notes() : "");
+        correctDateBtn.setDisable(!canManage);
         detailLineItems.setAll(detail.lines());
         if (!detail.lines().isEmpty()) {
             detailLineTable.getSelectionModel().select(0);
-            updateDeliveriesDisplay(detail.lines().get(0));
+            AcquisitionLineDto first = detail.lines().get(0);
+            updateDeliveriesDisplay(first);
+            updateLineActionButtons(first);
         } else {
             deliveriesTextArea.clear();
+            updateLineActionButtons(null);
         }
+    }
+
+    private void updateLineActionButtons(AcquisitionLineDto line) {
+        boolean hasLine = line != null;
+        recordDeliveryButton.setDisable(!canManage || !hasLine);
+        registerLineAssetsButton.setDisable(!canManage || !hasLine || line.remainingRegistrableQuantity() <= 0);
+        correctQtyButton.setDisable(!canManage || !hasLine);
+        proposeCostButton.setDisable(!canManage || !hasLine);
     }
 
     private void updateDeliveriesDisplay(AcquisitionLineDto line) {
@@ -808,19 +1016,20 @@ public final class AcquisitionsViewPane {
             return;
         }
         if (line.deliveries().isEmpty()) {
-            deliveriesTextArea.setText("No deliveries recorded yet for line #" + line.lineNumber() + ".");
+            deliveriesTextArea.setText("No deliveries recorded yet for line " + line.lineNumber()
+                    + " (" + line.assetTypeName() + "). Click 'Record Delivery...' when items arrive.");
             return;
         }
         StringBuilder sb = new StringBuilder();
         for (AcquisitionDeliveryDto d : line.deliveries()) {
-            sb.append("#").append(d.deliverySequence())
-                    .append(" | ").append(d.deliveryDate())
-                    .append(" | Qty: ").append(d.quantityReceived());
+            sb.append("Receipt #").append(d.deliverySequence())
+                    .append("  |  ").append(d.deliveryDate())
+                    .append("  |  Delivered: ").append(d.quantityReceived());
             if (d.deliveryReference() != null) {
-                sb.append(" | Ref: ").append(d.deliveryReference());
+                sb.append("  |  Ref: ").append(d.deliveryReference());
             }
             if (d.notes() != null) {
-                sb.append(" | ").append(d.notes());
+                sb.append("  |  ").append(d.notes());
             }
             sb.append("\n");
         }
@@ -832,7 +1041,7 @@ public final class AcquisitionsViewPane {
             feedbackLabel.setText("Select an acquisition first.");
             return;
         }
-        runOnFx(() -> beginLoading.accept("Updating header notes..."));
+        runOnFx(() -> beginLoading.accept("Updating notes..."));
         httpClient.patchAcquisition(selectedDetail.acquisitionId(),
                         new PatchAcquisitionRequest(emptyToNull(editHeaderNotesField.getText())))
                 .handle((updated, err) -> {
@@ -843,7 +1052,7 @@ public final class AcquisitionsViewPane {
                             applyDetail(updated);
                             feedbackLabel.setText("Updated notes on " + updated.acquisitionCode() + ".");
                         }
-                        endLoading.accept("Header notes updated.");
+                        endLoading.accept("Notes updated.");
                     });
                     return null;
                 });
@@ -859,27 +1068,26 @@ public final class AcquisitionsViewPane {
             BigDecimal cost = new BigDecimal(lineUnitCostField.getText().trim());
             Integer expected = parseOptionalInt(lineExpectedQtyField.getText());
             Integer initRecv = parseOptionalInt(lineInitialReceivedField.getText());
-            Long provId = parseOptionalLong(lineProvReqIdField.getText());
             stagedLines.add(new CreateAcquisitionLineRequest(
                     typeOpt.assetTypeId(),
                     cost,
                     lineCurrencyField.getText().trim(),
                     expected,
-                    initRecv,
+                    initRecv != null ? initRecv : 0,
                     initRecv != null && initRecv > 0 ? lineInitialDeliveryDatePicker.getValue() : null,
                     emptyToNull(lineDeliveryRefField.getText()),
                     null,
-                    provId,
+                    null,
                     emptyToNull(lineNotesField.getText())
             ));
             lineUnitCostField.clear();
             lineExpectedQtyField.clear();
-            lineInitialReceivedField.clear();
+            lineInitialReceivedField.setText("0");
             lineDeliveryRefField.clear();
-            lineProvReqIdField.clear();
             lineNotesField.clear();
+            feedbackLabel.setText("Added line to draft acquisition.");
         } catch (NumberFormatException ex) {
-            feedbackLabel.setText("Invalid numeric input in acquisition line fields.");
+            feedbackLabel.setText("Enter a valid unit cost and whole-number quantities.");
         }
     }
 
@@ -891,6 +1099,10 @@ public final class AcquisitionsViewPane {
     }
 
     private void createAcquisitionFromForm() {
+        if (stagedLines.isEmpty()) {
+            feedbackLabel.setText("Add at least one item line before submitting.");
+            return;
+        }
         createAcquisitionAsync(new CreateAcquisitionRequest(
                 emptyToNull(codeField.getText()),
                 acquisitionTypeBox.getValue(),
@@ -899,71 +1111,6 @@ public final class AcquisitionsViewPane {
                 emptyToNull(headerNotesField.getText()),
                 List.copyOf(stagedLines)
         ));
-    }
-
-    private void recordDeliveryFromForm() {
-        AcquisitionLineDto line = detailLineTable.getSelectionModel().getSelectedItem();
-        if (selectedDetail == null || line == null) {
-            feedbackLabel.setText("Select an acquisition and line before recording delivery.");
-            return;
-        }
-        try {
-            int qty = Integer.parseInt(deliveryQtyField.getText().trim());
-            recordDeliveryAsync(selectedDetail.acquisitionId(), line.acquisitionLineId(),
-                    new RecordDeliveryRequest(
-                            deliveryDatePicker.getValue(),
-                            qty,
-                            emptyToNull(deliveryRefField.getText()),
-                            emptyToNull(deliveryNotesField.getText())
-                    ));
-        } catch (NumberFormatException ex) {
-            feedbackLabel.setText("Delivery quantity must be a valid integer.");
-        }
-    }
-
-    private void applyDateCorrectionFromForm() {
-        if (selectedDetail == null) {
-            feedbackLabel.setText("Select an acquisition first.");
-            return;
-        }
-        applyDateCorrectionAsync(selectedDetail.acquisitionId(), newAcqDatePicker.getValue(), dateCorrReasonField.getText());
-    }
-
-    private void applyQtyCorrectionFromForm() {
-        AcquisitionLineDto line = detailLineTable.getSelectionModel().getSelectedItem();
-        if (selectedDetail == null || line == null) {
-            feedbackLabel.setText("Select an acquisition line first.");
-            return;
-        }
-        try {
-            int newQty = Integer.parseInt(newReceivedQtyField.getText().trim());
-            submitLineCorrectionAsync(selectedDetail.acquisitionId(), line.acquisitionLineId(),
-                    new CreateLineCorrectionRequest(
-                            CorrectionType.RECEIVED_QUANTITY_CORRECTION, null, null, newQty,
-                            qtyCorrReasonField.getText()
-                    ));
-        } catch (NumberFormatException ex) {
-            feedbackLabel.setText("New cumulative received quantity must be a valid integer.");
-        }
-    }
-
-    private void submitCostCorrectionFromForm() {
-        AcquisitionLineDto line = detailLineTable.getSelectionModel().getSelectedItem();
-        if (selectedDetail == null || line == null) {
-            feedbackLabel.setText("Select an acquisition line first.");
-            return;
-        }
-        try {
-            BigDecimal newCost = newUnitCostField.getText().isBlank()
-                    ? null : new BigDecimal(newUnitCostField.getText().trim());
-            submitLineCorrectionAsync(selectedDetail.acquisitionId(), line.acquisitionLineId(),
-                    new CreateLineCorrectionRequest(
-                            CorrectionType.COST_CORRECTION, newCost, emptyToNull(newCurrencyField.getText()), null,
-                            costCorrReasonField.getText()
-                    ));
-        } catch (NumberFormatException ex) {
-            feedbackLabel.setText("Proposed unit cost must be a valid decimal number.");
-        }
     }
 
     private void approveSelectedCorrection() {
@@ -1001,22 +1148,45 @@ public final class AcquisitionsViewPane {
         codeCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().acquisitionCode()));
 
         TableColumn<AcquisitionSummaryDto, String> typeCol = new TableColumn<>("Type");
-        typeCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().acquisitionType().name()));
+        typeCol.setCellValueFactory(c -> new SimpleStringProperty(UiSupport.humanize(c.getValue().acquisitionType())));
 
-        TableColumn<AcquisitionSummaryDto, String> dateCol = new TableColumn<>("Effective Date");
+        TableColumn<AcquisitionSummaryDto, String> dateCol = new TableColumn<>("Date");
         dateCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().effectiveAcquisitionDate().toString()));
 
-        TableColumn<AcquisitionSummaryDto, String> srcCol = new TableColumn<>("Source");
+        TableColumn<AcquisitionSummaryDto, String> srcCol = new TableColumn<>("Supplier / Source");
         srcCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().sourceDetails()));
 
-        TableColumn<AcquisitionSummaryDto, String> qtyCol = new TableColumn<>("Reg / Recv");
-        qtyCol.setCellValueFactory(c -> new SimpleStringProperty(
-                c.getValue().totalRegisteredQuantity() + " / " + c.getValue().totalReceivedQuantity()));
+        TableColumn<AcquisitionSummaryDto, String> progCol = new TableColumn<>("Progress");
+        progCol.setCellValueFactory(c -> {
+            AcquisitionSummaryDto s = c.getValue();
+            int ready = Math.max(0, s.totalReceivedQuantity() - s.totalRegisteredQuantity());
+            return new SimpleStringProperty(s.totalRegisteredQuantity() + " of " + s.totalReceivedQuantity()
+                    + " registered" + (ready > 0 ? " (" + ready + " ready)" : ""));
+        });
 
-        TableColumn<AcquisitionSummaryDto, Integer> pendCol = new TableColumn<>("Pending Cost Corr");
-        pendCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().pendingCostCorrectionCount()));
+        TableColumn<AcquisitionSummaryDto, UiSupport.StatusBadge> statusCol = new TableColumn<>("Status");
+        UiSupport.installBadgeColumn(statusCol, s -> {
+            if (s.pendingCostCorrectionCount() > 0) {
+                return new UiSupport.StatusBadge(s.pendingCostCorrectionCount() + " Cost Review",
+                        UiSupport.Tone.WARNING, "Pending administrator approval for a cost correction.");
+            }
+            int ready = s.totalReceivedQuantity() - s.totalRegisteredQuantity();
+            if (ready > 0) {
+                return new UiSupport.StatusBadge("Ready to Register",
+                        UiSupport.Tone.INFO, ready + " delivered item(s) waiting to be registered.");
+            }
+            if (s.totalReceivedQuantity() == 0) {
+                return new UiSupport.StatusBadge("Awaiting Delivery",
+                        UiSupport.Tone.NEUTRAL, "No items delivered yet.");
+            }
+            if (s.totalExpectedQuantity() != null && s.totalRegisteredQuantity() < s.totalExpectedQuantity()) {
+                return new UiSupport.StatusBadge("Partial Delivery",
+                        UiSupport.Tone.WARNING, "Some ordered items have not arrived yet.");
+            }
+            return new UiSupport.StatusBadge("Complete", UiSupport.Tone.SUCCESS, "All delivered items are registered.");
+        });
 
-        table.getColumns().addAll(List.of(codeCol, typeCol, dateCol, srcCol, qtyCol, pendCol));
+        table.getColumns().addAll(List.of(codeCol, typeCol, dateCol, srcCol, progCol, statusCol));
         return table;
     }
 
@@ -1024,29 +1194,85 @@ public final class AcquisitionsViewPane {
         TableView<AcquisitionLineDto> table = new TableView<>(detailLineItems);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
 
-        TableColumn<AcquisitionLineDto, Integer> numCol = new TableColumn<>("#");
+        TableColumn<AcquisitionLineDto, Integer> numCol = new TableColumn<>("Line");
         numCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().lineNumber()));
-        numCol.setMaxWidth(45);
+        numCol.setMaxWidth(55);
 
         TableColumn<AcquisitionLineDto, String> typeCol = new TableColumn<>("Asset Type");
-        typeCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().assetTypeName()));
+        typeCol.setCellValueFactory(c -> new SimpleStringProperty(
+                c.getValue().assetTypeName() + " ("
+                        + (c.getValue().inventoryMode() == InventoryMode.INDIVIDUALLY_TRACKED ? "Tagged" : "Bulk") + ")"));
 
-        TableColumn<AcquisitionLineDto, String> origCostCol = new TableColumn<>("Original Cost");
-        origCostCol.setCellValueFactory(c -> new SimpleStringProperty(
-                c.getValue().originalUnitCost() + " " + c.getValue().originalCurrency()));
+        TableColumn<AcquisitionLineDto, String> orderedCol = new TableColumn<>("Ordered");
+        orderedCol.setCellValueFactory(c -> new SimpleStringProperty(
+                c.getValue().expectedQuantity() != null ? String.valueOf(c.getValue().expectedQuantity()) : "-"));
+        orderedCol.setMaxWidth(80);
 
-        TableColumn<AcquisitionLineDto, String> effCostCol = new TableColumn<>("Effective Cost");
-        effCostCol.setCellValueFactory(c -> new SimpleStringProperty(
-                c.getValue().effectiveUnitCost() + " " + c.getValue().effectiveCurrency()));
+        TableColumn<AcquisitionLineDto, Integer> deliveredCol = new TableColumn<>("Delivered");
+        deliveredCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().cumulativeReceivedQuantity()));
+        deliveredCol.setMaxWidth(85);
 
-        TableColumn<AcquisitionLineDto, String> countsCol = new TableColumn<>("Reg / Recv (Rem)");
-        countsCol.setCellValueFactory(c -> new SimpleStringProperty(
-                c.getValue().cumulativeRegisteredQuantity() + " / "
-                        + c.getValue().cumulativeReceivedQuantity()
-                        + " (" + c.getValue().remainingRegistrableQuantity() + ")"
-                        + (c.getValue().overExpected() ? " [OVER]" : "")));
+        TableColumn<AcquisitionLineDto, Integer> registeredCol = new TableColumn<>("Registered");
+        registeredCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().cumulativeRegisteredQuantity()));
+        registeredCol.setMaxWidth(90);
 
-        table.getColumns().addAll(List.of(numCol, typeCol, origCostCol, effCostCol, countsCol));
+        TableColumn<AcquisitionLineDto, Integer> readyCol = new TableColumn<>("Ready to Register");
+        readyCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().remainingRegistrableQuantity()));
+        readyCol.setCellFactory(col -> new TableCell<>() {
+            @Override
+            protected void updateItem(Integer item, boolean empty) {
+                super.updateItem(item, empty);
+                getStyleClass().removeAll("ready-highlight", "muted-zero");
+                if (empty || item == null) {
+                    setText(null);
+                    setTooltip(null);
+                } else {
+                    setText(String.valueOf(item));
+                    if (item > 0) {
+                        getStyleClass().add("ready-highlight");
+                        setTooltip(new Tooltip("Delivered items waiting to be registered. Click 'Register Assets...' below."));
+                    } else {
+                        getStyleClass().add("muted-zero");
+                        setTooltip(null);
+                    }
+                }
+            }
+        });
+
+        TableColumn<AcquisitionLineDto, String> costCol = new TableColumn<>("Unit Cost");
+        costCol.setCellValueFactory(c -> {
+            AcquisitionLineDto l = c.getValue();
+            String eff = UiSupport.formatMoney(l.effectiveUnitCost(), l.effectiveCurrency());
+            if (l.effectiveUnitCost().compareTo(l.originalUnitCost()) != 0
+                    || !Objects.equals(l.effectiveCurrency(), l.originalCurrency())) {
+                return new SimpleStringProperty(eff + " (was "
+                        + UiSupport.formatMoney(l.originalUnitCost(), l.originalCurrency()) + ")");
+            }
+            return new SimpleStringProperty(eff);
+        });
+
+        TableColumn<AcquisitionLineDto, UiSupport.StatusBadge> statusCol = new TableColumn<>("Status");
+        UiSupport.installBadgeColumn(statusCol, l -> {
+            if (l.overExpected() && l.expectedQuantity() != null) {
+                int extra = l.cumulativeReceivedQuantity() - l.expectedQuantity();
+                return new UiSupport.StatusBadge("+" + extra + " Over Ordered",
+                        UiSupport.Tone.WARNING,
+                        "Delivered exceeds the originally ordered quantity. Verify the GRN or submit a quantity correction.");
+            }
+            if (l.remainingRegistrableQuantity() > 0) {
+                return new UiSupport.StatusBadge("Ready",
+                        UiSupport.Tone.INFO, l.remainingRegistrableQuantity() + " item(s) ready to register.");
+            }
+            if (l.cumulativeReceivedQuantity() == 0) {
+                return new UiSupport.StatusBadge("Awaiting Delivery", UiSupport.Tone.NEUTRAL);
+            }
+            if (l.expectedQuantity() != null && l.cumulativeRegisteredQuantity() < l.expectedQuantity()) {
+                return new UiSupport.StatusBadge("Partial", UiSupport.Tone.WARNING, "More items still expected.");
+            }
+            return new UiSupport.StatusBadge("Complete", UiSupport.Tone.SUCCESS);
+        });
+
+        table.getColumns().addAll(List.of(numCol, typeCol, orderedCol, deliveredCol, registeredCol, readyCol, costCol, statusCol));
         return table;
     }
 
@@ -1054,17 +1280,25 @@ public final class AcquisitionsViewPane {
         TableView<CreateAcquisitionLineRequest> table = new TableView<>(stagedLines);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
 
-        TableColumn<CreateAcquisitionLineRequest, Long> typeCol = new TableColumn<>("AssetType ID");
-        typeCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().assetTypeId()));
+        TableColumn<CreateAcquisitionLineRequest, String> typeCol = new TableColumn<>("Asset Type");
+        typeCol.setCellValueFactory(c -> {
+            long id = c.getValue().assetTypeId();
+            String name = assetTypeNameCache.get(id);
+            if (name == null && refStore != null) {
+                name = refStore.assetTypeLabel(id);
+            }
+            return new SimpleStringProperty(name != null ? name : "Type #" + id);
+        });
 
-        TableColumn<CreateAcquisitionLineRequest, String> costCol = new TableColumn<>("Cost");
+        TableColumn<CreateAcquisitionLineRequest, String> costCol = new TableColumn<>("Unit Cost");
         costCol.setCellValueFactory(c -> new SimpleStringProperty(
-                c.getValue().unitCost() + " " + c.getValue().currency()));
+                UiSupport.formatMoney(c.getValue().unitCost(), c.getValue().currency())));
 
-        TableColumn<CreateAcquisitionLineRequest, Integer> expCol = new TableColumn<>("Expected");
-        expCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().expectedQuantity()));
+        TableColumn<CreateAcquisitionLineRequest, String> expCol = new TableColumn<>("Ordered");
+        expCol.setCellValueFactory(c -> new SimpleStringProperty(
+                c.getValue().expectedQuantity() != null ? String.valueOf(c.getValue().expectedQuantity()) : "-"));
 
-        TableColumn<CreateAcquisitionLineRequest, Integer> initCol = new TableColumn<>("Init Received");
+        TableColumn<CreateAcquisitionLineRequest, Integer> initCol = new TableColumn<>("Received Now");
         initCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().initialReceivedQuantity()));
 
         table.getColumns().addAll(List.of(typeCol, costCol, expCol, initCol));
@@ -1082,15 +1316,17 @@ public final class AcquisitionsViewPane {
         acqCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().acquisitionCode()));
 
         TableColumn<CorrectionNoteDto, String> typeCol = new TableColumn<>("Type");
-        typeCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().correctionType().name()));
+        typeCol.setCellValueFactory(c -> new SimpleStringProperty(UiSupport.humanize(c.getValue().correctionType())));
 
-        TableColumn<CorrectionNoteDto, String> statusCol = new TableColumn<>("Status");
-        statusCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().correctionStatus().name()));
+        TableColumn<CorrectionNoteDto, UiSupport.StatusBadge> statusCol = new TableColumn<>("Status");
+        UiSupport.installBadgeColumn(statusCol, n -> new UiSupport.StatusBadge(
+                UiSupport.humanize(n.correctionStatus()),
+                UiSupport.toneForStatusName(n.correctionStatus().name())));
 
-        TableColumn<CorrectionNoteDto, String> deltaCol = new TableColumn<>("Change");
+        TableColumn<CorrectionNoteDto, String> deltaCol = new TableColumn<>("Before -> After");
         deltaCol.setCellValueFactory(c -> new SimpleStringProperty(switch (c.getValue().correctionType()) {
-            case COST_CORRECTION -> c.getValue().beforeUnitCost() + " " + c.getValue().beforeCurrency()
-                    + " -> " + c.getValue().afterUnitCost() + " " + c.getValue().afterCurrency();
+            case COST_CORRECTION -> UiSupport.formatMoney(c.getValue().beforeUnitCost(), c.getValue().beforeCurrency())
+                    + " -> " + UiSupport.formatMoney(c.getValue().afterUnitCost(), c.getValue().afterCurrency());
             case RECEIVED_QUANTITY_CORRECTION -> c.getValue().beforeReceivedQuantity()
                     + " -> " + c.getValue().afterReceivedQuantity();
             case DATE_CORRECTION -> c.getValue().beforeAcquisitionDate()
@@ -1116,7 +1352,7 @@ public final class AcquisitionsViewPane {
             @Override
             protected void updateItem(AssetTypeOption item, boolean empty) {
                 super.updateItem(item, empty);
-                setText(empty || item == null ? null : item.label());
+                setText(empty || item == null ? "Select asset type..." : item.label());
             }
         });
     }
@@ -1126,13 +1362,6 @@ public final class AcquisitionsViewPane {
             return null;
         }
         return Integer.parseInt(raw.trim());
-    }
-
-    private static Long parseOptionalLong(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
-        return Long.parseLong(raw.trim());
     }
 
     private static String emptyToNull(String raw) {

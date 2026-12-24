@@ -19,30 +19,33 @@ import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
+import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
+import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
-import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
+import javafx.scene.control.Tooltip;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /**
- * M04 Inventory State & Stock Ledger desktop view:
- * searchable Individual Asset Register (with computed Derived Availability),
- * Quantity Stock Buckets & append-only Ledger viewer, and Central Pool registration/receipt panels.
+ * Inventory & Stock browser with clean searchable tables, plain-language availability pills,
+ * and a zero-ID-typing 'Register Delivered Assets...' modal backed by Acquisition Lines.
  */
 public final class InventoryViewPane {
 
@@ -52,13 +55,18 @@ public final class InventoryViewPane {
     private final Consumer<String> endLoading;
 
     private IamsHttpClient httpClient;
+    private ReferenceDataStore refStore;
     private boolean registerEnabled;
 
     private final ScrollPane rootScroll;
 
+    // Header registration CTA (visibility controlled by setRegisterEnabled)
+    private final HBox registrationSection;
+
     // Individual Asset Register
     private final TextField assetTagSearchField;
     private final ComboBox<String> operationalStateFilterBox;
+    private final ComboBox<String> conditionFilterBox;
     private final CheckBox centralPoolAssetsCheck;
     private final ObservableList<IndividualAssetDto> assetItems = FXCollections.observableArrayList();
     private final TableView<IndividualAssetDto> assetTable;
@@ -72,24 +80,6 @@ public final class InventoryViewPane {
     private final ObservableList<StockLedgerEntryDto> ledgerItems = FXCollections.observableArrayList();
     private final TableView<StockLedgerEntryDto> ledgerTable;
 
-    // Registration & Receipt forms (ASSET_CATALOGUE_MANAGE)
-    private final VBox registrationSection;
-    private final TextField indAcquisitionIdField;
-    private final TextField indLineIdField;
-    private final TextField indAssetTypeIdField;
-    private final TextField indLocationIdField;
-    private final TextField indAutoCountField;
-    private final ComboBox<AssetCondition> indConditionBox;
-    private final TextArea indTagsArea;
-    private final Button registerAssetsButton;
-
-    private final TextField recAcquisitionIdField;
-    private final TextField recLineIdField;
-    private final TextField recAssetTypeIdField;
-    private final TextField recLocationIdField;
-    private final TextField recQuantityDeltaField;
-    private final Button recordReceiptButton;
-
     private final Label feedbackLabel;
 
     public InventoryViewPane(Consumer<String> beginLoading, Consumer<String> endLoading) {
@@ -97,61 +87,92 @@ public final class InventoryViewPane {
         this.endLoading = Objects.requireNonNull(endLoading, "endLoading must not be null");
 
         VBox container = new VBox(14);
-        container.setPadding(new Insets(16));
+        container.setPadding(new Insets(20));
+        container.getStyleClass().add("content-card");
 
-        Label heading = new Label("Inventory State & Stock Ledger");
-        heading.getStyleClass().add("view-heading");
+        Label heading = new Label("Inventory & Stock");
+        heading.getStyleClass().add("section-heading");
+        Label subtitle = new Label("Browse all tracked individual assets and bulk quantity stock across departments and the Central Pool.");
+        subtitle.getStyleClass().add("muted-text");
+        subtitle.setWrapText(true);
 
-        // --- Individual Asset Register ---
+        Button registerDeliveredBtn = new Button("+ Register Delivered Assets...");
+        registerDeliveredBtn.getStyleClass().add("action-button");
+        registerDeliveredBtn.setMinWidth(Region.USE_PREF_SIZE);
+        registerDeliveredBtn.setOnAction(e -> openRegistrationPicker());
+
+        registrationSection = new HBox(8, registerDeliveredBtn);
+        registrationSection.setAlignment(Pos.CENTER_RIGHT);
+
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+        HBox headerRow = new HBox(12, new VBox(2, heading, subtitle), spacer, registrationSection);
+        headerRow.setAlignment(Pos.CENTER_LEFT);
+
+        // --- Tab 1: Individual Assets ---
         VBox assetCard = new VBox(10);
-        assetCard.getStyleClass().add("card-box");
-        Label assetHeading = new Label("Individual Asset Register");
-        assetHeading.getStyleClass().add("card-title");
+        assetCard.setPadding(new Insets(12, 0, 0, 0));
 
         assetTagSearchField = new TextField();
-        assetTagSearchField.setPromptText("Filter by Asset Tag (e.g., AST-0001)");
+        assetTagSearchField.setPromptText("Search by asset tag...");
         operationalStateFilterBox = new ComboBox<>(FXCollections.observableArrayList(
                 ALL_OPTION, OperationalState.IN_SERVICE.name(),
                 OperationalState.UNDER_MAINTENANCE.name(), OperationalState.RETIRED.name()
         ));
         operationalStateFilterBox.setValue(ALL_OPTION);
-        centralPoolAssetsCheck = new CheckBox("Central Pool Only");
-        Button refreshAssetsBtn = new Button("Search Assets");
+        operationalStateFilterBox.setOnAction(e -> refreshAssetsAsync());
+
+        conditionFilterBox = new ComboBox<>(FXCollections.observableArrayList(
+                ALL_OPTION, AssetCondition.NEW.name(), AssetCondition.GOOD.name(),
+                AssetCondition.FAIR.name(), AssetCondition.DAMAGED.name(), AssetCondition.UNUSABLE.name()
+        ));
+        conditionFilterBox.setValue(ALL_OPTION);
+        conditionFilterBox.setOnAction(e -> refreshAssetsAsync());
+
+        centralPoolAssetsCheck = new CheckBox("Central Pool only");
+        centralPoolAssetsCheck.setOnAction(e -> refreshAssetsAsync());
+        Button refreshAssetsBtn = new Button("Search");
         refreshAssetsBtn.getStyleClass().add("action-button");
         refreshAssetsBtn.setOnAction(e -> refreshAssetsAsync());
         DesktopErrorSupport.bindEnter(this::refreshAssetsAsync, assetTagSearchField);
 
         HBox assetFilterRow = new HBox(10, assetTagSearchField, operationalStateFilterBox,
-                centralPoolAssetsCheck, refreshAssetsBtn);
+                conditionFilterBox, centralPoolAssetsCheck, refreshAssetsBtn);
+        assetFilterRow.setAlignment(Pos.CENTER_LEFT);
         HBox.setHgrow(assetTagSearchField, Priority.ALWAYS);
 
         assetTable = buildAssetTable();
         assetTable.setItems(assetItems);
-        assetTable.setPrefHeight(210);
+        assetTable.setPrefHeight(280);
+        assetTable.setPlaceholder(new Label("No assets match the current filters."));
 
-        assetDetailLabel = new Label("Select an individual asset to inspect all 7 orthogonal dimensions and Derived Availability.");
+        assetDetailLabel = new Label("Select an asset above to inspect its full status, custody, and allocation eligibility.");
         assetDetailLabel.setWrapText(true);
+        assetDetailLabel.getStyleClass().add("form-panel");
+        assetDetailLabel.setPadding(new Insets(10, 12, 10, 12));
         assetTable.getSelectionModel().selectedItemProperty().addListener((obs, oldVal, selected) ->
                 updateAssetDetail(selected));
 
-        assetCard.getChildren().addAll(assetHeading, assetFilterRow, assetTable, assetDetailLabel);
+        assetCard.getChildren().addAll(assetFilterRow, assetTable, assetDetailLabel);
 
-        // --- Quantity Stock Buckets & Ledger ---
+        // --- Tab 2: Quantity Stock & History ---
         VBox stockCard = new VBox(10);
-        stockCard.getStyleClass().add("card-box");
-        Label stockHeading = new Label("Quantity Stock Buckets & Append-Only Ledger");
-        stockHeading.getStyleClass().add("card-title");
+        stockCard.setPadding(new Insets(12, 0, 0, 0));
 
-        centralPoolBucketsCheck = new CheckBox("Central Pool Only");
-        nonZeroBucketsCheck = new CheckBox("Non-Zero On Hand Only");
-        Button refreshBucketsBtn = new Button("Refresh Stock Buckets");
+        centralPoolBucketsCheck = new CheckBox("Central Pool only");
+        centralPoolBucketsCheck.setOnAction(e -> refreshBucketsAsync());
+        nonZeroBucketsCheck = new CheckBox("Hide empty buckets");
+        nonZeroBucketsCheck.setOnAction(e -> refreshBucketsAsync());
+        Button refreshBucketsBtn = new Button("Refresh Stock");
         refreshBucketsBtn.getStyleClass().add("action-button");
         refreshBucketsBtn.setOnAction(e -> refreshBucketsAsync());
-        HBox bucketFilterRow = new HBox(10, centralPoolBucketsCheck, nonZeroBucketsCheck, refreshBucketsBtn);
+        HBox bucketFilterRow = new HBox(12, centralPoolBucketsCheck, nonZeroBucketsCheck, refreshBucketsBtn);
+        bucketFilterRow.setAlignment(Pos.CENTER_LEFT);
 
         bucketTable = buildBucketTable();
         bucketTable.setItems(bucketItems);
-        bucketTable.setPrefHeight(160);
+        bucketTable.setPrefHeight(195);
+        bucketTable.setPlaceholder(new Label("No stock buckets found."));
         bucketTable.getSelectionModel().selectedItemProperty().addListener((obs, oldVal, selected) -> {
             if (selected != null) {
                 loadLedgerAsync(selected.bucketId());
@@ -160,69 +181,26 @@ public final class InventoryViewPane {
             }
         });
 
-        Label ledgerLabel = new Label("Selected Bucket Movement History (Ordered by Occurred At, Ledger Entry ID)");
+        Label ledgerLabel = new Label("Stock Movement History (Selected Bucket)");
+        ledgerLabel.getStyleClass().add("form-heading");
         ledgerTable = buildLedgerTable();
         ledgerTable.setItems(ledgerItems);
-        ledgerTable.setPrefHeight(160);
+        ledgerTable.setPrefHeight(195);
+        ledgerTable.setPlaceholder(new Label("Select a stock bucket above to view receipts, reservations, and transfers."));
 
-        stockCard.getChildren().addAll(stockHeading, bucketFilterRow, bucketTable, ledgerLabel, ledgerTable);
+        stockCard.getChildren().addAll(bucketFilterRow, bucketTable, ledgerLabel, ledgerTable);
 
-        // --- Registration & Stock Receipt Forms ---
-        registrationSection = new VBox(12);
-        registrationSection.getStyleClass().add("card-box");
-        Label regHeading = new Label("Central Institutional Pool Registration (From Acquisition Line)");
-        regHeading.getStyleClass().add("card-title");
-
-        indAcquisitionIdField = new TextField();
-        indAcquisitionIdField.setPromptText("Acquisition ID");
-        indLineIdField = new TextField();
-        indLineIdField.setPromptText("Acquisition Line ID");
-        indAssetTypeIdField = new TextField();
-        indAssetTypeIdField.setPromptText("Asset Type ID");
-        indLocationIdField = new TextField();
-        indLocationIdField.setPromptText("Location ID (ACTIVE)");
-        indAutoCountField = new TextField();
-        indAutoCountField.setPromptText("Auto-tag Qty (opt)");
-        indAutoCountField.setPrefWidth(130);
-        indConditionBox = new ComboBox<>(FXCollections.observableArrayList(AssetCondition.values()));
-        indConditionBox.setValue(AssetCondition.NEW);
-
-        HBox indMetaRow = new HBox(8, indAcquisitionIdField, indLineIdField,
-                indAssetTypeIdField, indLocationIdField, indConditionBox, indAutoCountField);
-        indTagsArea = new TextArea();
-        indTagsArea.setPromptText("Optional - one item per line: ASSET_TAG or ASSET_TAG,SERIAL_NUMBER or ,SERIAL_NUMBER (blank tag auto-generates DBU-<TYPE>-0001). Or fill Auto-tag Qty above.");
-        indTagsArea.setPrefRowCount(3);
-        registerAssetsButton = new Button("Register Individual Assets");
-        registerAssetsButton.getStyleClass().add("action-button");
-        registerAssetsButton.setOnAction(e -> registerIndividualAssetsFromUi());
-
-        Label receiptSubHeading = new Label("Record Quantity Stock RECEIPT");
-        recAcquisitionIdField = new TextField();
-        recAcquisitionIdField.setPromptText("Acquisition ID");
-        recLineIdField = new TextField();
-        recLineIdField.setPromptText("Acquisition Line ID");
-        recAssetTypeIdField = new TextField();
-        recAssetTypeIdField.setPromptText("Asset Type ID");
-        recLocationIdField = new TextField();
-        recLocationIdField.setPromptText("Location ID (ACTIVE)");
-        recQuantityDeltaField = new TextField();
-        recQuantityDeltaField.setPromptText("Quantity Delta");
-        recordReceiptButton = new Button("Record Stock Receipt");
-        recordReceiptButton.getStyleClass().add("action-button");
-        recordReceiptButton.setOnAction(e -> recordStockReceiptFromUi());
-
-        HBox receiptRow = new HBox(8, recAcquisitionIdField, recLineIdField,
-                recAssetTypeIdField, recLocationIdField, recQuantityDeltaField, recordReceiptButton);
-
-        registrationSection.getChildren().addAll(
-                regHeading, indMetaRow, indTagsArea, registerAssetsButton,
-                receiptSubHeading, receiptRow
+        TabPane tabs = new TabPane(
+                new Tab("Individual Assets", assetCard),
+                new Tab("Quantity Stock & History", stockCard)
         );
+        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
 
         feedbackLabel = new Label();
         feedbackLabel.setWrapText(true);
+        feedbackLabel.getStyleClass().add("muted-text");
 
-        container.getChildren().addAll(heading, assetCard, stockCard, registrationSection, feedbackLabel);
+        container.getChildren().addAll(headerRow, tabs, feedbackLabel);
         rootScroll = new ScrollPane(container);
         rootScroll.setFitToWidth(true);
         setRegisterEnabled(false);
@@ -234,6 +212,10 @@ public final class InventoryViewPane {
 
     public void setHttpClient(IamsHttpClient httpClient) {
         this.httpClient = httpClient;
+    }
+
+    public void setReferenceDataStore(ReferenceDataStore refStore) {
+        this.refStore = refStore;
     }
 
     public void setRegisterEnabled(boolean enabled) {
@@ -266,6 +248,41 @@ public final class InventoryViewPane {
         return registrationSection.isVisible();
     }
 
+    public void clearState() {
+        assetItems.clear();
+        bucketItems.clear();
+        ledgerItems.clear();
+        assetDetailLabel.setText("Select an asset above to inspect its full status, custody, and allocation eligibility.");
+        DesktopErrorSupport.clearFeedback(feedbackLabel);
+    }
+
+    private void openRegistrationPicker() {
+        if (!registerEnabled || httpClient == null) {
+            return;
+        }
+        ReferenceDataStore store = refStore != null ? refStore : new ReferenceDataStore();
+        store.setHttpClient(httpClient);
+        Runnable open = () -> AssetRegistrationDialog.showPicker(
+                rootScroll,
+                httpClient,
+                store,
+                msg -> {
+                    feedbackLabel.setText(msg);
+                    refreshAllAsync();
+                    if (refStore != null) {
+                        refStore.refreshAssetsAsync();
+                        refStore.refreshStockBucketsAsync();
+                    }
+                },
+                msg -> feedbackLabel.setText(msg)
+        );
+        if (store.activeLocations().isEmpty()) {
+            store.refreshLocationsAsync().thenRun(() -> Platform.runLater(open));
+        } else {
+            open.run();
+        }
+    }
+
     public CompletableFuture<Void> refreshAllAsync() {
         return CompletableFuture.allOf(refreshAssetsAsync(), refreshBucketsAsync());
     }
@@ -279,19 +296,23 @@ public final class InventoryViewPane {
         OperationalState opState = opFilter != null && !ALL_OPTION.equals(opFilter)
                 ? OperationalState.valueOf(opFilter)
                 : null;
+        String condFilter = conditionFilterBox.getValue();
+        AssetCondition cond = condFilter != null && !ALL_OPTION.equals(condFilter)
+                ? AssetCondition.valueOf(condFilter)
+                : null;
         boolean centralOnly = centralPoolAssetsCheck.isSelected();
 
         runOnFxThread(() -> beginLoading.accept("Loading individual assets..."));
         return httpClient.listIndividualAssets(
-                        null, null, null, null, centralOnly, opState, null, null, null, rawTag, null, 0, 25)
+                        null, null, null, null, centralOnly, opState, cond, null, null, rawTag, null, 0, 50)
                 .handle((res, err) -> {
                     runOnFxThread(() -> {
                         if (err != null) {
                             feedbackLabel.setText(formatError(unwrap(err)));
                         } else if (res != null) {
                             assetItems.setAll(res.assets());
-                            feedbackLabel.setText("Loaded " + res.assets().size()
-                                    + " of " + res.totalElements() + " individual asset(s).");
+                            feedbackLabel.setText("Showing " + res.assets().size()
+                                    + " of " + res.totalElements() + " asset(s).");
                         }
                         endLoading.accept("Individual assets loaded.");
                     });
@@ -306,8 +327,8 @@ public final class InventoryViewPane {
         boolean centralOnly = centralPoolBucketsCheck.isSelected();
         boolean nonZeroOnly = nonZeroBucketsCheck.isSelected();
 
-        runOnFxThread(() -> beginLoading.accept("Loading quantity stock buckets..."));
-        return httpClient.listStockBuckets(null, null, null, null, centralOnly, null, nonZeroOnly, 0, 25)
+        runOnFxThread(() -> beginLoading.accept("Loading quantity stock..."));
+        return httpClient.listStockBuckets(null, null, null, null, centralOnly, null, nonZeroOnly, 0, 50)
                 .handle((res, err) -> {
                     runOnFxThread(() -> {
                         if (err != null) {
@@ -315,7 +336,7 @@ public final class InventoryViewPane {
                         } else if (res != null) {
                             bucketItems.setAll(res.buckets());
                         }
-                        endLoading.accept("Quantity stock buckets loaded.");
+                        endLoading.accept("Quantity stock loaded.");
                     });
                     return res;
                 });
@@ -325,8 +346,8 @@ public final class InventoryViewPane {
         if (httpClient == null) {
             return CompletableFuture.completedFuture(null);
         }
-        runOnFxThread(() -> beginLoading.accept("Loading stock ledger for bucket #" + bucketId + "..."));
-        return httpClient.getBucketLedger(bucketId, null, "DESC", 0, 25)
+        runOnFxThread(() -> beginLoading.accept("Loading stock movement history..."));
+        return httpClient.getBucketLedger(bucketId, null, "DESC", 0, 50)
                 .handle((res, err) -> {
                     runOnFxThread(() -> {
                         if (err != null) {
@@ -397,9 +418,10 @@ public final class InventoryViewPane {
                     }
                     runOnFxThread(() -> {
                         if (res != null) {
-                            feedbackLabel.setText("Recorded RECEIPT of +" + quantityDelta
-                                    + " into bucket #" + res.bucket().bucketId()
-                                    + " (onHand=" + res.bucket().onHandQuantity() + ").");
+                            feedbackLabel.setText("Recorded receipt of +" + quantityDelta
+                                    + " into " + res.bucket().assetTypeName()
+                                    + " @ " + res.bucket().locationName()
+                                    + " (on hand: " + res.bucket().onHandQuantity() + ").");
                         }
                         endLoading.accept("Stock receipt complete.");
                     });
@@ -414,130 +436,66 @@ public final class InventoryViewPane {
                 .thenCompose(f -> f);
     }
 
-    private void registerIndividualAssetsFromUi() {
-        if (!registerEnabled) {
-            return;
-        }
-        long acqId;
-        long lineId;
-        long typeId;
-        long locId;
-        try {
-            acqId = Long.parseLong(indAcquisitionIdField.getText().trim());
-            lineId = Long.parseLong(indLineIdField.getText().trim());
-            typeId = Long.parseLong(indAssetTypeIdField.getText().trim());
-            locId = Long.parseLong(indLocationIdField.getText().trim());
-        } catch (NumberFormatException ex) {
-            feedbackLabel.setText("Acquisition ID, Line ID, Asset Type ID, and Location ID must be valid numbers.");
-            return;
-        }
-
-        List<RegisterIndividualAssetItemRequest> items = new ArrayList<>();
-        String rawLines = indTagsArea.getText();
-        if (rawLines != null && !rawLines.isBlank()) {
-            for (String line : rawLines.split("\\R")) {
-                if (line.isBlank()) {
-                    continue;
-                }
-                String[] parts = line.split(",", 2);
-                String tag = parts[0].trim();
-                String serial = parts.length > 1 && !parts[1].isBlank() ? parts[1].trim() : null;
-                items.add(new RegisterIndividualAssetItemRequest(tag.isEmpty() ? null : tag, serial, locId, indConditionBox.getValue()));
-            }
-        }
-        String autoQtyRaw = indAutoCountField.getText();
-        if (items.isEmpty() && autoQtyRaw != null && !autoQtyRaw.isBlank()) {
-            int autoQty;
-            try {
-                autoQty = Integer.parseInt(autoQtyRaw.trim());
-                if (autoQty < 1 || autoQty > 500) {
-                    throw new NumberFormatException();
-                }
-            } catch (NumberFormatException ex) {
-                feedbackLabel.setText("Auto-tag Qty must be a whole number between 1 and 500.");
-                return;
-            }
-            for (int i = 0; i < autoQty; i++) {
-                items.add(new RegisterIndividualAssetItemRequest(null, null, locId, indConditionBox.getValue()));
-            }
-        }
-        if (items.isEmpty()) {
-            feedbackLabel.setText("Enter at least one asset line (or fill Auto-tag Qty to auto-generate tags).");
-            return;
-        }
-        registerIndividualAssetsAsync(acqId, lineId, typeId, items);
-    }
-
-    private void recordStockReceiptFromUi() {
-        if (!registerEnabled) {
-            return;
-        }
-        long acqId;
-        long lineId;
-        long typeId;
-        long locId;
-        int qty;
-        try {
-            acqId = Long.parseLong(recAcquisitionIdField.getText().trim());
-            lineId = Long.parseLong(recLineIdField.getText().trim());
-            typeId = Long.parseLong(recAssetTypeIdField.getText().trim());
-            locId = Long.parseLong(recLocationIdField.getText().trim());
-            qty = Integer.parseInt(recQuantityDeltaField.getText().trim());
-        } catch (NumberFormatException ex) {
-            feedbackLabel.setText("Acquisition ID, Line ID, Asset Type ID, Location ID, and Quantity Delta must be valid integers.");
-            return;
-        }
-        recordStockReceiptAsync(acqId, lineId, typeId, locId, qty);
-    }
-
     private void updateAssetDetail(IndividualAssetDto selected) {
         if (selected == null) {
-            assetDetailLabel.setText("Select an individual asset to inspect all 7 orthogonal dimensions and Derived Availability.");
+            assetDetailLabel.setText("Select an asset above to inspect its full status, custody, and allocation eligibility.");
             return;
         }
         String pool = selected.responsibleDepartmentName() != null
                 ? selected.responsibleDepartmentName()
                 : "Central Institutional Pool";
+        String cust = selected.individualCustodianName() != null ? selected.individualCustodianName() : "Unassigned";
         assetDetailLabel.setText(String.format(
-                "Tag: %s | OpState: %s | Condition: %s | Allocation: %s | ReviewerHold: %s | Custody: %s | Location: %s | Verification: %s%n"
-                        + "Derived Availability -> Allocation: %s (%s) | Borrowing: %s (%s)",
+                "%s (%s)  |  Status: %s  |  Condition: %s  |  Owner: %s  |  Custodian: %s  |  Location: %s%n"
+                        + "Reviewer Hold: %s  |  Can Allocate? %s (%s)",
                 selected.assetTag(),
-                selected.operationalState(),
-                selected.condition(),
-                selected.allocationState(),
-                selected.reviewerHoldActive() ? "ACTIVE (" + selected.reviewerHoldReason() + ")" : "None",
+                selected.assetTypeName(),
+                UiSupport.humanize(selected.operationalState()),
+                UiSupport.humanize(selected.condition()),
                 pool,
+                cust,
                 selected.locationName(),
-                selected.verificationState(),
-                selected.derivedAvailability().allocationEligibility(),
-                selected.derivedAvailability().allocationDetail(),
-                selected.derivedAvailability().borrowingEligibility(),
-                selected.derivedAvailability().borrowingDetail()
+                selected.reviewerHoldActive() ? "Active - " + selected.reviewerHoldReason() : "None",
+                UiSupport.humanize(selected.derivedAvailability().allocationEligibility()),
+                selected.derivedAvailability().allocationDetail()
         ));
     }
 
     @SuppressWarnings("unchecked")
     private static TableView<IndividualAssetDto> buildAssetTable() {
         TableView<IndividualAssetDto> table = new TableView<>();
-        TableColumn<IndividualAssetDto, Long> idCol = new TableColumn<>("ID");
-        idCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().assetId()));
         TableColumn<IndividualAssetDto, String> tagCol = new TableColumn<>("Asset Tag");
         tagCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().assetTag()));
         TableColumn<IndividualAssetDto, String> typeCol = new TableColumn<>("Asset Type");
         typeCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().assetTypeName()));
+        TableColumn<IndividualAssetDto, String> ownerCol = new TableColumn<>("Department / Pool");
+        ownerCol.setCellValueFactory(c -> new SimpleStringProperty(
+                c.getValue().responsibleDepartmentName() != null
+                        ? c.getValue().responsibleDepartmentName()
+                        : "Central Pool"));
         TableColumn<IndividualAssetDto, String> locCol = new TableColumn<>("Location");
         locCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().locationName()));
-        TableColumn<IndividualAssetDto, String> opCol = new TableColumn<>("Op State");
-        opCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().operationalState().name()));
-        TableColumn<IndividualAssetDto, String> condCol = new TableColumn<>("Condition");
-        condCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().condition().name()));
-        TableColumn<IndividualAssetDto, String> allocCol = new TableColumn<>("Alloc Elig");
-        allocCol.setCellValueFactory(c -> new SimpleStringProperty(
-                c.getValue().derivedAvailability().allocationEligibility().name()));
-        TableColumn<IndividualAssetDto, String> brwCol = new TableColumn<>("Borrow Elig");
-        brwCol.setCellValueFactory(c -> new SimpleStringProperty(
-                c.getValue().derivedAvailability().borrowingEligibility().name()));
-        table.getColumns().addAll(idCol, tagCol, typeCol, locCol, opCol, condCol, allocCol, brwCol);
+        TableColumn<IndividualAssetDto, UiSupport.StatusBadge> opCol = new TableColumn<>("Status");
+        UiSupport.installBadgeColumn(opCol, a -> new UiSupport.StatusBadge(
+                UiSupport.humanize(a.operationalState()),
+                UiSupport.toneForStatusName(a.operationalState().name())));
+        TableColumn<IndividualAssetDto, UiSupport.StatusBadge> condCol = new TableColumn<>("Condition");
+        UiSupport.installBadgeColumn(condCol, a -> new UiSupport.StatusBadge(
+                UiSupport.humanize(a.condition()),
+                a.condition() == AssetCondition.NEW || a.condition() == AssetCondition.GOOD
+                        ? UiSupport.Tone.SUCCESS
+                        : (a.condition() == AssetCondition.FAIR ? UiSupport.Tone.WARNING : UiSupport.Tone.DANGER)));
+        TableColumn<IndividualAssetDto, UiSupport.StatusBadge> allocCol = new TableColumn<>("Can Allocate?");
+        UiSupport.installBadgeColumn(allocCol, a -> {
+            String elig = a.derivedAvailability().allocationEligibility().name();
+            boolean yes = elig.contains("AVAILABLE");
+            return new UiSupport.StatusBadge(
+                    yes ? "Yes" : "No",
+                    yes ? UiSupport.Tone.SUCCESS : UiSupport.Tone.NEUTRAL,
+                    a.derivedAvailability().allocationDetail()
+            );
+        });
+        table.getColumns().addAll(tagCol, typeCol, ownerCol, locCol, opCol, condCol, allocCol);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         return table;
     }
@@ -545,13 +503,11 @@ public final class InventoryViewPane {
     @SuppressWarnings("unchecked")
     private static TableView<QuantityStockBucketDto> buildBucketTable() {
         TableView<QuantityStockBucketDto> table = new TableView<>();
-        TableColumn<QuantityStockBucketDto, Long> idCol = new TableColumn<>("Bucket ID");
-        idCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().bucketId()));
         TableColumn<QuantityStockBucketDto, String> typeCol = new TableColumn<>("Asset Type");
         typeCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().assetTypeName()));
         TableColumn<QuantityStockBucketDto, String> locCol = new TableColumn<>("Location");
         locCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().locationName()));
-        TableColumn<QuantityStockBucketDto, String> deptCol = new TableColumn<>("Pool / Dept");
+        TableColumn<QuantityStockBucketDto, String> deptCol = new TableColumn<>("Department / Pool");
         deptCol.setCellValueFactory(c -> new SimpleStringProperty(
                 c.getValue().responsibleDepartmentName() != null
                         ? c.getValue().responsibleDepartmentName()
@@ -562,9 +518,22 @@ public final class InventoryViewPane {
         resCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().reservedQuantity()));
         TableColumn<QuantityStockBucketDto, Integer> availCol = new TableColumn<>("Available");
         availCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().availableQuantity()));
-        TableColumn<QuantityStockBucketDto, String> verifCol = new TableColumn<>("Verification");
-        verifCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().verificationState().name()));
-        table.getColumns().addAll(idCol, typeCol, locCol, deptCol, onHandCol, resCol, availCol, verifCol);
+        availCol.setCellFactory(col -> new TableCell<>() {
+            @Override
+            protected void updateItem(Integer item, boolean empty) {
+                super.updateItem(item, empty);
+                getStyleClass().removeAll("ready-highlight", "muted-zero");
+                if (empty || item == null) {
+                    setText(null);
+                    setTooltip(null);
+                } else {
+                    setText(String.valueOf(item));
+                    getStyleClass().add(item > 0 ? "ready-highlight" : "muted-zero");
+                    setTooltip(new Tooltip("On Hand minus Reserved"));
+                }
+            }
+        });
+        table.getColumns().addAll(typeCol, locCol, deptCol, onHandCol, resCol, availCol);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         return table;
     }
@@ -572,23 +541,29 @@ public final class InventoryViewPane {
     @SuppressWarnings("unchecked")
     private static TableView<StockLedgerEntryDto> buildLedgerTable() {
         TableView<StockLedgerEntryDto> table = new TableView<>();
-        TableColumn<StockLedgerEntryDto, Long> idCol = new TableColumn<>("Entry ID");
-        idCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().ledgerEntryId()));
         TableColumn<StockLedgerEntryDto, String> typeCol = new TableColumn<>("Movement");
-        typeCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().movementType().name()));
-        TableColumn<StockLedgerEntryDto, Integer> qtyCol = new TableColumn<>("Qty Delta");
-        qtyCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().quantityDelta()));
-        TableColumn<StockLedgerEntryDto, Integer> resCol = new TableColumn<>("Res Delta");
-        resCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().reservedDelta()));
-        TableColumn<StockLedgerEntryDto, String> refCol = new TableColumn<>("Ref Entity");
+        typeCol.setCellValueFactory(c -> new SimpleStringProperty(UiSupport.humanize(c.getValue().movementType())));
+        TableColumn<StockLedgerEntryDto, String> qtyCol = new TableColumn<>("Stock Change");
+        qtyCol.setCellValueFactory(c -> {
+            int d = c.getValue().quantityDelta();
+            return new SimpleStringProperty((d > 0 ? "+" : "") + d);
+        });
+        TableColumn<StockLedgerEntryDto, String> resCol = new TableColumn<>("Reserved Change");
+        resCol.setCellValueFactory(c -> {
+            int d = c.getValue().reservedDelta();
+            return new SimpleStringProperty((d > 0 ? "+" : "") + d);
+        });
+        TableColumn<StockLedgerEntryDto, String> refCol = new TableColumn<>("Reason / Source");
         refCol.setCellValueFactory(c -> new SimpleStringProperty(
-                (c.getValue().referenceEntityType() != null ? c.getValue().referenceEntityType() : "-")
-                        + ":" + (c.getValue().referenceEntityId() != null ? c.getValue().referenceEntityId() : "-")));
-        TableColumn<StockLedgerEntryDto, String> actorCol = new TableColumn<>("Actor");
+                c.getValue().referenceEntityType() != null
+                        ? UiSupport.humanize(c.getValue().referenceEntityType())
+                        + (c.getValue().referenceEntityId() != null ? " #" + c.getValue().referenceEntityId() : "")
+                        : "-"));
+        TableColumn<StockLedgerEntryDto, String> actorCol = new TableColumn<>("By");
         actorCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().actedByPersonId()));
-        TableColumn<StockLedgerEntryDto, String> timeCol = new TableColumn<>("Occurred At UTC");
+        TableColumn<StockLedgerEntryDto, String> timeCol = new TableColumn<>("When");
         timeCol.setCellValueFactory(c -> new SimpleStringProperty(String.valueOf(c.getValue().occurredAtUtc())));
-        table.getColumns().addAll(idCol, typeCol, qtyCol, resCol, refCol, actorCol, timeCol);
+        table.getColumns().addAll(typeCol, qtyCol, resCol, refCol, actorCol, timeCol);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         return table;
     }
