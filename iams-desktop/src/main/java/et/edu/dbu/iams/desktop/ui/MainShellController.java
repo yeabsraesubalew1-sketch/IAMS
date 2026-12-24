@@ -682,7 +682,7 @@ public class MainShellController {
             sessionUserLabel.setManaged(true);
         }
         referenceDataStore.clear();
-        referenceDataStore.refreshAllAsync();
+        referenceDataStore.refreshCoreAsync();
         if (acquisitionsViewPane != null) acquisitionsViewPane.clearState();
         if (inventoryViewPane != null) inventoryViewPane.clearState();
         if (allocationsViewPane != null) allocationsViewPane.clearState();
@@ -1488,31 +1488,14 @@ public class MainShellController {
 
     private void updateConnectivityBadge(String state, String text) {
         connectivityBadge.setText(text);
+        connectivityBadge.setGraphic(null);
         connectivityBadge.getStyleClass().removeAll("badge-checking", "badge-connected", "badge-degraded", "badge-disconnected");
-        String dotColor;
         switch (state) {
-            case "CONNECTED" -> {
-                connectivityBadge.getStyleClass().add("badge-connected");
-                dotColor = "#22c55e";
-            }
-            case "DEGRADED" -> {
-                connectivityBadge.getStyleClass().add("badge-degraded");
-                dotColor = "#f59e0b";
-            }
-            case "DISCONNECTED" -> {
-                connectivityBadge.getStyleClass().add("badge-disconnected");
-                dotColor = "#ef4444";
-            }
-            default -> {
-                connectivityBadge.getStyleClass().add("badge-checking");
-                dotColor = "#94a3b8";
-            }
+            case "CONNECTED" -> connectivityBadge.getStyleClass().add("badge-connected");
+            case "DEGRADED" -> connectivityBadge.getStyleClass().add("badge-degraded");
+            case "DISCONNECTED" -> connectivityBadge.getStyleClass().add("badge-disconnected");
+            default -> connectivityBadge.getStyleClass().add("badge-checking");
         }
-        javafx.scene.shape.Circle dot = new javafx.scene.shape.Circle(3.5);
-        dot.setFill(javafx.scene.paint.Color.web(dotColor));
-        connectivityBadge.setGraphic(dot);
-        connectivityBadge.setGraphicTextGap(7);
-        connectivityBadge.setContentDisplay(javafx.scene.control.ContentDisplay.LEFT);
     }
 
     private void beginLoading(String message) {

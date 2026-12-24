@@ -442,35 +442,38 @@
 }
 
 .header-bar .connectivity-badge {
-    -fx-background-color: transparent;
-    -fx-border-color: transparent;
-    -fx-border-width: 0;
-    -fx-padding: 4 8 4 8;
-    -fx-font-size: 11.5px;
-    -fx-font-weight: normal;
+    -fx-background-color: rgba(255, 255, 255, 0.05);
+    -fx-background-radius: 3;
+    -fx-border-radius: 0 3 3 0;
+    -fx-border-width: 0 0 0 3;
+    -fx-padding: 4 10 4 9;
+    -fx-font-family: "Consolas", "Cascadia Mono", "Segoe UI", monospace;
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #e2e8f0;
 }
 
 .header-bar .badge-connected {
-    -fx-background-color: transparent;
-    -fx-border-color: transparent;
+    -fx-background-color: rgba(255, 255, 255, 0.05);
+    -fx-border-color: transparent transparent transparent #22c55e;
     -fx-text-fill: #cbd5e1;
 }
 
 .header-bar .badge-degraded {
-    -fx-background-color: transparent;
-    -fx-border-color: transparent;
+    -fx-background-color: rgba(255, 255, 255, 0.05);
+    -fx-border-color: transparent transparent transparent #f59e0b;
     -fx-text-fill: #fde68a;
 }
 
 .header-bar .badge-disconnected {
-    -fx-background-color: transparent;
-    -fx-border-color: transparent;
+    -fx-background-color: rgba(255, 255, 255, 0.06);
+    -fx-border-color: transparent transparent transparent #ef4444;
     -fx-text-fill: #fca5a5;
 }
 
 .header-bar .badge-checking {
-    -fx-background-color: transparent;
-    -fx-border-color: transparent;
+    -fx-background-color: rgba(255, 255, 255, 0.04);
+    -fx-border-color: transparent transparent transparent #64748b;
     -fx-text-fill: #94a3b8;
 }
 

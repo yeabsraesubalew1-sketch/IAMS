@@ -55,6 +55,7 @@ public final class AllocationsViewPane {
     private ReferenceDataStore refStore;
     private boolean manageEnabled;
     private boolean mutationInFlight;
+    private boolean updatingFilterDeptPicker;
     private final Map<Long, String> assetNameById = new ConcurrentHashMap<>();
     private final Map<Long, String> bucketLabelById = new ConcurrentHashMap<>();
 
@@ -127,9 +128,15 @@ public final class AllocationsViewPane {
         filterDeptIdField.setManaged(false);
         filterDeptPicker = UiSupport.createEntityPicker("All Departments", 240);
         filterDeptPicker.setOnAction(e -> {
+            if (updatingFilterDeptPicker) {
+                return;
+            }
             Long id = UiSupport.selectedIdOrNull(filterDeptPicker);
-            filterDeptIdField.setText(id != null ? String.valueOf(id) : "");
-            refreshBatchesAsync();
+            String nextText = id != null ? String.valueOf(id) : "";
+            if (!nextText.equals(filterDeptIdField.getText())) {
+                filterDeptIdField.setText(nextText);
+                refreshBatchesAsync();
+            }
         });
         filterBatchKindBox = new ComboBox<>(FXCollections.observableArrayList(
                 ALL_OPTION, BulkBatchKind.INDIVIDUAL_ASSETS.name(), BulkBatchKind.QUANTITY_STOCK.name()));
@@ -246,13 +253,7 @@ public final class AllocationsViewPane {
 
         DesktopErrorSupport.runOnFxThread(() -> beginLoading.accept("Loading allocation batches..."));
         refreshNameCachesAsync();
-        if (refStore != null) {
-            refStore.refreshDepartmentsAsync().thenRun(() -> DesktopErrorSupport.runOnFxThread(() ->
-                    UiSupport.populatePickerWithNone(filterDeptPicker, "All Departments",
-                            refStore.activeDepartments(),
-                            et.edu.dbu.iams.contracts.DepartmentDto::departmentId,
-                            d -> d.name() + " (" + d.code() + ")", true)));
-        }
+        syncFilterDepartmentsPicker();
         return httpClient.listAllocationBatches(deptFilter, kind, 0, 50)
                 .handle((BulkAllocationBatchListResponse res, Throwable err) -> {
                     DesktopErrorSupport.runOnFxThread(() -> {
@@ -610,6 +611,28 @@ public final class AllocationsViewPane {
         table.getColumns().addAll(idCol, codeCol, kindCol, deptCol, locCol, cntCol, qtyCol, statusCol);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         return table;
+    }
+
+    private void syncFilterDepartmentsPicker() {
+        if (refStore == null) {
+            return;
+        }
+        Runnable apply = () -> {
+            updatingFilterDeptPicker = true;
+            try {
+                UiSupport.populatePickerWithNone(filterDeptPicker, "All Departments",
+                        refStore.activeDepartments(),
+                        et.edu.dbu.iams.contracts.DepartmentDto::departmentId,
+                        d -> d.name() + " (" + d.code() + ")", true);
+            } finally {
+                updatingFilterDeptPicker = false;
+            }
+        };
+        if (refStore.getDepartments().isEmpty()) {
+            refStore.refreshDepartmentsAsync().thenRun(() -> DesktopErrorSupport.runOnFxThread(apply));
+        } else {
+            DesktopErrorSupport.runOnFxThread(apply);
+        }
     }
 
     private void refreshNameCachesAsync() {

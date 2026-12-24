@@ -34,9 +34,14 @@ public class DashboardReportsViewPane {
     private final Label feedbackLabel = new Label();
     private final GridPane kpiGrid = new GridPane();
     private final PieChart categoryPie = new PieChart();
+    private final javafx.scene.layout.FlowPane categoryLegend = new javafx.scene.layout.FlowPane(14, 6);
     private final CategoryAxis deptXAxis = new CategoryAxis();
     private final BarChart<String, Number> deptBar;
     private IamsHttpClient httpClient;
+
+    private static final String[] CHART_COLORS = {
+            "#2563eb", "#0d9488", "#7c3aed", "#d97706", "#e11d48", "#0284c7"
+    };
 
     public DashboardReportsViewPane(Consumer<String> loadingStart, Consumer<String> loadingEnd) {
         this.loadingStart = loadingStart;
@@ -58,7 +63,18 @@ public class DashboardReportsViewPane {
 
         categoryPie.setTitle("Assets by Category");
         categoryPie.setAnimated(false);
+        categoryPie.setLegendVisible(false);
+        categoryPie.setLabelsVisible(true);
+        categoryPie.setLabelLineLength(12);
+        categoryPie.setMinHeight(260);
         categoryPie.setPrefHeight(260);
+        categoryLegend.setAlignment(javafx.geometry.Pos.CENTER);
+        categoryLegend.setPadding(new Insets(4, 8, 4, 8));
+
+        VBox pieBox = new VBox(6, categoryPie, categoryLegend);
+        pieBox.setAlignment(javafx.geometry.Pos.TOP_CENTER);
+        javafx.scene.layout.HBox.setHgrow(pieBox, javafx.scene.layout.Priority.ALWAYS);
+
         deptXAxis.setAnimated(false);
         NumberAxis y = new NumberAxis();
         y.setAnimated(false);
@@ -68,8 +84,9 @@ public class DashboardReportsViewPane {
         deptBar.setLegendVisible(false);
         deptBar.setCategoryGap(22);
         deptBar.setBarGap(4);
-        deptBar.setPrefHeight(280);
+        deptBar.setPrefHeight(290);
         deptBar.setMinWidth(420);
+        javafx.scene.layout.HBox.setHgrow(deptBar, javafx.scene.layout.Priority.ALWAYS);
 
         Button refreshBtn = new Button("Refresh Dashboard");
         refreshBtn.getStyleClass().add("action-button");
@@ -81,8 +98,10 @@ public class DashboardReportsViewPane {
                 exportButton("Export Operational (CSV)", "operational"),
                 exportButton("Export Acquisitions (CSV)", "acquisitions"));
 
+        HBox chartsRow = new HBox(20, pieBox, deptBar);
+        chartsRow.setAlignment(javafx.geometry.Pos.TOP_LEFT);
         root.getChildren().addAll(heading, note, feedbackLabel, refreshBtn, kpiGrid,
-                new HBox(14, categoryPie, deptBar), new Label("CSV Report Exports:"), exportBar);
+                chartsRow, new Label("CSV Report Exports:"), exportBar);
         rootScroll = new ScrollPane(root);
         rootScroll.setFitToWidth(true);
     }
@@ -94,6 +113,7 @@ public class DashboardReportsViewPane {
     public void clearState() {
         kpiGrid.getChildren().clear();
         categoryPie.setData(FXCollections.observableArrayList());
+        categoryLegend.getChildren().clear();
         deptBar.getData().clear();
         deptXAxis.setCategories(FXCollections.observableArrayList());
         DesktopErrorSupport.clearFeedback(feedbackLabel);
@@ -136,6 +156,20 @@ public class DashboardReportsViewPane {
                 d.assetsByCategory().stream()
                         .map(c -> new PieChart.Data(c.categoryName() + " (" + c.count() + ")", c.count()))
                         .toList()));
+        categoryLegend.getChildren().clear();
+        for (int i = 0; i < d.assetsByCategory().size(); i++) {
+            var c = d.assetsByCategory().get(i);
+            String color = CHART_COLORS[i % CHART_COLORS.length];
+            javafx.scene.shape.Rectangle swatch = new javafx.scene.shape.Rectangle(9, 9);
+            swatch.setArcWidth(3);
+            swatch.setArcHeight(3);
+            swatch.setFill(javafx.scene.paint.Color.web(color));
+            Label lbl = new Label(c.categoryName() + " (" + c.count() + ")");
+            lbl.getStyleClass().add("hint-label");
+            HBox item = new HBox(5, swatch, lbl);
+            item.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+            categoryLegend.getChildren().add(item);
+        }
         java.util.List<String> labels = new java.util.ArrayList<>();
         XYChart.Series<String, Number> series = new XYChart.Series<>();
         for (var item : d.assetsByDepartment()) {
