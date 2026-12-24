@@ -324,7 +324,10 @@ public record ServerServices(
                 new InventoryRegistrationService(
                         transactionManager, new AcquisitionRepository(), new LocationRepository(),
                         new IndividualAssetRepository(), new QuantityStockRepository(),
-                        acquisitionRegistrationGateway, authorizationService, auditWriter, Clock.systemUTC()),
+                        acquisitionRegistrationGateway, authorizationService, auditWriter, Clock.systemUTC(),
+                        new AssetTypeRepository(),
+                        new et.edu.dbu.iams.server.inventory.AssetTagSequenceRepository(),
+                        System.getenv("IAMS_INSTITUTION_CODE")),
                 new InventoryQueryService(
                         transactionManager, new IndividualAssetRepository(),
                         new QuantityStockRepository(), authorizationService),
@@ -821,7 +824,10 @@ public record ServerServices(
                 acquisitionRegistrationGateway,
                 authorizationService,
                 auditWriter,
-                clock
+                clock,
+                assetTypeRepository,
+                new et.edu.dbu.iams.server.inventory.AssetTagSequenceRepository(),
+                System.getenv("IAMS_INSTITUTION_CODE")
         );
         InventoryQueryService inventoryQueryService = new InventoryQueryService(
                 txManager,

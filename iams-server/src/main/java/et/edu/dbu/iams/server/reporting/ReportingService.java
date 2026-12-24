@@ -50,8 +50,12 @@ public class ReportingService {
             long poolAvail = global ? countWhere(conn, "individual_asset",
                     "operational_state='IN_SERVICE' AND allocation_state='UNALLOCATED' AND reviewer_hold_active=0 AND asset_condition IN ('NEW','GOOD','FAIR')", List.of()) : 0L;
 
-            long stockOnHand = sumCol(conn, "SELECT COALESCE(SUM(on_hand_quantity),0) FROM quantity_stock_bucket WHERE " + assetWhere, assetParams);
-            long stockReserved = sumCol(conn, "SELECT COALESCE(SUM(reserved_quantity),0) FROM quantity_stock_bucket WHERE " + assetWhere, assetParams);
+            long stockOnHand = (global || deptScoped)
+                    ? sumCol(conn, "SELECT COALESCE(SUM(on_hand_quantity),0) FROM quantity_stock_bucket WHERE " + assetWhere, assetParams)
+                    : 0L;
+            long stockReserved = (global || deptScoped)
+                    ? sumCol(conn, "SELECT COALESCE(SUM(reserved_quantity),0) FROM quantity_stock_bucket WHERE " + assetWhere, assetParams)
+                    : 0L;
 
             long openPrv = global ? countWhere(conn, "provision_request", "approval_state IN ('DRAFT','DEPARTMENT_REVIEW','ASSET_REVIEW','NEEDS_CLARIFICATION')", List.of())
                     : (deptScoped ? countWhere(conn, "provision_request", "primary_department_id IN (" + ph(principal.departmentIds().size()) + ") AND approval_state IN ('DRAFT','DEPARTMENT_REVIEW','ASSET_REVIEW','NEEDS_CLARIFICATION')", assetParams)

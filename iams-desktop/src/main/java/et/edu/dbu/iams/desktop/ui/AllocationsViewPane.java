@@ -9,6 +9,8 @@ import et.edu.dbu.iams.contracts.BulkAllocationBatchItemDto;
 import et.edu.dbu.iams.contracts.BulkAllocationBatchListResponse;
 import et.edu.dbu.iams.contracts.BulkAllocationBatchSummaryDto;
 import et.edu.dbu.iams.contracts.BulkBatchKind;
+import et.edu.dbu.iams.contracts.IndividualAssetDto;
+import et.edu.dbu.iams.contracts.QuantityStockBucketDto;
 import et.edu.dbu.iams.contracts.StockLedgerEntryDto;
 import et.edu.dbu.iams.desktop.http.IamsHttpClient;
 import javafx.beans.property.SimpleObjectProperty;
@@ -30,8 +32,10 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /**
@@ -50,6 +54,8 @@ public final class AllocationsViewPane {
     private IamsHttpClient httpClient;
     private boolean manageEnabled;
     private boolean mutationInFlight;
+    private final Map<Long, String> assetNameById = new ConcurrentHashMap<>();
+    private final Map<Long, String> bucketLabelById = new ConcurrentHashMap<>();
 
     private final ScrollPane rootScroll;
 
@@ -142,12 +148,12 @@ public final class AllocationsViewPane {
         batchDetailSummaryLabel.setWrapText(true);
         batchDetailSummaryLabel.getStyleClass().add("muted-text");
 
-        batchItemsTable = buildBatchItemsTable();
+        batchItemsTable = buildBatchItemsTable(assetNameById);
         batchItemsTable.setItems(batchItemRows);
         batchItemsTable.setPlaceholder(new Label("No individual asset items for selected batch."));
         batchItemsTable.setPrefHeight(140);
 
-        batchLedgerTable = buildBatchLedgerTable();
+        batchLedgerTable = buildBatchLedgerTable(bucketLabelById);
         batchLedgerTable.setItems(batchLedgerRows);
         batchLedgerTable.setPlaceholder(new Label("No quantity-stock ledger entries for selected batch."));
         batchLedgerTable.setPrefHeight(140);
@@ -263,6 +269,7 @@ public final class AllocationsViewPane {
         BulkBatchKind kind = (rawKind != null && !ALL_OPTION.equals(rawKind)) ? BulkBatchKind.valueOf(rawKind) : null;
 
         DesktopErrorSupport.runOnFxThread(() -> beginLoading.accept("Loading allocation batches..."));
+        refreshNameCachesAsync();
         return httpClient.listAllocationBatches(deptFilter, kind, 0, 50)
                 .handle((BulkAllocationBatchListResponse res, Throwable err) -> {
                     DesktopErrorSupport.runOnFxThread(() -> {
@@ -515,8 +522,37 @@ public final class AllocationsViewPane {
         return table;
     }
 
+    private void refreshNameCachesAsync() {
+        if (httpClient == null) {
+            return;
+        }
+        httpClient.listIndividualAssets(null, null, null, null, false, null, null, null, null, null, null, 0, 200)
+                .handle((resp, err) -> {
+                    if (err == null && resp != null && resp.assets() != null) {
+                        for (IndividualAssetDto a : resp.assets()) {
+                            String label = a.assetTypeName() != null ? a.assetTypeName() : a.assetTag();
+                            assetNameById.put(a.assetId(), label);
+                        }
+                        DesktopErrorSupport.runOnFxThread(batchItemsTable::refresh);
+                    }
+                    return null;
+                });
+        httpClient.listStockBuckets(null, null, null, null, false, null, false, 0, 200)
+                .handle((resp, err) -> {
+                    if (err == null && resp != null && resp.buckets() != null) {
+                        for (QuantityStockBucketDto b : resp.buckets()) {
+                            String type = b.assetTypeName() != null ? b.assetTypeName() : ("Type #" + b.assetTypeId());
+                            String loc = b.locationName() != null ? (" @ " + b.locationName()) : "";
+                            bucketLabelById.put(b.bucketId(), type + loc);
+                        }
+                        DesktopErrorSupport.runOnFxThread(batchLedgerTable::refresh);
+                    }
+                    return null;
+                });
+    }
+
     @SuppressWarnings("unchecked")
-    private static TableView<BulkAllocationBatchItemDto> buildBatchItemsTable() {
+    private static TableView<BulkAllocationBatchItemDto> buildBatchItemsTable(Map<Long, String> assetNameById) {
         TableView<BulkAllocationBatchItemDto> table = new TableView<>();
         TableColumn<BulkAllocationBatchItemDto, Integer> ordCol = new TableColumn<>("#");
         ordCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().itemOrder()));
@@ -524,6 +560,9 @@ public final class AllocationsViewPane {
         assetIdCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().assetId()));
         TableColumn<BulkAllocationBatchItemDto, String> tagCol = new TableColumn<>("Asset Tag");
         tagCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().assetTag()));
+        TableColumn<BulkAllocationBatchItemDto, String> nameCol = new TableColumn<>("Asset Name");
+        nameCol.setCellValueFactory(c -> new SimpleStringProperty(
+                assetNameById.getOrDefault(c.getValue().assetId(), "-")));
         TableColumn<BulkAllocationBatchItemDto, String> srcCol = new TableColumn<>("Source Loc");
         srcCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().sourceLocationName()));
         TableColumn<BulkAllocationBatchItemDto, String> dstCol = new TableColumn<>("Target Loc");
@@ -531,18 +570,21 @@ public final class AllocationsViewPane {
         TableColumn<BulkAllocationBatchItemDto, String> custCol = new TableColumn<>("Custodian");
         custCol.setCellValueFactory(c -> new SimpleStringProperty(
                 c.getValue().assignedCustodianName() != null ? c.getValue().assignedCustodianName() : "-"));
-        table.getColumns().addAll(ordCol, assetIdCol, tagCol, srcCol, dstCol, custCol);
+        table.getColumns().addAll(ordCol, assetIdCol, tagCol, nameCol, srcCol, dstCol, custCol);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         return table;
     }
 
     @SuppressWarnings("unchecked")
-    private static TableView<StockLedgerEntryDto> buildBatchLedgerTable() {
+    private static TableView<StockLedgerEntryDto> buildBatchLedgerTable(Map<Long, String> bucketLabelById) {
         TableView<StockLedgerEntryDto> table = new TableView<>();
         TableColumn<StockLedgerEntryDto, Long> idCol = new TableColumn<>("Entry ID");
         idCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().ledgerEntryId()));
         TableColumn<StockLedgerEntryDto, Long> bktCol = new TableColumn<>("Bucket ID");
         bktCol.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().bucketId()));
+        TableColumn<StockLedgerEntryDto, String> nameCol = new TableColumn<>("Asset / Bucket");
+        nameCol.setCellValueFactory(c -> new SimpleStringProperty(
+                bucketLabelById.getOrDefault(c.getValue().bucketId(), "-")));
         TableColumn<StockLedgerEntryDto, String> typeCol = new TableColumn<>("Movement");
         typeCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().movementType().name()));
         TableColumn<StockLedgerEntryDto, Integer> qtyCol = new TableColumn<>("Qty Delta");
@@ -551,7 +593,7 @@ public final class AllocationsViewPane {
         actorCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().actedByPersonId()));
         TableColumn<StockLedgerEntryDto, String> timeCol = new TableColumn<>("Occurred At UTC");
         timeCol.setCellValueFactory(c -> new SimpleStringProperty(String.valueOf(c.getValue().occurredAtUtc())));
-        table.getColumns().addAll(idCol, bktCol, typeCol, qtyCol, actorCol, timeCol);
+        table.getColumns().addAll(idCol, bktCol, nameCol, typeCol, qtyCol, actorCol, timeCol);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         return table;
     }

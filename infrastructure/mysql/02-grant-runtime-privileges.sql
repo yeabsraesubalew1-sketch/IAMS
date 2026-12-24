@@ -63,6 +63,8 @@ GRANT SELECT, INSERT, UPDATE ON iams.m09_code_sequence TO 'iams_runtime'@'localh
 GRANT SELECT, INSERT, UPDATE ON iams.incident_report TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT, UPDATE ON iams.maintenance_task TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT, UPDATE ON iams.disposal_record TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+-- V12 Auto-generated asset tag sequence counter (zero DELETE)
+GRANT SELECT, INSERT, UPDATE ON iams.asset_tag_sequence TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 
 -- Integration test schema (iams_test): audit_log remains strictly SELECT + INSERT (no UPDATE, DELETE, or DDL).
 -- Idempotently revoke any legacy M00 schema-wide grants (e.g., SELECT, INSERT ON iams_test.*) or stray iams.* grants
@@ -157,6 +159,7 @@ GRANT SELECT, INSERT, UPDATE ON iams_test.m09_code_sequence TO 'iams_runtime'@'l
 GRANT SELECT, INSERT, UPDATE ON iams_test.incident_report TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT, UPDATE ON iams_test.maintenance_task TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 GRANT SELECT, INSERT, UPDATE ON iams_test.disposal_record TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE ON iams_test.asset_tag_sequence TO 'iams_runtime'@'localhost', 'iams_runtime'@'127.0.0.1', 'iams_runtime'@'%';
 
 -- M00 MySqlFoundationIT temporary transaction probe table (iams_test only; least-privilege SELECT, INSERT)
 CREATE TABLE IF NOT EXISTS iams_test.it_tx_probe (

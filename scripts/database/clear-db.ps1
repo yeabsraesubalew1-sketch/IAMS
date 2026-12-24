@@ -75,6 +75,7 @@ TRUNCATE TABLE m05_code_sequence;
 TRUNCATE TABLE quantity_stock_ledger;
 TRUNCATE TABLE quantity_stock_bucket;
 TRUNCATE TABLE individual_asset;
+TRUNCATE TABLE asset_tag_sequence;
 
 TRUNCATE TABLE acquisition_correction_note;
 TRUNCATE TABLE acquisition_delivery;

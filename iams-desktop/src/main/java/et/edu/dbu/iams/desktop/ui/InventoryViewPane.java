@@ -78,6 +78,7 @@ public final class InventoryViewPane {
     private final TextField indLineIdField;
     private final TextField indAssetTypeIdField;
     private final TextField indLocationIdField;
+    private final TextField indAutoCountField;
     private final ComboBox<AssetCondition> indConditionBox;
     private final TextArea indTagsArea;
     private final Button registerAssetsButton;
@@ -180,13 +181,16 @@ public final class InventoryViewPane {
         indAssetTypeIdField.setPromptText("Asset Type ID");
         indLocationIdField = new TextField();
         indLocationIdField.setPromptText("Location ID (ACTIVE)");
+        indAutoCountField = new TextField();
+        indAutoCountField.setPromptText("Auto-tag Qty (opt)");
+        indAutoCountField.setPrefWidth(130);
         indConditionBox = new ComboBox<>(FXCollections.observableArrayList(AssetCondition.values()));
         indConditionBox.setValue(AssetCondition.NEW);
 
         HBox indMetaRow = new HBox(8, indAcquisitionIdField, indLineIdField,
-                indAssetTypeIdField, indLocationIdField, indConditionBox);
+                indAssetTypeIdField, indLocationIdField, indConditionBox, indAutoCountField);
         indTagsArea = new TextArea();
-        indTagsArea.setPromptText("One item per line: ASSET_TAG or ASSET_TAG,SERIAL_NUMBER");
+        indTagsArea.setPromptText("Optional - one item per line: ASSET_TAG or ASSET_TAG,SERIAL_NUMBER or ,SERIAL_NUMBER (blank tag auto-generates DBU-<TYPE>-0001). Or fill Auto-tag Qty above.");
         indTagsArea.setPrefRowCount(3);
         registerAssetsButton = new Button("Register Individual Assets");
         registerAssetsButton.getStyleClass().add("action-button");
@@ -430,7 +434,7 @@ public final class InventoryViewPane {
 
         List<RegisterIndividualAssetItemRequest> items = new ArrayList<>();
         String rawLines = indTagsArea.getText();
-        if (rawLines != null) {
+        if (rawLines != null && !rawLines.isBlank()) {
             for (String line : rawLines.split("\\R")) {
                 if (line.isBlank()) {
                     continue;
@@ -438,11 +442,27 @@ public final class InventoryViewPane {
                 String[] parts = line.split(",", 2);
                 String tag = parts[0].trim();
                 String serial = parts.length > 1 && !parts[1].isBlank() ? parts[1].trim() : null;
-                items.add(new RegisterIndividualAssetItemRequest(tag, serial, locId, indConditionBox.getValue()));
+                items.add(new RegisterIndividualAssetItemRequest(tag.isEmpty() ? null : tag, serial, locId, indConditionBox.getValue()));
+            }
+        }
+        String autoQtyRaw = indAutoCountField.getText();
+        if (items.isEmpty() && autoQtyRaw != null && !autoQtyRaw.isBlank()) {
+            int autoQty;
+            try {
+                autoQty = Integer.parseInt(autoQtyRaw.trim());
+                if (autoQty < 1 || autoQty > 500) {
+                    throw new NumberFormatException();
+                }
+            } catch (NumberFormatException ex) {
+                feedbackLabel.setText("Auto-tag Qty must be a whole number between 1 and 500.");
+                return;
+            }
+            for (int i = 0; i < autoQty; i++) {
+                items.add(new RegisterIndividualAssetItemRequest(null, null, locId, indConditionBox.getValue()));
             }
         }
         if (items.isEmpty()) {
-            feedbackLabel.setText("Enter at least one asset tag line to register.");
+            feedbackLabel.setText("Enter at least one asset line (or fill Auto-tag Qty to auto-generate tags).");
             return;
         }
         registerIndividualAssetsAsync(acqId, lineId, typeId, items);

@@ -29,6 +29,27 @@ class M04DomainLogicTest {
     }
 
     @Test
+    void assetTagAutoGenerationHelpersFormatSanitizeAndValidateProperly() {
+        assertEquals("DBU", AssetTagNormalizer.resolveInstitutionPrefix(null));
+        assertEquals("DBU", AssetTagNormalizer.resolveInstitutionPrefix("  "));
+        assertEquals("AAU", AssetTagNormalizer.resolveInstitutionPrefix("aau"));
+        assertThrows(IllegalArgumentException.class, () -> AssetTagNormalizer.resolveInstitutionPrefix("A"));
+        assertThrows(IllegalArgumentException.class, () -> AssetTagNormalizer.resolveInstitutionPrefix("DBU-"));
+
+        assertEquals("LT-DELL", AssetTagNormalizer.deriveTypeSegment("lt-dell", "Dell Latitude", 5L));
+        assertEquals("DELL-LAT-5540", AssetTagNormalizer.deriveTypeSegment("  dell/lat #5540! ", "Laptop", 5L));
+        assertEquals("ERGONOMIC-LAB-CH", AssetTagNormalizer.deriveTypeSegment(null, "Ergonomic Lab Chair", 9L));
+        assertEquals("T42", AssetTagNormalizer.deriveTypeSegment("///", "   ", 42L));
+
+        AssetTagNormalizer.NormalizedAssetTag t1 = AssetTagNormalizer.formatGeneratedTag("DBU", "LT-DELL", 1L);
+        assertEquals("DBU-LT-DELL-0001", t1.displayTag());
+        assertEquals("DBU-LT-DELL-0001", t1.canonicalTag());
+
+        AssetTagNormalizer.NormalizedAssetTag t10k = AssetTagNormalizer.formatGeneratedTag("DBU", "LT", 10_005L);
+        assertEquals("DBU-LT-10005", t10k.displayTag());
+    }
+
+    @Test
     void derivedAvailabilityEvaluatorCoversAllSrsTable22Rows() {
         // Row 1: In Service + New/Good/Fair + Unallocated (Central Pool) -> Available / Available (Central Pool)
         DerivedAvailabilityDto centralBorrowable = DerivedAvailabilityEvaluator.evaluate(

@@ -32,7 +32,7 @@ try {
     $env:IAMS_MIGRATION_DB_URL = "jdbc:mysql://${DbHost}:${DbPort}/${DbName}?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8"
     $env:IAMS_MIGRATION_DB_USER = $MigratorUser
 
-    Write-Host "[1/2] Running Flyway migrations (V1 -> V11) on '$DbName'..." -ForegroundColor Cyan
+    Write-Host "[1/2] Running Flyway migrations on '$DbName'..." -ForegroundColor Cyan
     & java -cp "$warClasses;$warLib" et.edu.dbu.iams.server.db.MigrationRunner migrate
     if ($LASTEXITCODE -ne 0) { throw "Flyway migration failed." }
 

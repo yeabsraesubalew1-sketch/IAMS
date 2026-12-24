@@ -181,6 +181,18 @@ public class IndividualAssetRepository {
         }
     }
 
+    public boolean existsByCanonicalTag(Connection connection, String canonicalTag) {
+        String sql = "SELECT 1 FROM individual_asset WHERE asset_tag_canonical = ? LIMIT 1";
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            stmt.setString(1, canonicalTag);
+            try (ResultSet rs = stmt.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException ex) {
+            throw InventorySqlSupport.translateException("Failed to check existing asset tag.", ex);
+        }
+    }
+
     public Optional<IndividualAssetRecord> findById(Connection connection, long assetId) {
         String sql = "SELECT " + TABLE_COLUMNS + " FROM individual_asset WHERE asset_id = ?";
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
