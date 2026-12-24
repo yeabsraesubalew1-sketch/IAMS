@@ -351,12 +351,32 @@ public class UsersGovernanceViewPane {
         grid.add(new HBox(6, createPresetCombo, saveCreatePresetBtn, manageCreatePresetBtn), 3, 2);
 
         FlowPane affilPane = new FlowPane(12, 6);
+        FlowPane academicAffilPane = new FlowPane(12, 6);
+        academicAffilPane.setVisible(false);
+        academicAffilPane.setManaged(false);
         for (AffiliationCode aff : AffiliationCode.values()) {
-            CheckBox cb = new CheckBox(aff.name());
+            CheckBox cb = new CheckBox(UiSupport.humanize(aff));
             if (aff == AffiliationCode.EMPLOYEE) cb.setSelected(true);
             createAffilBoxes.put(aff, cb);
-            affilPane.getChildren().add(cb);
+            if (aff == AffiliationCode.STUDENT || aff == AffiliationCode.INSTRUCTOR) {
+                academicAffilPane.getChildren().add(cb);
+            } else {
+                affilPane.getChildren().add(cb);
+            }
         }
+        CheckBox showAcademicCheck = new CheckBox("Academic options");
+        showAcademicCheck.setOnAction(e -> {
+            boolean show = showAcademicCheck.isSelected();
+            academicAffilPane.setVisible(show);
+            academicAffilPane.setManaged(show);
+            if (!show) {
+                CheckBox st = createAffilBoxes.get(AffiliationCode.STUDENT);
+                CheckBox ins = createAffilBoxes.get(AffiliationCode.INSTRUCTOR);
+                if (st != null) st.setSelected(false);
+                if (ins != null) ins.setSelected(false);
+            }
+        });
+        affilPane.getChildren().addAll(showAcademicCheck, academicAffilPane);
 
         FlowPane rolePane = new FlowPane(12, 8);
         for (OperationalRoleCode role : OperationalRoleCode.values()) {

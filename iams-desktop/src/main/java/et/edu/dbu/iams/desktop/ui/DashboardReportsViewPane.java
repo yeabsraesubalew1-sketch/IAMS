@@ -34,6 +34,7 @@ public class DashboardReportsViewPane {
     private final Label feedbackLabel = new Label();
     private final GridPane kpiGrid = new GridPane();
     private final PieChart categoryPie = new PieChart();
+    private final CategoryAxis deptXAxis = new CategoryAxis();
     private final BarChart<String, Number> deptBar;
     private IamsHttpClient httpClient;
 
@@ -56,13 +57,19 @@ public class DashboardReportsViewPane {
         kpiGrid.setVgap(10);
 
         categoryPie.setTitle("Assets by Category");
+        categoryPie.setAnimated(false);
         categoryPie.setPrefHeight(260);
-        CategoryAxis x = new CategoryAxis();
+        deptXAxis.setAnimated(false);
         NumberAxis y = new NumberAxis();
-        deptBar = new BarChart<>(x, y);
+        y.setAnimated(false);
+        deptBar = new BarChart<>(deptXAxis, y);
         deptBar.setTitle("Assets by Department / Pool");
+        deptBar.setAnimated(false);
         deptBar.setLegendVisible(false);
-        deptBar.setPrefHeight(260);
+        deptBar.setCategoryGap(22);
+        deptBar.setBarGap(4);
+        deptBar.setPrefHeight(280);
+        deptBar.setMinWidth(420);
 
         Button refreshBtn = new Button("Refresh Dashboard");
         refreshBtn.getStyleClass().add("action-button");
@@ -88,6 +95,7 @@ public class DashboardReportsViewPane {
         kpiGrid.getChildren().clear();
         categoryPie.setData(FXCollections.observableArrayList());
         deptBar.getData().clear();
+        deptXAxis.setCategories(FXCollections.observableArrayList());
         DesktopErrorSupport.clearFeedback(feedbackLabel);
     }
 
@@ -128,11 +136,21 @@ public class DashboardReportsViewPane {
                 d.assetsByCategory().stream()
                         .map(c -> new PieChart.Data(c.categoryName() + " (" + c.count() + ")", c.count()))
                         .toList()));
+        java.util.List<String> labels = new java.util.ArrayList<>();
         XYChart.Series<String, Number> series = new XYChart.Series<>();
         for (var item : d.assetsByDepartment()) {
-            series.getData().add(new XYChart.Data<>(item.departmentName(), item.count()));
+            String rawName = item.departmentName() != null ? item.departmentName() : "Central Pool";
+            String label = rawName.equalsIgnoreCase("Central Institutional Pool") ? "Central Pool" : rawName;
+            labels.add(label);
+            series.getData().add(new XYChart.Data<>(label, item.count()));
         }
+        deptXAxis.setTickLabelRotation(labels.size() >= 4 ? -20 : 0);
+        deptXAxis.setCategories(FXCollections.observableArrayList(labels));
         deptBar.getData().setAll(FXCollections.singletonObservableList(series));
+        javafx.application.Platform.runLater(() -> {
+            deptXAxis.requestAxisLayout();
+            deptBar.requestLayout();
+        });
     }
 
     private void addKpi(int col, int row, String label, Object value) {

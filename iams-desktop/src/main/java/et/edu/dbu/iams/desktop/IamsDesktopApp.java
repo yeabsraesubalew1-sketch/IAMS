@@ -62,6 +62,7 @@ public class IamsDesktopApp extends Application {
 
         primaryStage.initStyle(StageStyle.UNDECORATED);
         primaryStage.setTitle("IAMS - Institutional Asset Management System");
+        et.edu.dbu.iams.desktop.ui.AppIconFactory.applyIcons(primaryStage);
         primaryStage.setMinWidth(minWidth);
         primaryStage.setMinHeight(minHeight);
         primaryStage.setScene(scene);

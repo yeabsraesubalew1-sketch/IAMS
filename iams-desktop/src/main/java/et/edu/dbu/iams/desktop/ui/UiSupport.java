@@ -289,6 +289,8 @@ public final class UiSupport {
     ) {
         Dialog<ButtonType> dialog = new Dialog<>();
         dialog.setTitle(title);
+        dialog.initStyle(javafx.stage.StageStyle.UNDECORATED);
+        dialog.setResizable(false);
         if (ownerNode != null && ownerNode.getScene() != null) {
             Window window = ownerNode.getScene().getWindow();
             if (window != null) {
@@ -299,21 +301,62 @@ public final class UiSupport {
         DialogPane pane = dialog.getDialogPane();
         pane.getStylesheets().add(UiSupport.class.getResource("styles.css").toExternalForm());
         pane.getStyleClass().add("task-dialog");
-        pane.setMinWidth(480);
+        pane.setMinWidth(490);
+        pane.setPadding(Insets.EMPTY);
 
-        Label titleLbl = new Label(title);
-        titleLbl.getStyleClass().add("dialog-title");
-        VBox header = new VBox(3, titleLbl);
-        header.getStyleClass().add("modal-header");
+        // Matching dark-slate custom title bar with IA logo, drag support, and close button
+        Label brand = new Label("IA");
+        brand.getStyleClass().add("task-dialog-brand");
+        Label barTitle = new Label(title);
+        barTitle.getStyleClass().add("task-dialog-title");
+        Region barSpacer = new Region();
+        HBox.setHgrow(barSpacer, Priority.ALWAYS);
+
+        javafx.scene.shape.SVGPath closeIcon = new javafx.scene.shape.SVGPath();
+        closeIcon.setContent("M1,1 L9,9 M9,1 L1,9");
+        closeIcon.getStyleClass().add("window-control-icon");
+        Button closeBtn = new Button();
+        closeBtn.setGraphic(closeIcon);
+        closeBtn.setFocusTraversable(false);
+        closeBtn.getStyleClass().add("task-dialog-close");
+        closeBtn.setOnAction(e -> {
+            dialog.setResult(ButtonType.CANCEL);
+            dialog.close();
+        });
+
+        HBox titleBar = new HBox(10, brand, barTitle, barSpacer, closeBtn);
+        titleBar.setAlignment(Pos.CENTER_LEFT);
+        titleBar.getStyleClass().add("task-dialog-titlebar");
+
+        final double[] dragOffset = new double[2];
+        titleBar.setOnMousePressed(e -> {
+            Window w = pane.getScene() != null ? pane.getScene().getWindow() : null;
+            if (w != null) {
+                dragOffset[0] = e.getScreenX() - w.getX();
+                dragOffset[1] = e.getScreenY() - w.getY();
+            }
+        });
+        titleBar.setOnMouseDragged(e -> {
+            Window w = pane.getScene() != null ? pane.getScene().getWindow() : null;
+            if (w != null) {
+                w.setX(e.getScreenX() - dragOffset[0]);
+                w.setY(e.getScreenY() - dragOffset[1]);
+            }
+        });
+
+        VBox bodyBox = new VBox(12);
+        bodyBox.setPadding(new Insets(16, 18, 14, 18));
         if (subtitle != null && !subtitle.isBlank()) {
             Label subLbl = new Label(subtitle);
             subLbl.getStyleClass().add("dialog-subtitle");
             subLbl.setWrapText(true);
-            header.getChildren().add(subLbl);
+            VBox subWrap = new VBox(subLbl);
+            subWrap.getStyleClass().add("modal-header");
+            bodyBox.getChildren().add(subWrap);
         }
+        bodyBox.getChildren().add(content);
 
-        VBox wrapper = new VBox(14, header, content);
-        wrapper.setPadding(new Insets(16, 18, 12, 18));
+        VBox wrapper = new VBox(0, titleBar, bodyBox);
         pane.setContent(wrapper);
 
         ButtonType primary = new ButtonType(primaryButtonLabel, ButtonBar.ButtonData.OK_DONE);
@@ -326,6 +369,12 @@ public final class UiSupport {
         Button cancelBtn = (Button) pane.lookupButton(cancel);
         cancelBtn.getStyleClass().add("secondary-button");
         cancelBtn.setMinWidth(Region.USE_PREF_SIZE);
+
+        dialog.setOnShowing(e -> {
+            if (pane.getScene() != null && pane.getScene().getWindow() instanceof javafx.stage.Stage st) {
+                AppIconFactory.applyIcons(st);
+            }
+        });
 
         return dialog;
     }
