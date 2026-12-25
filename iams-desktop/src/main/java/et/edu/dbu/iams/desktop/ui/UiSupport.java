@@ -181,7 +181,11 @@ public final class UiSupport {
     public static Label createStatusPill(StatusBadge badge) {
         Label pill = createStatusPill(badge.text(), badge.tone());
         if (badge.tooltip() != null && !badge.tooltip().isBlank()) {
-            pill.setTooltip(new Tooltip(badge.tooltip()));
+            Tooltip tip = new Tooltip(badge.tooltip());
+            tip.setWrapText(true);
+            tip.setMaxWidth(320);
+            tip.setShowDelay(javafx.util.Duration.millis(250));
+            pill.setTooltip(tip);
         }
         return pill;
     }
@@ -427,7 +431,7 @@ public final class UiSupport {
         String s = status.toUpperCase(Locale.ROOT);
         if (s.contains("APPROV") || s.contains("COMPLET") || s.contains("ACTIVE")
                 || s.contains("FULFILL") || s.contains("ACCEPT") || s.contains("REPAIR")
-                || s.contains("IN_SERVICE") || s.contains("RETURNED") || s.contains("AVAILABLE")) {
+                || s.contains("IN_SERVICE") || s.contains("RETURNED") || s.equals("AVAILABLE") || s.startsWith("AVAILABLE_")) {
             return Tone.SUCCESS;
         }
         if (s.contains("REJECT") || s.contains("EXDIR") || s.contains("EXPIR")

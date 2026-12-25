@@ -919,6 +919,7 @@ public record ServerServices(
                     new et.edu.dbu.iams.server.notification.JdbcNotificationPublisher();
             provisionRequestService.setNotificationPublisher(publisher);
             provisionReservationService.setNotificationPublisher(publisher);
+            correctionAdjustmentService.setNotificationPublisher(publisher);
         }
 
         et.edu.dbu.iams.server.notification.NotificationService notificationService =
@@ -930,6 +931,10 @@ public record ServerServices(
                         txManager, individualAssetRepository, quantityStockRepository,
                         inventoryAssetLifecycleGateway, stockLedgerGateway, roleRepository,
                         authorizationService, auditWriter, clock, config.institutionalTimezone());
+        et.edu.dbu.iams.server.notification.JdbcNotificationPublisher sharedPublisher =
+                new et.edu.dbu.iams.server.notification.JdbcNotificationPublisher();
+        operationsService.setNotificationPublisher(sharedPublisher);
+        transferWorkflowService.setNotificationPublisher(sharedPublisher);
         et.edu.dbu.iams.server.reporting.ReportingService reportingService =
                 new et.edu.dbu.iams.server.reporting.ReportingService(txManager);
 

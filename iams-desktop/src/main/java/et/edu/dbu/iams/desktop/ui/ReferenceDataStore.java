@@ -17,6 +17,8 @@ import et.edu.dbu.iams.desktop.http.IamsHttpClient;
 import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -32,6 +34,8 @@ import java.util.stream.Collectors;
  * Every fetch fails gracefully (leaving lists empty) when the active role lacks scope.
  */
 public final class ReferenceDataStore {
+
+    private static final Logger log = LoggerFactory.getLogger(ReferenceDataStore.class);
 
     public record PendingAcquisitionLine(
             long acquisitionId,
@@ -158,20 +162,67 @@ public final class ReferenceDataStore {
                 .exceptionally(ex -> null);
     }
 
+    private static final int MAX_SERVER_PAGE_SIZE = 100;
+    private static final int MAX_CACHE_PAGES = 5;
+
     public CompletableFuture<Void> refreshAssetsAsync() {
         IamsHttpClient c = httpClient;
         if (c == null) return CompletableFuture.completedFuture(null);
-        return c.listIndividualAssets(null, null, null, null, false, null, null, null, null, null, null, 0, 500)
-                .thenAccept(r -> runOnFx(() -> assets.setAll(r != null ? r.assets() : List.of())))
-                .exceptionally(ex -> null);
+        List<IndividualAssetDto> acc = new ArrayList<>();
+        return fetchAssetPages(c, 0, acc)
+                .thenAccept(all -> runOnFx(() -> assets.setAll(all)))
+                .exceptionally(ex -> {
+                    log.warn("Failed to refresh individual assets cache: {}", ex.getMessage());
+                    return null;
+                });
+    }
+
+    private CompletableFuture<List<IndividualAssetDto>> fetchAssetPages(
+            IamsHttpClient c,
+            int page,
+            List<IndividualAssetDto> acc
+    ) {
+        return c.listIndividualAssets(null, null, null, null, false, null, null, null, null, null, null, page, MAX_SERVER_PAGE_SIZE)
+                .thenCompose(r -> {
+                    if (r == null || r.assets() == null || r.assets().isEmpty()) {
+                        return CompletableFuture.completedFuture(acc);
+                    }
+                    acc.addAll(r.assets());
+                    if (acc.size() >= r.totalElements() || r.assets().size() < MAX_SERVER_PAGE_SIZE || page + 1 >= MAX_CACHE_PAGES) {
+                        return CompletableFuture.completedFuture(acc);
+                    }
+                    return fetchAssetPages(c, page + 1, acc);
+                });
     }
 
     public CompletableFuture<Void> refreshStockBucketsAsync() {
         IamsHttpClient c = httpClient;
         if (c == null) return CompletableFuture.completedFuture(null);
-        return c.listStockBuckets(null, null, null, null, false, null, false, 0, 500)
-                .thenAccept(r -> runOnFx(() -> stockBuckets.setAll(r != null ? r.buckets() : List.of())))
-                .exceptionally(ex -> null);
+        List<QuantityStockBucketDto> acc = new ArrayList<>();
+        return fetchBucketPages(c, 0, acc)
+                .thenAccept(all -> runOnFx(() -> stockBuckets.setAll(all)))
+                .exceptionally(ex -> {
+                    log.warn("Failed to refresh stock buckets cache: {}", ex.getMessage());
+                    return null;
+                });
+    }
+
+    private CompletableFuture<List<QuantityStockBucketDto>> fetchBucketPages(
+            IamsHttpClient c,
+            int page,
+            List<QuantityStockBucketDto> acc
+    ) {
+        return c.listStockBuckets(null, null, null, null, false, null, false, page, MAX_SERVER_PAGE_SIZE)
+                .thenCompose(r -> {
+                    if (r == null || r.buckets() == null || r.buckets().isEmpty()) {
+                        return CompletableFuture.completedFuture(acc);
+                    }
+                    acc.addAll(r.buckets());
+                    if (acc.size() >= r.totalElements() || r.buckets().size() < MAX_SERVER_PAGE_SIZE || page + 1 >= MAX_CACHE_PAGES) {
+                        return CompletableFuture.completedFuture(acc);
+                    }
+                    return fetchBucketPages(c, page + 1, acc);
+                });
     }
 
     public CompletableFuture<List<PendingAcquisitionLine>> loadPendingAcquisitionLinesAsync() {
@@ -232,6 +283,12 @@ public final class ReferenceDataStore {
         return users.stream()
                 .filter(u -> u.accountStatus() == et.edu.dbu.iams.contracts.AccountStatus.ACTIVE)
                 .filter(u -> departmentId == null || (u.departmentIds() != null && u.departmentIds().contains(departmentId)))
+                .toList();
+    }
+
+    public List<UserSummaryDto> activeCustodiansForDepartment(Long departmentId) {
+        return activeUsersForDepartment(departmentId).stream()
+                .filter(u -> u.roles() != null && u.roles().contains(OperationalRoleCode.ASSET_CUSTODIAN))
                 .toList();
     }
 

@@ -487,8 +487,7 @@ public final class InventoryViewPane {
                         : (a.condition() == AssetCondition.FAIR ? UiSupport.Tone.WARNING : UiSupport.Tone.DANGER)));
         TableColumn<IndividualAssetDto, UiSupport.StatusBadge> allocCol = new TableColumn<>("Can Allocate?");
         UiSupport.installBadgeColumn(allocCol, a -> {
-            String elig = a.derivedAvailability().allocationEligibility().name();
-            boolean yes = elig.contains("AVAILABLE");
+            boolean yes = a.derivedAvailability().allocationEligibility() == et.edu.dbu.iams.contracts.AllocationEligibility.AVAILABLE;
             return new UiSupport.StatusBadge(
                     yes ? "Yes" : "No",
                     yes ? UiSupport.Tone.SUCCESS : UiSupport.Tone.NEUTRAL,

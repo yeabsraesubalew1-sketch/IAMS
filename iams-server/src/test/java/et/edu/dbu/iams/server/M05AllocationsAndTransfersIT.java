@@ -1909,55 +1909,7 @@ class M05AllocationsAndTransfersIT {
     }
 
     private static void dropAllTestTables(Statement stmt) throws SQLException {
-        stmt.execute("DROP TABLE IF EXISTS disposal_record");
-        stmt.execute("DROP TABLE IF EXISTS maintenance_task");
-        stmt.execute("DROP TABLE IF EXISTS incident_report");
-        stmt.execute("DROP TABLE IF EXISTS m09_code_sequence");
-        stmt.execute("DROP TABLE IF EXISTS notification");
-        stmt.execute("DROP TABLE IF EXISTS provision_fulfillment");
-        stmt.execute("DROP TABLE IF EXISTS provision_reservation_extension");
-        stmt.execute("DROP TABLE IF EXISTS provision_reservation_item");
-        stmt.execute("DROP TABLE IF EXISTS provision_reservation");
-        stmt.execute("DROP TABLE IF EXISTS provision_approval_history");
-        stmt.execute("DROP TABLE IF EXISTS movement_and_custody_history");
-        stmt.execute("DROP TABLE IF EXISTS asset_transfer_approval");
-        stmt.execute("DROP TABLE IF EXISTS asset_transfer");
-        stmt.execute("DROP TABLE IF EXISTS bulk_allocation_batch_item");
-        stmt.execute("DROP TABLE IF EXISTS quantity_stock_ledger");
-        stmt.execute("DROP TABLE IF EXISTS bulk_allocation_batch");
-        stmt.execute("DROP TABLE IF EXISTS m05_code_sequence");
-        stmt.execute("DROP TABLE IF EXISTS quantity_stock_bucket");
-        stmt.execute("DROP TABLE IF EXISTS individual_asset");
-        stmt.execute("DROP TABLE IF EXISTS asset_manager_scope_category");
-        stmt.execute("DROP TABLE IF EXISTS acquisition_correction_note");
-        stmt.execute("DROP TABLE IF EXISTS acquisition_delivery");
-        stmt.execute("DROP TABLE IF EXISTS acquisition_line");
-        stmt.execute("DROP TABLE IF EXISTS provision_request_line");
-        stmt.execute("DROP TABLE IF EXISTS provision_request");
-        stmt.execute("DROP TABLE IF EXISTS provision_policy_override");
-        stmt.execute("DROP TABLE IF EXISTS m06_code_sequence");
-        stmt.execute("DROP TABLE IF EXISTS acquisition");
-        stmt.execute("DROP TABLE IF EXISTS acquisition_code_sequence");
-        stmt.execute("DROP TABLE IF EXISTS asset_type");
-        stmt.execute("DROP TABLE IF EXISTS asset_category");
-        stmt.execute("DROP TABLE IF EXISTS asset_manager_scope_department");
-        stmt.execute("DROP TABLE IF EXISTS asset_manager_scope");
-        stmt.execute("DROP TABLE IF EXISTS user_department_membership");
-        stmt.execute("DROP TABLE IF EXISTS system_policy");
-        stmt.execute("DROP TABLE IF EXISTS governance_lock");
-        stmt.execute("DROP TABLE IF EXISTS bootstrap_state");
-        stmt.execute("DROP TABLE IF EXISTS auth_session");
-        stmt.execute("DROP TABLE IF EXISTS user_role_assignment");
-        stmt.execute("DROP TABLE IF EXISTS operational_role");
-        stmt.execute("DROP TABLE IF EXISTS user_affiliation");
-        stmt.execute("DROP TABLE IF EXISTS user_credential");
-        stmt.execute("DROP TABLE IF EXISTS location_hierarchy_lock");
-        stmt.execute("DROP TABLE IF EXISTS location");
-        stmt.execute("DROP TABLE IF EXISTS user_account");
-        stmt.execute("DROP TABLE IF EXISTS department");
-        stmt.execute("DROP TABLE IF EXISTS it_tx_probe");
-        stmt.execute("DROP TABLE IF EXISTS audit_log");
-        stmt.execute("DROP TABLE IF EXISTS flyway_schema_history");
+        TestSchemaReset.dropAllTestTables(stmt);
     }
 
     private static String resolveSetting(String envKey, String sysPropKey, String fallback) {

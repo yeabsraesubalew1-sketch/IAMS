@@ -38,6 +38,7 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
@@ -321,8 +322,13 @@ public final class TransfersViewPane {
         store.refreshAllAsync().thenRun(() -> DesktopErrorSupport.runOnFxThread(() -> {
             ComboBox<UiSupport.EntityOption<et.edu.dbu.iams.contracts.IndividualAssetDto>> assetPicker =
                     UiSupport.createEntityPicker("Select asset to transfer...", 340);
-            UiSupport.populatePicker(assetPicker, store.getAssets().stream()
-                    .filter(a -> a.responsibleDepartmentId() != null).toList(),
+            List<et.edu.dbu.iams.contracts.IndividualAssetDto> transferable = store.getAssets().stream()
+                    .filter(a -> a.responsibleDepartmentId() != null)
+                    .filter(a -> a.operationalState() == et.edu.dbu.iams.contracts.OperationalState.IN_SERVICE)
+                    .filter(a -> !a.reviewerHoldActive())
+                    .filter(a -> a.allocationState() == et.edu.dbu.iams.contracts.AllocationState.ALLOCATED)
+                    .toList();
+            UiSupport.populatePicker(assetPicker, transferable,
                     et.edu.dbu.iams.contracts.IndividualAssetDto::assetId,
                     ReferenceDataStore::formatAssetOption, false);
             if (!assetPicker.getItems().isEmpty()) assetPicker.getSelectionModel().selectFirst();
@@ -350,7 +356,7 @@ public final class TransfersViewPane {
             ComboBox<UiSupport.EntityOption<et.edu.dbu.iams.contracts.UserSummaryDto>> custPicker =
                     UiSupport.createEntityPicker("Destination custodian (optional)...", 320);
             Runnable syncCust = () -> UiSupport.populatePickerWithNone(custPicker, "None (department pool)",
-                    store.activeUsersForDepartment(UiSupport.selectedIdOrNull(deptPicker)),
+                    store.activeCustodiansForDepartment(UiSupport.selectedIdOrNull(deptPicker)),
                     et.edu.dbu.iams.contracts.UserSummaryDto::userId,
                     ReferenceDataStore::formatUserOption, false);
             deptPicker.setOnAction(e -> syncCust.run());
@@ -360,12 +366,15 @@ public final class TransfersViewPane {
             reasonField.setPromptText("Reason for transfer *");
 
             javafx.scene.layout.GridPane grid = UiSupport.createFormGrid();
-            UiSupport.addFormRow(grid, 0, "Asset *", assetPicker, null);
+            UiSupport.addFormRow(grid, 0, "Asset *", assetPicker,
+                    transferable.isEmpty()
+                            ? "No transferable department-assigned assets (must be In Service, Allocated, and not on hold)."
+                            : "Only In Service, Allocated department assets without active holds or transfers.");
             UiSupport.addFormRow(grid, 1, "Transfer Type *", modeBox, null);
             UiSupport.addFormRow(grid, 2, "Expected Return", returnDate, "Only used for Temporary transfers.");
             UiSupport.addFormRow(grid, 3, "Receiving Dept *", deptPicker, null);
             UiSupport.addFormRow(grid, 4, "Destination Location *", locPicker, null);
-            UiSupport.addFormRow(grid, 5, "Receiving Custodian", custPicker, "Filtered to members of the receiving department.");
+            UiSupport.addFormRow(grid, 5, "Receiving Custodian", custPicker, "Filtered to active Asset Custodians in the receiving department.");
             UiSupport.addFormRow(grid, 6, "Reason *", reasonField, null);
 
             javafx.scene.control.Dialog<javafx.scene.control.ButtonType> dlg = UiSupport.createTaskDialog(

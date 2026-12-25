@@ -668,7 +668,7 @@ public class ProvisionRequestsViewPane {
             List<IndividualAssetDto> candidates = store.getAssets().stream()
                     .filter(a -> a.responsibleDepartmentId() == null)
                     .filter(a -> l.assetTypeId() == null || a.assetTypeId() == l.assetTypeId())
-                    .filter(a -> a.derivedAvailability().allocationEligibility().name().contains("AVAILABLE"))
+                    .filter(a -> a.derivedAvailability().allocationEligibility() == et.edu.dbu.iams.contracts.AllocationEligibility.AVAILABLE)
                     .toList();
             assetList.setItems(FXCollections.observableArrayList(candidates));
             assetList.setCellFactory(lv -> new javafx.scene.control.ListCell<>() {
@@ -738,7 +738,7 @@ public class ProvisionRequestsViewPane {
 
         ComboBox<UiSupport.EntityOption<UserSummaryDto>> custPicker = UiSupport.createEntityPicker("Custodian (optional)...", 340);
         UiSupport.populatePickerWithNone(custPicker, "None (department pool)",
-                store.activeUsersForDepartment(d.summary().primaryDepartmentId()),
+                store.activeCustodiansForDepartment(d.summary().primaryDepartmentId()),
                 UserSummaryDto::userId, ReferenceDataStore::formatUserOption, false);
 
         List<ProvisionReservationSummaryDto> openRes = d.reservations().stream()
@@ -770,6 +770,8 @@ public class ProvisionRequestsViewPane {
             UiSupport.addFormRow(grid, row++, "Custodian", custPicker, null);
             List<IndividualAssetDto> candidates = store.getAssets().stream()
                     .filter(a -> a.responsibleDepartmentId() == null)
+                    .filter(a -> a.operationalState() == et.edu.dbu.iams.contracts.OperationalState.IN_SERVICE)
+                    .filter(a -> !a.reviewerHoldActive())
                     .filter(a -> l.assetTypeId() == null || a.assetTypeId() == l.assetTypeId())
                     .toList();
             assetList.setItems(FXCollections.observableArrayList(candidates));
@@ -783,7 +785,7 @@ public class ProvisionRequestsViewPane {
             UiSupport.addFormRow(grid, row++, "Assets to Deliver", assetList, "Select asset(s) to allocate to " + d.summary().primaryDepartmentName() + ".");
         } else {
             List<QuantityStockBucketDto> buckets = store.getStockBuckets().stream()
-                    .filter(b -> b.responsibleDepartmentId() == null)
+                    .filter(b -> b.responsibleDepartmentId() == null && b.onHandQuantity() > 0)
                     .filter(b -> l.assetTypeId() == null || b.assetTypeId() == l.assetTypeId())
                     .toList();
             UiSupport.populatePicker(bucketPicker, buckets, QuantityStockBucketDto::bucketId,

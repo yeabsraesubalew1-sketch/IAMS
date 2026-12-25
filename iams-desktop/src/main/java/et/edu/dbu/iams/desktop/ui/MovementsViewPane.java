@@ -312,7 +312,8 @@ public final class MovementsViewPane {
         store.refreshUsersAsync().thenRun(() -> DesktopErrorSupport.runOnFxThread(() -> {
             ComboBox<UiSupport.EntityOption<UserSummaryDto>> userPicker =
                     UiSupport.createEntityPicker("Choose custodian...", 320);
-            UiSupport.populatePicker(userPicker, store.activeUsersForDepartment(asset.responsibleDepartmentId()),
+            java.util.List<UserSummaryDto> custodians = store.activeCustodiansForDepartment(asset.responsibleDepartmentId());
+            UiSupport.populatePicker(userPicker, custodians,
                     UserSummaryDto::userId, ReferenceDataStore::formatUserOption, false);
             CheckBox clearCheck = new CheckBox("Clear custodian (leave unassigned)");
             userPicker.disableProperty().bind(clearCheck.selectedProperty());
@@ -322,7 +323,10 @@ public final class MovementsViewPane {
             GridPane grid = UiSupport.createFormGrid();
             UiSupport.addFormRow(grid, 0, "Current Custodian",
                     new Label(asset.individualCustodianName() != null ? asset.individualCustodianName() : "None"), null);
-            UiSupport.addFormRow(grid, 1, "New Custodian", new VBox(6, userPicker, clearCheck), null);
+            String custHint = custodians.isEmpty()
+                    ? "No active users with the Asset Custodian role in this department."
+                    : "Filtered to active Asset Custodians in this department.";
+            UiSupport.addFormRow(grid, 1, "New Custodian", new VBox(6, userPicker, clearCheck), custHint);
             UiSupport.addFormRow(grid, 2, "Reason *", reasonField, null);
 
             Dialog<ButtonType> dlg = UiSupport.createTaskDialog(rootScroll, "Update Asset Custodian",
@@ -630,7 +634,12 @@ public final class MovementsViewPane {
                 c.getValue().individualCustodianName() != null ? c.getValue().individualCustodianName() : "-"));
         TableColumn<IndividualAssetDto, UiSupport.StatusBadge> holdCol = new TableColumn<>("Hold");
         UiSupport.installBadgeColumn(holdCol, a -> a.reviewerHoldActive()
-                ? new UiSupport.StatusBadge("On Hold", UiSupport.Tone.DANGER, a.reviewerHoldReason())
+                ? new UiSupport.StatusBadge(
+                        "On Hold",
+                        UiSupport.Tone.DANGER,
+                        (a.reviewerHoldReason() != null && !a.reviewerHoldReason().isBlank())
+                                ? a.reviewerHoldReason()
+                                : "Active reviewer hold (no reason recorded).")
                 : new UiSupport.StatusBadge("Clear", UiSupport.Tone.SUCCESS));
         table.getColumns().addAll(tagCol, typeCol, deptCol, locCol, custCol, holdCol);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);

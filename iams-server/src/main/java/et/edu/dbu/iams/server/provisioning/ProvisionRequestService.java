@@ -334,8 +334,8 @@ public class ProvisionRequestService {
                     "PROVISION_SUBMITTED",
                     "PROVISION_REQUEST",
                     reqId,
-                    "Provision Request Ready for Stage 1 Review",
-                    "Request " + row.requestCode() + " (" + row.title() + ") awaits Stage 1 departmental review.",
+                    "Provision Request Ready for Supervisor Review",
+                    "Request " + row.requestCode() + " (" + row.title() + ") awaits Supervisor review.",
                     now
             ));
             audit(conn, principal, "PROVISION_REQUEST_SUBMITTED", reqId,
@@ -462,9 +462,9 @@ public class ProvisionRequestService {
                     "PROVISION_STAGE1_" + input.decision().name(),
                     "PROVISION_REQUEST",
                     reqId,
-                    "Stage 1 Decision: " + row.requestCode(),
-                    "Stage 1 decision on " + row.requestCode() + ": " + toState.name()
-                            + (reason != null ? " — " + reason : ""),
+                    "Supervisor Decision: " + row.requestCode(),
+                    "Supervisor review outcome on " + row.requestCode() + ": " + toState.name()
+                            + (reason != null ? " - " + reason : ""),
                     now
             ));
             audit(conn, principal, "PROVISION_STAGE1_" + input.decision().name(), reqId,
@@ -682,9 +682,9 @@ public class ProvisionRequestService {
                     "PROVISION_STAGE2_" + toState.name(),
                     "PROVISION_REQUEST",
                     reqId,
-                    "Stage 2 Decision: " + row.requestCode(),
-                    "Request " + row.requestCode() + " Stage 2 outcome: " + toState.name()
-                            + (reason != null ? " — " + reason : ""),
+                    "Asset Manager Decision: " + row.requestCode(),
+                    "Asset Manager review outcome on " + row.requestCode() + ": " + toState.name()
+                            + (reason != null ? " - " + reason : ""),
                     now
             ));
             audit(conn, principal, "PROVISION_STAGE2_" + toState.name(), reqId,

@@ -20,6 +20,8 @@ import et.edu.dbu.iams.server.db.JdbcSupport;
 import et.edu.dbu.iams.server.db.TransactionManager;
 import et.edu.dbu.iams.server.error.ApiException;
 import et.edu.dbu.iams.server.integration.InventoryAssetLifecycleGateway;
+import et.edu.dbu.iams.server.integration.NotificationPublisher;
+import et.edu.dbu.iams.server.integration.NotificationRecipientSupport;
 import et.edu.dbu.iams.server.integration.StockLedgerGateway;
 import et.edu.dbu.iams.server.inventory.IndividualAssetRecord;
 import et.edu.dbu.iams.server.inventory.IndividualAssetRepository;
@@ -61,6 +63,13 @@ public class OperationsService {
     private final AuditWriter auditWriter;
     private final Clock clock;
     private final ZoneId timezone;
+    private volatile NotificationPublisher notificationPublisher = NotificationPublisher.NO_OP;
+
+    public void setNotificationPublisher(NotificationPublisher notificationPublisher) {
+        this.notificationPublisher = notificationPublisher != null
+                ? notificationPublisher
+                : NotificationPublisher.NO_OP;
+    }
 
     public OperationsService(
             TransactionManager txManager,
@@ -145,6 +154,14 @@ public class OperationsService {
         return txManager.executeInTransaction(conn -> {
             IndividualAssetRecord asset = assetRepo.findById(conn, req.assetId())
                     .orElseThrow(() -> ApiException.notFound("Asset not found."));
+            List<Long> candidateRecipients = new ArrayList<>();
+            candidateRecipients.addAll(NotificationRecipientSupport.findActiveUsersWithRole(
+                    conn, "ASSET_MANAGER", principal.userId(), null));
+            if (asset.responsibleDepartmentId() != null) {
+                candidateRecipients.addAll(NotificationRecipientSupport.findActiveSupervisorsForDepartment(
+                        conn, asset.responsibleDepartmentId(), principal.userId()));
+            }
+            List<Long> lockedRecipients = NotificationRecipientSupport.lockActiveUsersAscending(conn, candidateRecipients);
             String code = nextCode(conn, "INCIDENT", "INC", incDate.getYear());
             long id;
             String sql = """
@@ -169,6 +186,20 @@ public class OperationsService {
                 try (ResultSet keys = ps.getGeneratedKeys()) { keys.next(); id = keys.getLong(1); }
             } catch (SQLException ex) {
                 throw new DatabaseException("Failed to create incident report.", ex);
+            }
+            // Level 17: notify Asset Managers & owning department Supervisors strictly before Level 20 audit.
+            if (!lockedRecipients.isEmpty()) {
+                notificationPublisher.publish(conn, new NotificationPublisher.NotificationCommand(
+                        "INC_REPORT:" + id,
+                        lockedRecipients,
+                        "INCIDENT_REPORTED",
+                        "INCIDENT_REPORT",
+                        id,
+                        "New Incident Reported: " + asset.assetTag(),
+                        code + " (" + req.incidentType().trim().toUpperCase() + ") reported by "
+                                + principal.displayName() + ": " + req.description().trim(),
+                        now
+                ));
             }
             // FR-INC-01: Operational State stays unchanged on submit
             audit(conn, principal, "INCIDENT_REPORTED", "INCIDENT_REPORT", id,
@@ -207,11 +238,13 @@ public class OperationsService {
             if ("PLACE_HOLD".equals(action) || "RELEASE_HOLD".equals(action)) {
                 String reason = requireReason(req.reason());
                 boolean place = "PLACE_HOLD".equals(action);
-                // Pre-lock Levels 2..13 BEFORE Level 16 update (prevents lost updates & lock inversions)
+                // Pre-lock Levels 2..13 (including reporter for M07 alert) BEFORE Level 16 update.
+                List<Long> reporterLock = pre.reportedByUserId() != principal.userId()
+                        ? List.of(pre.reportedByUserId()) : List.of();
                 InventoryAssetLifecycleGateway.TypedAssetLockResult locked =
                         assetGateway.lockDependenciesAndTypesForUpdate(conn,
                                 new InventoryAssetLifecycleGateway.TypedAssetLockRequest(
-                                        List.of(principal.userId()), List.of(), List.of(),
+                                        List.of(principal.userId()), reporterLock, List.of(),
                                         List.of(), List.of(), List.of(), List.of(), List.of(pre.assetId())));
                 IndividualAssetRecord lockedAsset = locked.assets().get(0);
                 String nextStatus = place ? "UNDER_REVIEW" : pre.status();
@@ -223,6 +256,18 @@ public class OperationsService {
                         lockedAsset.responsibleDepartmentId(), lockedAsset.individualCustodianUserId(),
                         lockedAsset.locationId(), lockedAsset.verificationState(),
                         lockedAsset.lastVerifiedAtUtc(), lockedAsset.retiredAtUtc(), principal.userId(), now));
+                if (!reporterLock.isEmpty()) {
+                    notificationPublisher.publish(conn, new NotificationPublisher.NotificationCommand(
+                            (place ? "INC_HOLD:" : "INC_RELEASE:") + incidentId + ":" + req.expectedVersion(),
+                            reporterLock,
+                            place ? "REVIEWER_HOLD_PLACED" : "REVIEWER_HOLD_RELEASED",
+                            "INCIDENT_REPORT",
+                            incidentId,
+                            (place ? "Reviewer Hold Placed: " : "Reviewer Hold Released: ") + pre.assetTag(),
+                            pre.incidentCode() + " updated by " + principal.displayName() + ". Reason: " + reason,
+                            now
+                    ));
+                }
                 audit(conn, principal, place ? "REVIEWER_HOLD_PLACED" : "REVIEWER_HOLD_RELEASED",
                         "INCIDENT_REPORT", incidentId,
                         Map.of("incidentCode", pre.incidentCode(), "assetTag", pre.assetTag(), "holdActive", place),
@@ -366,6 +411,18 @@ public class OperationsService {
                         asset.responsibleDepartmentId(), asset.individualCustodianUserId(),
                         asset.locationId(), asset.verificationState(), asset.lastVerifiedAtUtc(),
                         null, principal.userId(), now));
+            }
+            if (req.assignedTechUserId() != null && req.assignedTechUserId() != principal.userId()) {
+                notificationPublisher.publish(conn, new NotificationPublisher.NotificationCommand(
+                        "MNT_ASSIGN:" + id,
+                        List.of(req.assignedTechUserId()),
+                        "MAINTENANCE_TASK_ASSIGNED",
+                        "MAINTENANCE_TASK",
+                        id,
+                        "Maintenance Assigned: " + asset.assetTag(),
+                        code + " (" + req.title().trim() + ") assigned by " + principal.displayName() + ".",
+                        now
+                ));
             }
             audit(conn, principal, "MAINTENANCE_TASK_CREATED", "MAINTENANCE_TASK", id,
                     Map.of("taskCode", code, "assetTag", asset.assetTag(), "status", initialStatus),
@@ -558,6 +615,11 @@ public class OperationsService {
         String kind = req.targetKind().trim().toUpperCase();
         Instant now = clock.instant();
         return txManager.executeInTransaction(conn -> {
+            List<Long> adminRecipients = NotificationRecipientSupport.lockActiveUsersAscending(
+                    conn,
+                    NotificationRecipientSupport.findActiveUsersWithRole(
+                            conn, "INSTITUTIONAL_ADMINISTRATOR",
+                            principal.userId(), principal.institutionalPersonIdCanonical()));
             if ("INDIVIDUAL_ASSET".equals(kind)) {
                 if (req.assetId() == null) throw ApiException.validation("assetId is required.");
                 IndividualAssetRecord asset = assetRepo.findById(conn, req.assetId())
@@ -604,6 +666,19 @@ public class OperationsService {
             } catch (SQLException ex) {
                 throw new DatabaseException("Failed to propose disposal.", ex);
             }
+            if (!adminRecipients.isEmpty()) {
+                notificationPublisher.publish(conn, new NotificationPublisher.NotificationCommand(
+                        "DSP_PROPOSE:" + id,
+                        adminRecipients,
+                        "DISPOSAL_PROPOSED",
+                        "DISPOSAL_RECORD",
+                        id,
+                        "Disposal Pending Approval",
+                        code + " (" + req.disposalReason().trim().toUpperCase() + ") proposed by "
+                                + principal.displayName() + " awaits administrator review.",
+                        now
+                ));
+            }
             audit(conn, principal, "DISPOSAL_PROPOSED", "DISPOSAL_RECORD", id,
                     Map.of("disposalCode", code, "targetKind", kind, "reason", req.disposalReason()),
                     optional(req.notes()), corrId, now);
@@ -625,6 +700,11 @@ public class OperationsService {
 
         return txManager.executeInTransaction(conn -> {
             OperationsContracts.DisposalRecordDto d = loadDisposal(conn, disposalId);
+            List<Long> proposerNotify = d.proposedByUserId() != principal.userId()
+                    ? List.of(d.proposedByUserId()) : List.of();
+            if ("APPROVE".equals(action) || "REJECT".equals(action) || ("COMPLETE".equals(action) && !"INDIVIDUAL_ASSET".equals(d.targetKind()))) {
+                proposerNotify = NotificationRecipientSupport.lockActiveUsersAscending(conn, proposerNotify);
+            }
             switch (action) {
                 case "APPROVE", "REJECT" -> {
                     String proposerPerson = loadDisposalProposerPersonId(conn, disposalId);
@@ -661,7 +741,7 @@ public class OperationsService {
                         InventoryAssetLifecycleGateway.TypedAssetLockResult locked =
                                 assetGateway.lockDependenciesAndTypesForUpdate(conn,
                                         new InventoryAssetLifecycleGateway.TypedAssetLockRequest(
-                                                List.of(principal.userId()), List.of(), List.of(),
+                                                List.of(principal.userId()), proposerNotify, List.of(),
                                                 List.of(), List.of(), List.of(), List.of(), List.of(d.assetId())));
                         IndividualAssetRecord asset = locked.assets().get(0);
                         verifyZeroActiveCommitmentsForDisposal(conn, asset);
@@ -718,6 +798,24 @@ public class OperationsService {
                             });
                 }
                 default -> throw ApiException.validation("Unknown disposal action: " + action);
+            }
+            if (!proposerNotify.isEmpty() && ("APPROVE".equals(action) || "REJECT".equals(action) || "COMPLETE".equals(action))) {
+                String label = switch (action) {
+                    case "APPROVE" -> "Approved";
+                    case "REJECT" -> "Rejected";
+                    default -> "Completed";
+                };
+                notificationPublisher.publish(conn, new NotificationPublisher.NotificationCommand(
+                        "DSP_" + action + ":" + disposalId + ":" + req.expectedVersion(),
+                        proposerNotify,
+                        "DISPOSAL_" + action,
+                        "DISPOSAL_RECORD",
+                        disposalId,
+                        "Disposal " + label + ": " + d.disposalCode(),
+                        d.disposalCode() + " was " + label.toLowerCase() + " by " + principal.displayName()
+                                + (optional(req.notes()) != null ? ". Note: " + req.notes().trim() : "."),
+                        now
+                ));
             }
             audit(conn, principal, "DISPOSAL_" + action, "DISPOSAL_RECORD", disposalId,
                     Map.of("disposalCode", d.disposalCode(), "action", action),

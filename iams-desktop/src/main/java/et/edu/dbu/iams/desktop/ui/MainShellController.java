@@ -79,6 +79,8 @@ public class MainShellController {
 
     private static final Logger log = LoggerFactory.getLogger(MainShellController.class);
     private final ReferenceDataStore referenceDataStore = new ReferenceDataStore();
+    private long unreadNotificationCount;
+    private javafx.animation.Timeline notificationPollTimeline;
     private static final DateTimeFormatter TIME_FMT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss z").withZone(ZoneId.systemDefault());
 
@@ -258,6 +260,8 @@ public class MainShellController {
         }
         if (notificationsViewPane != null) {
             notificationsViewPane.setHttpClient(httpClient);
+            notificationsViewPane.setOnUnreadCountChanged(this::updateUnreadNotificationBadge);
+            notificationsViewPane.setOnOpenEntity(this::openEntityFromNotification);
         }
         if (operationsViewPane != null) {
             operationsViewPane.setHttpClient(httpClient);
@@ -325,6 +329,8 @@ public class MainShellController {
             provisionPoliciesViewPane.setReferenceDataStore(referenceDataStore);
             dashboardReportsViewPane.setHttpClient(httpClient);
             notificationsViewPane.setHttpClient(httpClient);
+            notificationsViewPane.setOnUnreadCountChanged(this::updateUnreadNotificationBadge);
+            notificationsViewPane.setOnOpenEntity(this::openEntityFromNotification);
             operationsViewPane.setHttpClient(httpClient);
             operationsViewPane.setReferenceDataStore(referenceDataStore);
             auditLogViewPane.setHttpClient(httpClient);
@@ -347,6 +353,9 @@ public class MainShellController {
     @FXML
     public void onRefreshHealthClicked() {
         refreshBackendHealth();
+        if (currentSession != null) {
+            refreshUnreadNotificationCountAsync();
+        }
     }
 
     @FXML
@@ -778,6 +787,8 @@ public class MainShellController {
         }
         rebuildNavigationForSession(session);
         selectNavigationItem(NAV_DASHBOARD_ID);
+        refreshUnreadNotificationCountAsync();
+        startNotificationPolling();
     }
 
     private void handleSessionExpired(String notice) {
@@ -845,6 +856,8 @@ public class MainShellController {
         if (auditLogViewPane != null) auditLogViewPane.clearState();
         if (passwordFeedbackLabel != null) passwordFeedbackLabel.setText("");
         if (governanceFeedbackLabel != null) governanceFeedbackLabel.setText("");
+        stopNotificationPolling();
+        updateUnreadNotificationBadge(0);
         rebuildNavigationForSession(null);
         selectNavigationItem(NAV_ACCESS_ID);
     }
@@ -1059,7 +1072,17 @@ public class MainShellController {
                     name.getStyleClass().add("nav-item-title");
                     Label sub = new Label(item.subtitle() != null ? item.subtitle() : "");
                     sub.getStyleClass().add("nav-item-subtitle");
-                    box.getChildren().addAll(name, sub);
+                    if (NAV_NOTIFICATIONS_ID.equals(item.id()) && unreadNotificationCount > 0) {
+                        Label badge = new Label(unreadNotificationCount > 99 ? "99+" : String.valueOf(unreadNotificationCount));
+                        badge.getStyleClass().add("nav-unread-badge");
+                        javafx.scene.layout.Region spacer = new javafx.scene.layout.Region();
+                        HBox.setHgrow(spacer, Priority.ALWAYS);
+                        HBox titleRow = new HBox(6, name, spacer, badge);
+                        titleRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+                        box.getChildren().addAll(titleRow, sub);
+                    } else {
+                        box.getChildren().addAll(name, sub);
+                    }
                     setGraphic(box);
                     setText(null);
                     setDisable(false);
@@ -1495,6 +1518,58 @@ public class MainShellController {
             case "DEGRADED" -> connectivityBadge.getStyleClass().add("badge-degraded");
             case "DISCONNECTED" -> connectivityBadge.getStyleClass().add("badge-disconnected");
             default -> connectivityBadge.getStyleClass().add("badge-checking");
+        }
+    }
+
+    private void updateUnreadNotificationBadge(long count) {
+        long safe = Math.max(0, count);
+        if (this.unreadNotificationCount != safe) {
+            this.unreadNotificationCount = safe;
+            if (navigationListView != null) {
+                navigationListView.refresh();
+            }
+        }
+    }
+
+    private void refreshUnreadNotificationCountAsync() {
+        if (httpClient == null || currentSession == null) {
+            return;
+        }
+        httpClient.listNotifications(true).handle((resp, err) -> {
+            if (err == null && resp != null) {
+                DesktopErrorSupport.runOnFxThread(() -> updateUnreadNotificationBadge(resp.unreadCount()));
+            }
+            return null;
+        });
+    }
+
+    private void startNotificationPolling() {
+        stopNotificationPolling();
+        notificationPollTimeline = new javafx.animation.Timeline(
+                new javafx.animation.KeyFrame(javafx.util.Duration.seconds(60), e -> refreshUnreadNotificationCountAsync())
+        );
+        notificationPollTimeline.setCycleCount(javafx.animation.Animation.INDEFINITE);
+        notificationPollTimeline.play();
+    }
+
+    private void stopNotificationPolling() {
+        if (notificationPollTimeline != null) {
+            notificationPollTimeline.stop();
+            notificationPollTimeline = null;
+        }
+    }
+
+    private void openEntityFromNotification(String entityType, Long entityId) {
+        if (entityType == null) {
+            return;
+        }
+        switch (entityType.toUpperCase()) {
+            case "CORRECTION_NOTE", "ACQUISITION" -> selectNavigationItem(NAV_ACQUISITIONS_ID);
+            case "PROVISION_REQUEST" -> selectNavigationItem(NAV_PROVISION_REQUESTS_ID);
+            case "PROVISION_RESERVATION" -> selectNavigationItem(NAV_PROVISION_RESERVATIONS_ID);
+            case "ASSET_TRANSFER" -> selectNavigationItem(NAV_TRANSFERS_ID);
+            case "INCIDENT_REPORT", "MAINTENANCE_TASK", "DISPOSAL_RECORD" -> selectNavigationItem(NAV_OPERATIONS_ID);
+            default -> { }
         }
     }
 

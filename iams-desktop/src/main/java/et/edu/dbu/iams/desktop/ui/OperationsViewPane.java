@@ -1,8 +1,10 @@
 package et.edu.dbu.iams.desktop.ui;
 
+import et.edu.dbu.iams.contracts.AllocationState;
 import et.edu.dbu.iams.contracts.AssetCondition;
 import et.edu.dbu.iams.contracts.IndividualAssetDto;
 import et.edu.dbu.iams.contracts.OperationalRoleCode;
+import et.edu.dbu.iams.contracts.OperationalState;
 import et.edu.dbu.iams.contracts.OperationsContracts;
 import et.edu.dbu.iams.contracts.UserSummaryDto;
 import et.edu.dbu.iams.desktop.http.IamsHttpClient;
@@ -311,8 +313,12 @@ public class OperationsViewPane {
         store.refreshAssetsAsync().thenRun(() -> DesktopErrorSupport.runOnFxThread(() -> {
             ComboBox<UiSupport.EntityOption<IndividualAssetDto>> assetPicker =
                     UiSupport.createEntityPicker("Select asset...", 340);
-            UiSupport.populatePicker(assetPicker, store.getAssets(),
+            List<IndividualAssetDto> reportable = store.getAssets().stream()
+                    .filter(a -> a.operationalState() != OperationalState.RETIRED)
+                    .toList();
+            UiSupport.populatePicker(assetPicker, reportable,
                     IndividualAssetDto::assetId, ReferenceDataStore::formatAssetOption, false);
+            if (!assetPicker.getItems().isEmpty()) assetPicker.getSelectionModel().selectFirst();
             ComboBox<String> typeBox = new ComboBox<>(FXCollections.observableArrayList(
                     "MALFUNCTION", "DAMAGED_ASSET", "MISSING_ASSET", "INCORRECT_LOCATION", "SUSPECTED_LOSS_MISUSE"));
             typeBox.setValue("MALFUNCTION");
@@ -321,7 +327,8 @@ public class OperationsViewPane {
             desc.setPromptText("Describe what happened...");
 
             GridPane grid = UiSupport.createFormGrid();
-            UiSupport.addFormRow(grid, 0, "Asset *", assetPicker, null);
+            UiSupport.addFormRow(grid, 0, "Asset *", assetPicker,
+                    reportable.isEmpty() ? "No non-retired assets available." : "Retired assets are excluded.");
             UiSupport.addFormRow(grid, 1, "Incident Type *", typeBox, null);
             UiSupport.addFormRow(grid, 2, "Description *", desc, null);
             Dialog<ButtonType> dlg = UiSupport.createTaskDialog(root, "Report Incident",
@@ -348,8 +355,12 @@ public class OperationsViewPane {
         store.refreshAllAsync().thenRun(() -> DesktopErrorSupport.runOnFxThread(() -> {
             ComboBox<UiSupport.EntityOption<IndividualAssetDto>> assetPicker =
                     UiSupport.createEntityPicker("Select asset...", 340);
-            UiSupport.populatePicker(assetPicker, store.getAssets(),
+            List<IndividualAssetDto> maintainable = store.getAssets().stream()
+                    .filter(a -> a.operationalState() == OperationalState.IN_SERVICE)
+                    .toList();
+            UiSupport.populatePicker(assetPicker, maintainable,
                     IndividualAssetDto::assetId, ReferenceDataStore::formatAssetOption, false);
+            if (!assetPicker.getItems().isEmpty()) assetPicker.getSelectionModel().selectFirst();
             ComboBox<UiSupport.EntityOption<OperationsContracts.IncidentDto>> incPicker =
                     UiSupport.createEntityPicker("Optional incident...", 340);
             UiSupport.populatePickerWithNone(incPicker, "None (routine maintenance)",
@@ -365,7 +376,10 @@ public class OperationsViewPane {
             title.setPromptText("e.g., Replace laptop battery");
 
             GridPane grid = UiSupport.createFormGrid();
-            UiSupport.addFormRow(grid, 0, "Asset *", assetPicker, null);
+            UiSupport.addFormRow(grid, 0, "Asset *", assetPicker,
+                    maintainable.isEmpty()
+                            ? "No In Service assets found (retired or already under-maintenance assets are excluded)."
+                            : "Only In Service assets are shown.");
             UiSupport.addFormRow(grid, 1, "Related Incident", incPicker, null);
             UiSupport.addFormRow(grid, 2, "Technician", techPicker, "Filtered to active users with the Technician role.");
             UiSupport.addFormRow(grid, 3, "Task Title *", title, null);
@@ -396,8 +410,16 @@ public class OperationsViewPane {
         store.refreshAssetsAsync().thenRun(() -> DesktopErrorSupport.runOnFxThread(() -> {
             ComboBox<UiSupport.EntityOption<IndividualAssetDto>> assetPicker =
                     UiSupport.createEntityPicker("Select asset to retire...", 340);
-            UiSupport.populatePicker(assetPicker, store.getAssets(),
+            List<IndividualAssetDto> disposable = store.getAssets().stream()
+                    .filter(a -> a.operationalState() == OperationalState.IN_SERVICE)
+                    .filter(a -> !a.reviewerHoldActive())
+                    .filter(a -> a.responsibleDepartmentId() == null)
+                    .filter(a -> a.individualCustodianUserId() == null)
+                    .filter(a -> a.allocationState() == AllocationState.UNALLOCATED)
+                    .toList();
+            UiSupport.populatePicker(assetPicker, disposable,
                     IndividualAssetDto::assetId, ReferenceDataStore::formatAssetOption, false);
+            if (!assetPicker.getItems().isEmpty()) assetPicker.getSelectionModel().selectFirst();
             ComboBox<String> reasonB = new ComboBox<>(FXCollections.observableArrayList(
                     "BEYOND_REPAIR", "OBSOLETE", "LOST_IRRECOVERABLE", "SOLD", "DONATED_TRANSFERRED_OUT", "OTHER"));
             reasonB.setValue("BEYOND_REPAIR");
@@ -407,7 +429,9 @@ public class OperationsViewPane {
 
             GridPane grid = UiSupport.createFormGrid();
             UiSupport.addFormRow(grid, 0, "Asset *", assetPicker,
-                    "Assets with active allocations, holds, transfers, or reservations cannot be disposed.");
+                    disposable.isEmpty()
+                            ? "No eligible unallocated Central Pool assets found (holds, maintenance, custody, or reservations block disposal)."
+                            : "Only unallocated, In Service Central Pool assets without holds, custody, or reservations are shown.");
             UiSupport.addFormRow(grid, 1, "Reason *", reasonB, null);
             UiSupport.addFormRow(grid, 2, "Notes", notes, null);
             Dialog<ButtonType> dlg = UiSupport.createTaskDialog(root, "Propose Asset Disposal",

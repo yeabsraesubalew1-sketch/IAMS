@@ -298,8 +298,11 @@ public final class AllocationsViewPane {
         store.refreshAllAsync().thenRun(() -> DesktopErrorSupport.runOnFxThread(() -> {
             List<IndividualAssetDto> poolAssets = store.getAssets().stream()
                     .filter(a -> a.responsibleDepartmentId() == null)
-                    .filter(a -> a.derivedAvailability().allocationEligibility().name().contains("AVAILABLE"))
+                    .filter(a -> a.derivedAvailability().allocationEligibility() == et.edu.dbu.iams.contracts.AllocationEligibility.AVAILABLE)
                     .toList();
+            long totalPoolAssets = store.getAssets().stream()
+                    .filter(a -> a.responsibleDepartmentId() == null)
+                    .count();
             javafx.scene.control.ListView<IndividualAssetDto> assetList = new javafx.scene.control.ListView<>(
                     FXCollections.observableArrayList(poolAssets));
             assetList.getSelectionModel().setSelectionMode(javafx.scene.control.SelectionMode.MULTIPLE);
@@ -329,7 +332,7 @@ public final class AllocationsViewPane {
             ComboBox<UiSupport.EntityOption<et.edu.dbu.iams.contracts.UserSummaryDto>> custPicker =
                     UiSupport.createEntityPicker("Optional custodian...", 320);
             Runnable syncCust = () -> UiSupport.populatePickerWithNone(custPicker, "None (department pool)",
-                    store.activeUsersForDepartment(UiSupport.selectedIdOrNull(deptPicker)),
+                    store.activeCustodiansForDepartment(UiSupport.selectedIdOrNull(deptPicker)),
                     et.edu.dbu.iams.contracts.UserSummaryDto::userId,
                     ReferenceDataStore::formatUserOption, false);
             deptPicker.setOnAction(e -> syncCust.run());
@@ -342,10 +345,14 @@ public final class AllocationsViewPane {
 
             javafx.scene.layout.GridPane grid = UiSupport.createFormGrid();
             UiSupport.addFormRow(grid, 0, "Available Assets *", assetList,
-                    poolAssets.isEmpty() ? "No allocatable Central Pool assets found." : "Hold Ctrl to select multiple items.");
+                    poolAssets.isEmpty()
+                            ? (totalPoolAssets > 0
+                                    ? "0 of " + totalPoolAssets + " Central Pool asset(s) are currently available to allocate (check holds, maintenance, or reservations)."
+                                    : "No Central Pool assets found.")
+                            : "Hold Ctrl to select multiple items (" + poolAssets.size() + " available).");
             UiSupport.addFormRow(grid, 1, "Target Department *", deptPicker, null);
             UiSupport.addFormRow(grid, 2, "Destination Location *", locPicker, null);
-            UiSupport.addFormRow(grid, 3, "Custodian", custPicker, "Filtered to active members of the selected department.");
+            UiSupport.addFormRow(grid, 3, "Custodian", custPicker, "Filtered to active Asset Custodians in the selected department.");
             UiSupport.addFormRow(grid, 4, "Reason *", reasonField, null);
             UiSupport.addFormRow(grid, 5, "Batch Code", codeField, null);
 
@@ -639,7 +646,7 @@ public final class AllocationsViewPane {
         if (httpClient == null) {
             return;
         }
-        httpClient.listIndividualAssets(null, null, null, null, false, null, null, null, null, null, null, 0, 200)
+        httpClient.listIndividualAssets(null, null, null, null, false, null, null, null, null, null, null, 0, 100)
                 .handle((resp, err) -> {
                     if (err == null && resp != null && resp.assets() != null) {
                         for (IndividualAssetDto a : resp.assets()) {
@@ -650,7 +657,7 @@ public final class AllocationsViewPane {
                     }
                     return null;
                 });
-        httpClient.listStockBuckets(null, null, null, null, false, null, false, 0, 200)
+        httpClient.listStockBuckets(null, null, null, null, false, null, false, 0, 100)
                 .handle((resp, err) -> {
                     if (err == null && resp != null && resp.buckets() != null) {
                         for (QuantityStockBucketDto b : resp.buckets()) {

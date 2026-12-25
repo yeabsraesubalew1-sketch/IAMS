@@ -19,14 +19,21 @@ import et.edu.dbu.iams.server.authorization.ResourceScope;
 import et.edu.dbu.iams.server.authorization.SeparationOfDutiesContext;
 import et.edu.dbu.iams.server.catalogue.AssetTypeRecord;
 import et.edu.dbu.iams.server.catalogue.AssetTypeRepository;
+import et.edu.dbu.iams.server.db.DatabaseException;
 import et.edu.dbu.iams.server.db.TransactionManager;
 import et.edu.dbu.iams.server.error.ApiException;
+import et.edu.dbu.iams.server.integration.NotificationPublisher;
 
 import java.math.BigDecimal;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -58,6 +65,13 @@ public class CorrectionAdjustmentService {
     private final AuditWriter auditWriter;
     private final Clock clock;
     private final ZoneId institutionalTimezone;
+    private volatile NotificationPublisher notificationPublisher = NotificationPublisher.NO_OP;
+
+    public void setNotificationPublisher(NotificationPublisher notificationPublisher) {
+        this.notificationPublisher = notificationPublisher != null
+                ? notificationPublisher
+                : NotificationPublisher.NO_OP;
+    }
 
     public CorrectionAdjustmentService(
             TransactionManager transactionManager,
@@ -348,6 +362,8 @@ public class CorrectionAdjustmentService {
         Instant now = clock.instant();
 
         return transactionManager.executeInTransaction(connection -> {
+            // Level 2: pre-lock proposing Asset Manager account ASC before downstream locks for M07 notification.
+            List<Long> notifyRecipients = lockUsersAscending(connection, List.of(preNote.submittedByUserId()));
             // Global lock hierarchy: 1. acquisition -> 2. acquisition_line -> 3. acquisition_correction_note
             acquisitionRepository.lockAcquisitionForUpdate(connection, acquisitionId)
                     .orElseThrow(() -> ApiException.notFound("Parent acquisition not found."));
@@ -383,6 +399,28 @@ public class CorrectionAdjustmentService {
 
             acquisitionRepository.updateEffectiveCost(
                     connection, lineId, lockedNote.afterUnitCost(), lockedNote.afterCurrency(), now);
+
+            // Level 17: notify proposing Asset Manager strictly before Level 20 audit write.
+            if (!notifyRecipients.isEmpty()) {
+                String acqLabel = lockedNote.acquisitionCode() != null && !lockedNote.acquisitionCode().isBlank()
+                        ? lockedNote.acquisitionCode() : ("acquisition #" + acquisitionId);
+                String noteMsg = lockedNote.noteCode() + " on " + acqLabel + " was approved by "
+                        + principal.displayName() + ". Effective unit cost is now "
+                        + lockedNote.afterCurrency() + " " + lockedNote.afterUnitCost().toPlainString() + ".";
+                if (reviewNotes != null && !reviewNotes.isBlank()) {
+                    noteMsg += " Comment: " + reviewNotes;
+                }
+                notificationPublisher.publish(connection, new NotificationPublisher.NotificationCommand(
+                        "ACQ_COST_APPROVE:" + noteId,
+                        notifyRecipients,
+                        "ACQUISITION_COST_CORRECTION_APPROVED",
+                        TARGET_CORRECTION_NOTE,
+                        noteId,
+                        "Cost Correction Approved",
+                        noteMsg,
+                        now
+                ));
+            }
 
             Map<String, Object> before = new LinkedHashMap<>();
             before.put("effectiveUnitCost", lockedLine.effectiveUnitCost().toPlainString());
@@ -462,6 +500,8 @@ public class CorrectionAdjustmentService {
 
         Instant now = clock.instant();
         return transactionManager.executeInTransaction(connection -> {
+            // Level 2: pre-lock proposing Asset Manager account ASC before downstream locks for M07 notification.
+            List<Long> notifyRecipients = lockUsersAscending(connection, List.of(preNote.submittedByUserId()));
             // Global lock hierarchy: 1. acquisition -> 2. acquisition_line -> 3. acquisition_correction_note
             acquisitionRepository.lockAcquisitionForUpdate(connection, preNote.acquisitionId())
                     .orElseThrow(() -> ApiException.notFound("Parent acquisition not found."));
@@ -479,6 +519,23 @@ public class CorrectionAdjustmentService {
                     connection, noteId, principal.userId(), principal.institutionalPersonIdCanonical(), reason, now);
             if (!transitioned) {
                 throw ApiException.conflict("Correction note is no longer pending approval.");
+            }
+
+            // Level 17: notify proposing Asset Manager strictly before Level 20 audit write.
+            if (!notifyRecipients.isEmpty()) {
+                String acqLabel = lockedNote.acquisitionCode() != null && !lockedNote.acquisitionCode().isBlank()
+                        ? lockedNote.acquisitionCode() : ("acquisition #" + preNote.acquisitionId());
+                notificationPublisher.publish(connection, new NotificationPublisher.NotificationCommand(
+                        "ACQ_COST_REJECT:" + noteId,
+                        notifyRecipients,
+                        "ACQUISITION_COST_CORRECTION_REJECTED",
+                        TARGET_CORRECTION_NOTE,
+                        noteId,
+                        "Cost Correction Rejected",
+                        lockedNote.noteCode() + " on " + acqLabel + " was rejected by "
+                                + principal.displayName() + ". Reason: " + reason,
+                        now
+                ));
             }
 
             Map<String, Object> before = Map.of("correctionStatus", CorrectionStatus.PENDING_APPROVAL.name());
@@ -620,6 +677,11 @@ public class CorrectionAdjustmentService {
 
         Instant now = clock.instant();
         return transactionManager.executeInTransaction(connection -> {
+            // Level 2: pre-lock SoD-eligible active Institutional Administrators ASC before downstream locks.
+            List<Long> adminRecipients = findActiveAdminReviewerIds(
+                    connection, principal.userId(), principal.institutionalPersonIdCanonical());
+            List<Long> lockedAdmins = lockUsersAscending(connection, adminRecipients);
+
             // Global lock hierarchy: 1. asset_type -> 2. acquisition -> 3. acquisition_line -> 4. pending note check
             AssetTypeRecord lockedType = assetTypeRepository.lockByIdForUpdate(connection, preLine.assetTypeId())
                     .orElseThrow(() -> ApiException.notFound("Referenced asset type not found."));
@@ -672,6 +734,25 @@ public class CorrectionAdjustmentService {
                     null
             );
 
+            // Level 17: notify eligible Institutional Administrators strictly before Level 20 audit write.
+            if (!lockedAdmins.isEmpty()) {
+                String acqLabel = created.acquisitionCode() != null && !created.acquisitionCode().isBlank()
+                        ? created.acquisitionCode() : ("acquisition #" + acquisitionId);
+                notificationPublisher.publish(connection, new NotificationPublisher.NotificationCommand(
+                        "ACQ_COST_SUBMIT:" + created.correctionNoteId(),
+                        lockedAdmins,
+                        "ACQUISITION_COST_CORRECTION_SUBMITTED",
+                        TARGET_CORRECTION_NOTE,
+                        created.correctionNoteId(),
+                        "Cost Correction Pending Review",
+                        created.noteCode() + " on " + acqLabel + " ("
+                                + lockedLine.effectiveCurrency() + " " + lockedLine.effectiveUnitCost().toPlainString()
+                                + " -> " + targetCurrency + " " + targetCost.toPlainString()
+                                + ") submitted by " + principal.displayName() + ". Reason: " + reason,
+                        now
+                ));
+            }
+
             Map<String, Object> before = new LinkedHashMap<>();
             before.put("effectiveUnitCost", lockedLine.effectiveUnitCost().toPlainString());
             before.put("effectiveCurrency", lockedLine.effectiveCurrency());
@@ -698,6 +779,73 @@ public class CorrectionAdjustmentService {
 
             return created.toDto();
         });
+    }
+
+    private List<Long> findActiveAdminReviewerIds(
+            Connection connection,
+            long submitterUserId,
+            String submitterPersonIdCanonical
+    ) {
+        String sql = """
+                SELECT DISTINCT u.user_id
+                FROM user_account u
+                JOIN user_role_assignment ura
+                  ON ura.user_id = u.user_id AND ura.revoked_at_utc IS NULL
+                JOIN operational_role r
+                  ON r.role_id = ura.role_id AND r.role_code = 'INSTITUTIONAL_ADMINISTRATOR'
+                WHERE u.account_status = 'ACTIVE'
+                  AND u.user_id <> ?
+                  AND u.institutional_person_id_canonical <> ?
+                ORDER BY u.user_id ASC
+                """;
+        List<Long> ids = new ArrayList<>();
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            stmt.setLong(1, submitterUserId);
+            stmt.setString(2, submitterPersonIdCanonical);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    ids.add(rs.getLong(1));
+                }
+            }
+            return ids;
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to resolve eligible cost-correction reviewers.", ex);
+        }
+    }
+
+    private List<Long> lockUsersAscending(Connection connection, List<Long> candidateUserIds) {
+        if (candidateUserIds == null || candidateUserIds.isEmpty()) {
+            return List.of();
+        }
+        TreeSet<Long> sorted = new TreeSet<>();
+        for (Long id : candidateUserIds) {
+            if (id != null && id > 0) {
+                sorted.add(id);
+            }
+        }
+        if (sorted.isEmpty()) {
+            return List.of();
+        }
+        String placeholders = String.join(",", sorted.stream().map(id -> "?").toList());
+        // FOR SHARE prevents concurrent deactivation (FOR UPDATE) without blocking concurrent FK S-locks
+        // from unrelated acquisition/delivery transactions; this service never upgrades user_account locks.
+        String sql = "SELECT user_id FROM user_account WHERE user_id IN (" + placeholders
+                + ") AND account_status = 'ACTIVE' ORDER BY user_id ASC FOR SHARE";
+        List<Long> locked = new ArrayList<>();
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            int idx = 1;
+            for (Long id : sorted) {
+                stmt.setLong(idx++, id);
+            }
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    locked.add(rs.getLong(1));
+                }
+            }
+            return locked;
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to lock notification recipient accounts.", ex);
+        }
     }
 
     private CorrectionNoteDto applyReceivedQuantityCorrection(

@@ -24,11 +24,16 @@ import et.edu.dbu.iams.server.authorization.ResourceScope;
 import et.edu.dbu.iams.server.authorization.SeparationOfDutiesContext;
 import et.edu.dbu.iams.server.catalogue.AssetTypeRecord;
 import et.edu.dbu.iams.server.catalogue.AssetTypeRepository;
+import et.edu.dbu.iams.server.db.DatabaseException;
 import et.edu.dbu.iams.server.db.TransactionManager;
 import et.edu.dbu.iams.server.error.ApiException;
 import et.edu.dbu.iams.server.integration.ProvisionRequestLineDirectory;
 
 import java.math.BigDecimal;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -642,7 +647,10 @@ public class AcquisitionService {
 
         Instant now = clock.instant();
         return transactionManager.executeInTransaction(connection -> {
-            // Canonical lock hierarchy: 1. asset_type -> 2. acquisition -> 3. acquisition_line
+            // Level 2: pre-lock acting user_account FOR SHARE before L4/L6/L7 so the implicit FK check
+            // fk_acq_delivery_user on INSERT INTO acquisition_delivery never acquires L2 out of order.
+            lockUserForShare(connection, principal.userId());
+            // Canonical lock hierarchy: L4 asset_type -> L6 acquisition -> L7 acquisition_line
             AssetTypeRecord lockedType = assetTypeRepository.lockByIdForUpdate(connection, preRead.assetTypeId())
                     .orElseThrow(() -> ApiException.notFound("Referenced asset type not found."));
             acquisitionRepository.lockAcquisitionForUpdate(connection, acquisitionId)
@@ -766,6 +774,20 @@ public class AcquisitionService {
             c2.add(l.categoryId());
         }
         return c1.equals(c2);
+    }
+
+    private static void lockUserForShare(Connection connection, long userId) {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT user_id FROM user_account WHERE user_id = ? FOR SHARE")) {
+            ps.setLong(1, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw ApiException.notFound("Acting user account not found.");
+                }
+            }
+        } catch (SQLException ex) {
+            throw new DatabaseException("Failed to lock acting user account.", ex);
+        }
     }
 
     private static void validatePositiveId(long id, String fieldName) {

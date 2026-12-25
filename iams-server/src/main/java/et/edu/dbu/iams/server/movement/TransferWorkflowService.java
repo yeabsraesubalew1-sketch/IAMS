@@ -32,6 +32,8 @@ import et.edu.dbu.iams.server.catalogue.AssetTypeRecord;
 import et.edu.dbu.iams.server.db.TransactionManager;
 import et.edu.dbu.iams.server.error.ApiException;
 import et.edu.dbu.iams.server.integration.InventoryAssetLifecycleGateway;
+import et.edu.dbu.iams.server.integration.NotificationPublisher;
+import et.edu.dbu.iams.server.integration.NotificationRecipientSupport;
 import et.edu.dbu.iams.server.inventory.IndividualAssetRecord;
 import et.edu.dbu.iams.server.user.UserAccountRecord;
 import et.edu.dbu.iams.server.user.UserMembershipRepository;
@@ -77,6 +79,13 @@ public class TransferWorkflowService {
     private final Clock clock;
     private final ZoneId institutionalTimezone;
     private final M05ReadProjectionLoader projectionLoader;
+    private volatile NotificationPublisher notificationPublisher = NotificationPublisher.NO_OP;
+
+    public void setNotificationPublisher(NotificationPublisher notificationPublisher) {
+        this.notificationPublisher = notificationPublisher != null
+                ? notificationPublisher
+                : NotificationPublisher.NO_OP;
+    }
 
     public TransferWorkflowService(
             TransactionManager transactionManager,
@@ -160,11 +169,19 @@ public class TransferWorkflowService {
 
         return transactionManager.executeInTransaction(conn -> {
             List<Long> destCustodianLocks = destCustodianUserId != null ? List.of(destCustodianUserId) : List.of();
+            List<Long> notifyRecipients = new java.util.ArrayList<>();
+            notifyRecipients.addAll(NotificationRecipientSupport.findActiveUsersWithRole(
+                    conn, "ASSET_MANAGER", principal.userId(), null));
+            notifyRecipients.addAll(NotificationRecipientSupport.findActiveSupervisorsForDepartment(
+                    conn, destDepartmentId, principal.userId()));
+            List<Long> actorAndRecipients = new java.util.ArrayList<>();
+            actorAndRecipients.add(principal.userId());
+            actorAndRecipients.addAll(notifyRecipients);
             InventoryAssetLifecycleGateway.TypedAssetLockResult locked =
                     inventoryAssetLifecycleGateway.lockDependenciesAndTypesForUpdate(
                             conn,
                             new InventoryAssetLifecycleGateway.TypedAssetLockRequest(
-                                    List.of(principal.userId()),
+                                    actorAndRecipients,
                                     List.of(),
                                     destCustodianLocks,
                                     List.of(),
@@ -296,6 +313,19 @@ public class TransferWorkflowService {
                     now
             );
 
+            if (!notifyRecipients.isEmpty()) {
+                notificationPublisher.publish(conn, new NotificationPublisher.NotificationCommand(
+                        "XFER_REQ:" + created.transferId(),
+                        notifyRecipients,
+                        "ASSET_TRANSFER_REQUESTED",
+                        "ASSET_TRANSFER",
+                        created.transferId(),
+                        "New Transfer Request: " + asset.assetTag(),
+                        created.transferCode() + " (" + created.transferMode().name() + ") requested by "
+                                + principal.displayName() + " awaits approval.",
+                        now
+                ));
+            }
             M05ServiceSupport.auditBusiness(
                     auditWriter,
                     conn,
@@ -488,6 +518,19 @@ public class TransferWorkflowService {
                                 now
                         )
                 );
+                if (transfer.requestedByUserId() != principal.userId()) {
+                    notificationPublisher.publish(conn, new NotificationPublisher.NotificationCommand(
+                            "XFER_REJ:" + validatedTransferId,
+                            List.of(transfer.requestedByUserId()),
+                            "ASSET_TRANSFER_REJECTED",
+                            "ASSET_TRANSFER",
+                            validatedTransferId,
+                            "Transfer Rejected: " + transfer.transferCode(),
+                            transfer.transferCode() + " was rejected by " + principal.displayName()
+                                    + (notes != null && !notes.isBlank() ? ". Reason: " + notes : "."),
+                            now
+                    ));
+                }
                 M05ServiceSupport.auditBusiness(
                         auditWriter,
                         conn,
@@ -507,6 +550,18 @@ public class TransferWorkflowService {
                 if (hasAllThreePartyApprovals(updatedApprovals)) {
                     resultingTransfer = assetTransferRepository.markApproved(
                             conn, validatedTransferId, transfer.version(), now);
+                    if (transfer.requestedByUserId() != principal.userId()) {
+                        notificationPublisher.publish(conn, new NotificationPublisher.NotificationCommand(
+                                "XFER_APP:" + validatedTransferId,
+                                List.of(transfer.requestedByUserId()),
+                                "ASSET_TRANSFER_APPROVED",
+                                "ASSET_TRANSFER",
+                                validatedTransferId,
+                                "Transfer Approved: " + transfer.transferCode(),
+                                transfer.transferCode() + " has received all required approvals and is ready for dispatch.",
+                                now
+                        ));
+                    }
                     M05ServiceSupport.auditBusiness(
                             auditWriter,
                             conn,
@@ -1655,6 +1710,9 @@ public class TransferWorkflowService {
             Long extraLocationId
     ) {
         List<Long> userIds = new ArrayList<>();
+        if (preRead.requestedByUserId() > 0) {
+            userIds.add(preRead.requestedByUserId());
+        }
         List<Long> targetCustodians = new ArrayList<>();
         if (includeCustodians) {
             if (preRead.sourceCustodianUserId() != null) {

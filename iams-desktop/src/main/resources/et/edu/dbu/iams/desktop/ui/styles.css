@@ -248,6 +248,32 @@
     -fx-font-weight: bold;
 }
 
+.nav-unread-badge {
+    -fx-background-color: #3b82f6;
+    -fx-background-radius: 999;
+    -fx-text-fill: #ffffff;
+    -fx-font-size: 10.5px;
+    -fx-font-weight: bold;
+    -fx-padding: 1 7 1 7;
+    -fx-min-width: 20;
+    -fx-alignment: center;
+}
+
+.navigation-list .list-cell:selected .nav-unread-badge {
+    -fx-background-color: #ffffff;
+    -fx-text-fill: #1d4ed8;
+}
+
+.table-row-cell.notification-unread-row {
+    -fx-background-color: #eff6ff;
+    -fx-font-weight: bold;
+}
+
+.table-row-cell.notification-unread-row:selected {
+    -fx-background-color: #2563eb;
+    -fx-text-fill: #ffffff;
+}
+
 .nav-item-subtitle {
     -fx-text-fill: #94a3b8;
     -fx-font-size: 10.5px;
@@ -804,11 +830,24 @@
 
 .tooltip {
     -fx-background-color: #0f172a;
+    -fx-border-color: #334155;
+    -fx-border-width: 1;
+    -fx-border-radius: 6;
     -fx-text-fill: #f8fafc;
     -fx-background-radius: 6;
     -fx-font-size: 11.5px;
-    -fx-padding: 5 9 5 9;
-    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.25), 10, 0, 0, 3);
+    -fx-padding: 6 10 6 10;
+    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.28), 10, 0, 0, 3);
+}
+
+.tooltip .label,
+.tooltip .text {
+    -fx-text-fill: #f8fafc;
+    -fx-fill: #f8fafc;
+}
+
+.tooltip .page-corner {
+    -fx-background-color: transparent;
 }
 
 .separator .line {
